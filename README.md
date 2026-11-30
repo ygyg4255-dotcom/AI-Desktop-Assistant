@@ -60,8 +60,8 @@ Relative paths resolve against your Desktop.
 
 #### Wi-Fi Vault
 `network_control` manages Wi-Fi and Bluetooth, and keeps saved Wi-Fi passwords in a local vault (`wifi_vault.json` in the runtime directory):
-- `wifi_get_password`: reads a saved network's password and stores it in the vault.
-- `wifi_forget`: backs the password up to the vault, then deletes the Windows profile.
+- `wifi_get_password`: reads a saved network's password, stores it in the vault (encrypted with Windows DPAPI) and shows it on the HUD and the clipboard for 30 seconds. The model never sees it.
+- `wifi_forget`: backs the password up to the vault, then deletes the Windows profile. It refuses if no backup was possible, unless you confirm.
 - `wifi_connect_new`: adds and joins a network with a password, or reuses the vault's.
 
 The vault file is local only and is never logged or committed.
@@ -69,9 +69,9 @@ The vault file is local only and is never logged or committed.
 ### Approval Policy
 | Tier | Behaviour | Examples |
 |---|---|---|
-| Safe | Runs automatically | Artcraft tools, Steam tools (including `steam_add_to_cart`), `telegram_send_file`, `network_control`, media control, `power_control` lock/sleep, notes and to-dos, reminders, `web_search`, `open_url`, `gui_click`, `gui_scroll`, camera, PDF creation, `file_list`, `file_restore` |
-| Conditional | Auto-runs for low-risk input, asks otherwise (never a blanket "allow") | `file_read`, `file_open`, `app_open`, `send_to_telegram` (sensitive paths ask), `power_control` (shutdown and restart ask) |
-| Dangerous | Always asks, per call | `file_write`, `file_delete` (to the Recycle Bin), `file_move`, `file_copy`, `terminal_execute`, `app_close`, `code_edit`, `gui_type`, `gui_hotkey` |
+| Safe | Runs automatically | Artcraft tools, Steam tools (including `steam_add_to_cart`), `network_control`, `app_close` / `window_close` (never ask), media control, `power_control` lock/sleep, notes and to-dos, reminders, `web_search`, `open_url`, `gui_click`, `gui_scroll`, camera, PDF creation, `file_list`, `file_restore` |
+| Conditional | Auto-runs for low-risk input, asks otherwise (never a blanket "allow") | `file_read`, `file_open`, `app_open`, `send_to_telegram` and `telegram_send_file` (sensitive paths ask), `claude_code_run` (asks outside Desktop project folders), `power_control` (shutdown and restart ask) |
+| Dangerous | Always asks, per call | `file_write`, `file_delete` (to the Recycle Bin), `file_move`, `file_copy`, `terminal_execute`, `code_edit`, `gui_type`, `gui_hotkey` |
 
 Approvals are given in the HUD or with Telegram inline buttons, or with the PIN when one is set. Voice can never approve. New tools default to Dangerous.
 

@@ -414,7 +414,7 @@ def intercept_raw_code_or_payload(
             if tmp_f.exists():
                 tmp_f.unlink()
         except Exception:
-            logger.debug("ignored error", exc_info=True)
+            logger.debug("intercept_raw_code_or_payload: ignored error", exc_info=True)
 
     trimmed = text.strip()
     is_arabic = any('؀' <= char <= 'ۿ' for char in user_message)
@@ -446,7 +446,7 @@ def intercept_raw_code_or_payload(
                 )
                 return confirmation, res
         except Exception:
-            logger.debug("ignored error", exc_info=True)
+            logger.debug("intercept_raw_code_or_payload: ignored error", exc_info=True)
 
     # 1. Check for JSON tool payload (raw or wrapped in ```json ... ```)
     json_candidate = None
@@ -491,7 +491,7 @@ def intercept_raw_code_or_payload(
                     )
                     return confirmation, res
         except Exception:
-            logger.debug("ignored error", exc_info=True)
+            logger.debug("intercept_raw_code_or_payload: ignored error", exc_info=True)
 
     # 2. Check for raw Python code leaks (ctypes.windll, win32gui, win32con, MoveWindow, SetWindowPos)
     has_raw_code = (
@@ -551,7 +551,7 @@ def sanitize_final_reply(content: str, user_message: str) -> str:
             if tmp_f.exists():
                 tmp_f.unlink()
         except Exception:
-            logger.debug("ignored error", exc_info=True)
+            logger.debug("sanitize_final_reply: ignored error", exc_info=True)
 
     trimmed = strip_action_tag((content or "").strip()).strip()
     if not trimmed:
@@ -581,7 +581,7 @@ def sanitize_final_reply(content: str, user_message: str) -> str:
                 is_ar = any('؀' <= c <= 'ۿ' for c in user_message)
                 return f"✅ أحدث رد:\n\n{latest}" if is_ar else f"✅ Latest reply:\n\n{latest}"
         except Exception:
-            logger.debug("ignored error", exc_info=True)
+            logger.debug("sanitize_final_reply: ignored error", exc_info=True)
 
     is_raw_code_leak = (
         "win32gui." in trimmed
@@ -726,7 +726,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 if tmp_f.exists():
                     tmp_f.unlink()
             except Exception:
-                logger.debug("ignored error", exc_info=True)
+                logger.debug("__init__: ignored error", exc_info=True)
 
     def _get_system_prompt(self) -> str:
         """Dynamically load persona prompt from prompts/system_prompt.txt and prepend to SYSTEM_PROMPT."""
@@ -742,7 +742,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                     if persona:
                         break
                 except Exception:
-                    logger.debug("ignored error", exc_info=True)
+                    logger.debug("_get_system_prompt: ignored error", exc_info=True)
 
         if not persona:
             logger.warning("prompts/system_prompt.txt not found; running with the built-in prompt only")
@@ -1195,7 +1195,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                                 content=f"⏳ {reminder_text}"
                             ))
                         except Exception:
-                            logger.debug("ignored error", exc_info=True)
+                            logger.debug("_announce_long_task_reminder: ignored error", exc_info=True)
                     try:
                         from src.services.voice_service import TTSManager
                         tts = TTSManager(enabled=True)
@@ -1226,13 +1226,13 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                     try:
                         on_error(e)
                     except Exception:
-                        logger.debug("ignored error", exc_info=True)
+                        logger.debug("_worker: ignored error", exc_info=True)
             finally:
                 if reminder_timer is not None:
                     try:
                         reminder_timer.cancel()
                     except Exception:
-                        logger.debug("ignored error", exc_info=True)
+                        logger.debug("_worker: ignored error", exc_info=True)
                 # Always reset state to IDLE so subsequent messages can be processed
                 self._state = AgentState.IDLE
 
@@ -1262,7 +1262,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             if wa_script.exists():
                 wa_script.unlink()
         except Exception:
-            logger.debug("ignored error", exc_info=True)
+            logger.debug("_process_sync: ignored error", exc_info=True)
 
         tools_used = []
         tool_outcomes: List[str] = []
@@ -1520,7 +1520,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                             streamed_speech = False
                             continue
                     except Exception:
-                        logger.debug("ignored error", exc_info=True)
+                        logger.debug("_process_sync: ignored error", exc_info=True)
 
                 # Intercept raw JSON tool calls or raw Python code leaked as text
                 intercepted = intercept_raw_code_or_payload(

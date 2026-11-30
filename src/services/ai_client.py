@@ -362,7 +362,7 @@ class AIClient:
                 try:
                     err_text = e.read().decode("utf-8")
                 except Exception:
-                    pass
+                    logger.debug("stream_tool_request: ignored error", exc_info=True)
                 self._last_error = f"HTTP {e.code}: {err_text[:160]}"
                 if e.code in (429, 502, 503, 504) and attempt < max_attempts and not self._cancel_flag:
                     time.sleep(backoff)
@@ -416,7 +416,7 @@ class AIClient:
                 try:
                     err_text = e.read().decode("utf-8")
                 except Exception:
-                    pass
+                    logger.debug("_dispatch_http_json: ignored error", exc_info=True)
 
                 self._last_error = f"HTTP {e.code}: {err_text[:160]}"
 

@@ -14,7 +14,7 @@ recorded speech (STT only) to Groq Whisper.
   It must not import PySide6.
 - `ui_server.py`: Flask HUD server on `127.0.0.1:5000` (falls back to 5001), serving `ui/`
   and the JSON API (`/status`, `/config`, `/test_config`, `/command`, `/clear_logs`,
-  `/approvals`, `/approve`). Flask is required: there is no `http.server` fallback.
+  `/approvals`, `/approve`, `/reveal`). Flask is required: there is no `http.server` fallback.
 - `src/agent/`: `executor.py` (agent loop), `tools.py` (tool registry and handlers),
   `permissions.py` (tiers), `approvals.py` (out-of-band approvals), `memory.py`
   (conversation memory), `history.py` (reference-only cross-session history),
@@ -86,12 +86,18 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   Approval arrives only as the executor's `approved=` kwarg.
 - **S4 tiers:** SAFE (auto), CONDITIONAL (per-call `needs_approval_*` check, no blanket
   allow), DANGEROUS (always ask). New tools default to DANGEROUS. See the
-  `permission-gate-review` skill.
+  `permission-gate-review` skill. `telegram_send_file` and `claude_code_run` are CONDITIONAL
+  (sensitive paths, or outside a Desktop project, ask). `app_close` / `window_close` stay SAFE: never
+  add an approval, PIN or confirmation loop to closing apps.
 - **S5 approvals (PIN):** with `APPROVAL_PIN_HASH` set, approval needs the PIN (HUD `/config/pin`
   and `/approve`, or Telegram reply). Only the hash is stored; never log or echo the PIN.
 - **S5 approvals:** non-blocking `ApprovalManager`, resolved from the HUD (token) or a
   Telegram inline keyboard (owner chat and user only). Bound to an args hash, single use,
   expiring. Voice can never approve.
+- **S6 Wi-Fi passwords:** the user may view them, but `wifi_get_password` never puts the password
+  in a tool result (it goes to the cloud model, TTS, history and Telegram). It is handed to the HUD
+  once via `src/services/secret_reveal.py` and `POST /reveal`, and copied to the clipboard for 30 s.
+  `wifi_vault.json` values are DPAPI-encrypted and the file is a sensitive path.
 - **S6 secrets:** never log or return tokens or keys (`redact_secrets`). `.env` values are
   quoted on write. A failed `.env` write raises an error and is never swallowed.
 - **S7 command execution:** no `shell=True`. Resolve executables with `shutil.which` and

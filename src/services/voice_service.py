@@ -306,14 +306,14 @@ class TTSManager:
                     # flag 2 = SVSFPurgeBeforeSpeak
                     self._active_sapi_voice.Speak("", 2)
                 except Exception:
-                    pass
+                    logger.debug("stop: ignored error", exc_info=True)
                 self._active_sapi_voice = None
 
             if self._current_ps_proc is not None:
                 try:
                     self._current_ps_proc.terminate()
                 except Exception:
-                    pass
+                    logger.debug("stop: ignored error", exc_info=True)
                 self._current_ps_proc = None
 
     def _synthesize_edge(self, text: str):
@@ -781,7 +781,7 @@ class FastVAD:
             try:
                 return bool(self._webrtc.is_speech(frame_bytes, self.sample_rate))
             except Exception:
-                pass
+                logger.debug("is_speech: ignored error", exc_info=True)
         return self._energy_vad.is_speech(frame_bytes)
 
 
@@ -1067,9 +1067,9 @@ class SpeechRecognitionListener:
                                             recognized_text = cand.strip()
                                             break
                                     except Exception:
-                                        pass
+                                        logger.debug("run: ignored error", exc_info=True)
                             except Exception:
-                                pass
+                                logger.debug("run: ignored error", exc_info=True)
 
                         t_stt_end = time.perf_counter()
                         stt_duration = t_stt_end - t_stt_start
@@ -1097,12 +1097,12 @@ class SpeechRecognitionListener:
                     stream.stop()
                     stream.close()
             except Exception:
-                pass
+                logger.debug("run: ignored error", exc_info=True)
             if pa_instance is not None:
                 try:
                     pa_instance.terminate()
                 except Exception:
-                    pass
+                    logger.debug("run: ignored error", exc_info=True)
             self.finished_listening.emit()
 
     def _run_legacy_fallback(self, recognizer) -> None:

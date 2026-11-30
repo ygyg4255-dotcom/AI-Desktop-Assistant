@@ -4,8 +4,11 @@ import threading
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Union
 
+from src.config.log import get_logger
 from src.config.paths import runtime_file
 from src.agent.vision import scrub_image_data
+
+logger = get_logger(__name__)
 
 
 class ConversationMemory:
@@ -33,7 +36,7 @@ class ConversationMemory:
                     self._file_path.parent.mkdir(parents=True, exist_ok=True)
                     self._file_path.write_text("[]", encoding="utf-8")
                 except Exception:
-                    pass
+                    logger.warning("Could not create memory file", exc_info=True)
 
     def _read_messages(self) -> List[Dict[str, str]]:
         """Read messages from memory.json under lock."""
@@ -48,6 +51,7 @@ class ConversationMemory:
                 return data
             return []
         except Exception:
+            logger.warning("Memory file unreadable; starting with empty memory", exc_info=True)
             return []
 
     def _write_messages(self, messages: List[Dict[str, str]]) -> None:
@@ -60,7 +64,7 @@ class ConversationMemory:
                 encoding="utf-8"
             )
         except Exception:
-            pass
+            logger.warning("Could not save conversation memory", exc_info=True)
 
     def add_message(self, role: str, content: str) -> None:
         """Append a message and trim to last max_messages."""

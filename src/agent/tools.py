@@ -1078,7 +1078,7 @@ def find_matching_window(query: str) -> Optional[tuple]:
                     if pid:
                         proc_name = psutil.Process(pid).name().lower()
                 except Exception:
-                    pass
+                    logger.debug("enum_cb: ignored error", exc_info=True)
                 candidates.append((hwnd, title, proc_name))
         return True
 
@@ -1252,7 +1252,7 @@ def _move_application_window(params: Dict[str, Any]) -> ToolResult:
             try:
                 win32gui.SetForegroundWindow(hwnd)
             except Exception:
-                pass
+                logger.debug("_move_application_window: ignored error", exc_info=True)
             return ToolResult(
                 success=True,
                 output={
@@ -1335,7 +1335,7 @@ def _move_application_window(params: Dict[str, Any]) -> ToolResult:
         try:
             win32gui.SetForegroundWindow(hwnd)
         except Exception:
-            pass
+            logger.debug("_move_application_window: ignored error", exc_info=True)
 
         return ToolResult(
             success=True,
@@ -1706,7 +1706,7 @@ def handle_system_control(params: Dict[str, Any]) -> ToolResult:
                     if b_list:
                         return int(b_list[0].CurrentBrightness)
                 except Exception:
-                    pass
+                    logger.debug("_get_brightness: ignored error", exc_info=True)
                 try:
                     res = subprocess.run(
                         ['powershell', '-NoProfile', '-NonInteractive', '-Command', '(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightness).CurrentBrightness'],
@@ -1716,7 +1716,7 @@ def handle_system_control(params: Dict[str, Any]) -> ToolResult:
                     if res.returncode == 0 and res.stdout.strip().isdigit():
                         return int(res.stdout.strip())
                 except Exception:
-                    pass
+                    logger.debug("_get_brightness: ignored error", exc_info=True)
                 return 50
 
             def _set_brightness(level: int):
@@ -1734,7 +1734,7 @@ def handle_system_control(params: Dict[str, Any]) -> ToolResult:
                         m.ExecMethod_('WmiSetBrightness', in_param)
                         return True, level
                 except Exception:
-                    pass
+                    logger.debug("_set_brightness: ignored error", exc_info=True)
                 # Fallback to powershell WmiSetBrightness
                 try:
                     subprocess.run(
@@ -1797,7 +1797,7 @@ def handle_youtube_play(params: Dict[str, Any]) -> ToolResult:
                 video_id = matches[0]
                 video_url = f"https://www.youtube.com/watch?v={video_id}"
     except Exception:
-        pass
+        logger.debug("handle_youtube_play: ignored error", exc_info=True)
 
     target_url = video_url or search_url
     try:
@@ -1864,7 +1864,7 @@ def fetch_youtube_transcript_text(video_id: str, languages: tuple = ("ar", "en",
             if items:
                 return " ".join(item.get("text", "") for item in items if item.get("text"))
         except Exception:
-            pass
+            logger.debug("fetch_youtube_transcript_text: ignored error", exc_info=True)
 
     # 2. Try modern instance/class fetch
     try:
@@ -1882,7 +1882,7 @@ def fetch_youtube_transcript_text(video_id: str, languages: tuple = ("ar", "en",
             try:
                 fetched = api.fetch(video_id, languages=languages)
             except Exception:
-                pass
+                logger.debug("fetch_youtube_transcript_text: ignored error", exc_info=True)
 
         if fetched:
             if hasattr(fetched, "snippets"):
@@ -1892,7 +1892,7 @@ def fetch_youtube_transcript_text(video_id: str, languages: tuple = ("ar", "en",
             elif isinstance(fetched, list):
                 return " ".join(item.get("text", "") for item in fetched if item.get("text"))
     except Exception:
-        pass
+        logger.debug("fetch_youtube_transcript_text: ignored error", exc_info=True)
 
     # 3. Try listing and finding generated or manual transcripts
     try:
@@ -1920,7 +1920,7 @@ def fetch_youtube_transcript_text(video_id: str, languages: tuple = ("ar", "en",
                 elif isinstance(data, list):
                     return " ".join(item.get("text", "") for item in data if item.get("text"))
     except Exception:
-        pass
+        logger.debug("fetch_youtube_transcript_text: ignored error", exc_info=True)
 
     return ""
 
@@ -1984,7 +1984,7 @@ def handle_youtube_play_and_summarize(params: Dict[str, Any]) -> ToolResult:
                     video_title = info.get("title", query_or_url)
                     video_url = info.get("webpage_url") or f"https://www.youtube.com/watch?v={video_id}"
         except Exception:
-            pass
+            logger.debug("handle_youtube_play_and_summarize: ignored error", exc_info=True)
 
         # Fallback to web search regex if yt-dlp was unavailable
         if not video_id:
@@ -2000,7 +2000,7 @@ def handle_youtube_play_and_summarize(params: Dict[str, Any]) -> ToolResult:
                         video_url = f"https://www.youtube.com/watch?v={video_id}"
                         video_title = query_or_url
             except Exception:
-                pass
+                logger.debug("handle_youtube_play_and_summarize: ignored error", exc_info=True)
 
     if not video_url:
         return ToolResult(
@@ -2044,7 +2044,7 @@ def handle_youtube_play_and_summarize(params: Dict[str, Any]) -> ToolResult:
                         if desc:
                             transcript_text = f"[Video Description & Summary Context]:\n{desc[:3000]}"
             except Exception:
-                pass
+                logger.debug("handle_youtube_play_and_summarize: ignored error", exc_info=True)
 
     # Truncate overly long transcripts to prevent exceeding token limits (keep up to 14,000 chars)
     if transcript_text and len(transcript_text) > 14000:
@@ -3465,7 +3465,7 @@ def _mouse_click(x: int, y: int) -> None:
         ctypes.windll.user32.mouse_event(0x0004, 0, 0, 0, 0)  # MOUSEEVENTF_LEFTUP
         time.sleep(0.05)
     except Exception:
-        pass
+        logger.debug("_mouse_click: ignored error", exc_info=True)
 
 
 def _focus_whatsapp_window() -> Optional[tuple[int, tuple[int, int, int, int]]]:
@@ -3480,7 +3480,7 @@ def _focus_whatsapp_window() -> Optional[tuple[int, tuple[int, int, int, int]]]:
         try:
             os.startfile("whatsapp:")
         except Exception:
-            pass
+            logger.debug("_focus_whatsapp_window: ignored error", exc_info=True)
         for _ in range(8):
             time.sleep(0.5)
             found = find_matching_window("whatsapp") or find_matching_window("واتساب")
@@ -3506,7 +3506,7 @@ def _focus_whatsapp_window() -> Optional[tuple[int, tuple[int, int, int, int]]]:
             ctypes.windll.user32.keybd_event(0x12, 0, 2, 0)  # Alt up
             win32gui.SetForegroundWindow(hwnd)
     except Exception:
-        pass
+        logger.debug("_focus_whatsapp_window: ignored error", exc_info=True)
 
     time.sleep(0.4)
     try:
@@ -3588,14 +3588,14 @@ if ($foundItem) {{
                 cy = int(data["Top"] + data["Height"] // 2)
                 return cx, cy
     except Exception:
-        pass
+        logger.debug("_find_contact_element_uia: ignored error", exc_info=True)
     finally:
         for f in (ps_file, out_file):
             try:
                 if f.exists():
                     f.unlink()
             except Exception:
-                pass
+                logger.debug("_find_contact_element_uia: ignored error", exc_info=True)
     return None
 
 
@@ -3694,14 +3694,14 @@ if ($box) {{
                 _mouse_click(bx, by)
                 box_clicked = True
     except Exception:
-        pass
+        logger.debug("_open_whatsapp_chat: ignored error", exc_info=True)
     finally:
         for f in (search_ps, search_out):
             try:
                 if f.exists():
                     f.unlink()
             except Exception:
-                pass
+                logger.debug("_open_whatsapp_chat: ignored error", exc_info=True)
 
     if not box_clicked:
         _mouse_click(win_left + 180, win_top + 115)
@@ -3864,7 +3864,7 @@ def handle_whatsapp_read(
             if tmp_file.exists():
                 tmp_file.unlink()
         except Exception:
-            pass
+            logger.debug("handle_whatsapp_read: ignored error", exc_info=True)
 
     # Step 1: Open chat or bring WhatsApp to foreground
     if contact_or_chat:
@@ -3910,7 +3910,7 @@ def handle_whatsapp_read(
             img.save(str(screenshot_path))
             has_screenshot = True
         except Exception:
-            pass
+            logger.debug("handle_whatsapp_read: ignored error", exc_info=True)
 
     # Step 2: Deep UIA Extraction ignoring elements outside active message pane, filtering chrome/outgoing, sorting by Top
     latest_reply = ""
@@ -4039,14 +4039,14 @@ $collected | ConvertTo-Json -Compress | Set-Content -Path '{ps_read_out_resolved
                     # Return ONLY the single latest (bottom-most) reply text
                     latest_reply = valid_messages[-1][1]
         except Exception:
-            pass
+            logger.debug("handle_whatsapp_read: ignored error", exc_info=True)
         finally:
             for f in (ps_read_file, ps_read_out):
                 try:
                     if f.exists():
                         f.unlink()
                 except Exception:
-                    pass
+                    logger.debug("handle_whatsapp_read: ignored error", exc_info=True)
 
     # Step 3: Windows OCR Fallback on cropped right-side chat screenshot if UIA found no message
     if not latest_reply and has_screenshot and screenshot_path.exists():
@@ -4129,14 +4129,14 @@ try {
                     if valid_ocr:
                         latest_reply = valid_ocr[-1]
         except Exception:
-            pass
+            logger.debug("handle_whatsapp_read: ignored error", exc_info=True)
         finally:
             for f in (ocr_ps_file, ocr_out_file):
                 try:
                     if f.exists():
                         f.unlink()
                 except Exception:
-                    pass
+                    logger.debug("handle_whatsapp_read: ignored error", exc_info=True)
 
     # Telegram Delivery: Send clean text reply to Telegram
     sent_telegram = False
