@@ -169,6 +169,17 @@ class PermissionRequest:
 
 
 # Tools whose output is outside content (web/files/terminal/screen): `remember` is refused after them in the same turn.
+# Tools whose output is attacker-controllable text (email, web pages, browser tabs). After one runs, any
+# non-exempt SAFE/CONDITIONAL tool asks for approval for the rest of the turn (prompt-injection guard).
+_UNTRUSTED_SOURCE_RE = re.compile(r"^(?:gmail_(?:list|read)|browser_(?:read_page|list_tabs)|web_fetch|web_search)")
+TAINT_EXEMPT_TOOLS = frozenset({
+    # harmless reads (no side effects) and closing apps (the owner asked for no approval there)
+    "file_search", "file_list", "file_read", "process_list", "usage_summary", "load_tool_pack", "system_info",
+    "web_fetch", "web_search", "gmail_list_messages", "gmail_read_message", "browser_list_tabs", "browser_read_page",
+    "todo_list", "note_list", "note_read", "list_reminders", "list_scheduled_tasks", "steam_list_installed",
+    "steam_library", "steam_search_store", "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read",
+    "app_close", "window_close",
+})
 _EXTERNAL_TOOL_RE = re.compile(r"web|browse|fetch|search|read|http|terminal|screenshot|screen|ocr|clipboard|youtube|claude_code|camera|vision|telegram", re.I)
 from src.agent.local_router import match_local_intent  # noqa: E402,F401 (tests patch executor.match_local_intent)
 
@@ -702,7 +713,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._previous_context = self._history.load_reference()
         self._persona_cache: Optional[str] = None
         self._tool_failures: Dict[str, int] = {}
-        self._turn_tainted = False
+        self._turn_tainted = self._turn_untrusted = False
         self._memory.clear()
         self._state = AgentState.IDLE
         self._conversation_id: Optional[int] = None
@@ -924,6 +935,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 "ask the user to say it directly."))
         if _EXTERNAL_TOOL_RE.search(tool_name):
             self._turn_tainted = True
+        if _UNTRUSTED_SOURCE_RE.search(tool_name):
+            self._turn_tainted = self._turn_untrusted = True
         result = tool.run(tool_input, approved=approved)
         if (not result.success and not result.requires_permission and tool_name in RETRYABLE_TOOLS
                 and _TRANSIENT_RE.search(result.error or "")):
@@ -1115,6 +1128,12 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 error=f"Unknown tool: {tool_name}"
             )
 
+        if (self._turn_untrusted and tool_name not in TAINT_EXEMPT_TOOLS
+                and (self._gate.is_safe(tool_name) or self._gate.is_conditional(tool_name))):
+            # Untrusted email/web text was read this turn: it must not trigger actions silently.
+            return ToolResult(success=False, output=None, requires_permission=True,
+                              permission_message="This turn read untrusted email/web content; confirm this action is what you asked for.")
+
         # Check session permission
         if self._gate.get_permission_level(tool_name) == PermissionLevel.ALLOW:
             return self._run_tool(tool_name, tool, tool_input, True)
@@ -1264,7 +1283,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         """
         self._origin = origin
         self._tool_failures = {}
-        self._turn_tainted = False
+        if resume_prompt is None:  # a resumed turn keeps the taint of the turn that paused
+            self._turn_tainted = self._turn_untrusted = False
         # Clean up any temporary inspect_wa.ps1 if present in root directory
         try:
             wa_script = Path("inspect_wa.ps1")

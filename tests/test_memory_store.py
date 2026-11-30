@@ -41,7 +41,7 @@ def test_secrets_redacted_before_storing(store):
 
 def test_search_budget_hits_and_delete(store):
     for i in range(6):
-        store.add("fact", f"project alpha note number{i} " + "x" * 200)
+        store.add("fact", f"project alpha note{i} " + " ".join(f"pad{i}x{j}" for j in range(25)))  # distinct: no supersede
     hits = store.search("project alpha", k=4, max_chars=600)
     assert 1 <= len(hits) <= 3  # 600 char budget
     assert sum(m["hits"] for m in store.list()) == len(hits)

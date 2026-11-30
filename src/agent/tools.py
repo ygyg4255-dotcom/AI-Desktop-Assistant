@@ -29,6 +29,7 @@ from src.config.settings import get_config_value
 from src.config.log import get_logger, redact_secrets
 from src.agent import screen_geometry as geo
 from src.agent.vision import CameraError, capture_camera_jpeg, compress_image_file, image_block, jpeg_dimensions
+from src.services.browser_service import UNTRUSTED_CLOSE, UNTRUSTED_OPEN
 from src.services import artcraft_service, media_service, network_service, secret_reveal, steam_service, web_search_service
 from src.services.camera_service import CameraServiceError, get_camera_service
 from src.services.notes_service import NotesError, get_notes_service
@@ -1629,7 +1630,7 @@ def handle_web_fetch(params: Dict[str, Any]) -> ToolResult:
             success=True,
             output={
                 "url": url,
-                "text": output_text,
+                "text": f"{UNTRUSTED_OPEN}\n{output_text.replace(UNTRUSTED_CLOSE, '')}\n{UNTRUSTED_CLOSE}",
                 "length": len(output_text),
                 "truncated": truncated
             }

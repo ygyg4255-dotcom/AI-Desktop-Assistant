@@ -473,7 +473,7 @@ def test_web_fetch_caps_response_size(fake_dns, monkeypatch):
 
     assert result.success
     assert resp.requested == tools_mod.WEB_FETCH_MAX_BYTES, "response read was unbounded"
-    assert len(result.output["text"]) <= tools_mod.WEB_FETCH_MAX_BYTES
+    assert len(result.output["text"]) <= tools_mod.WEB_FETCH_MAX_BYTES + 100  # + untrusted-content markers
 
 
 def test_web_fetch_public_url_still_works(fake_dns, monkeypatch):

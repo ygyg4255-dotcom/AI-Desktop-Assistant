@@ -17,6 +17,11 @@ logger = get_logger(__name__)
 KINDS = ("pref", "fact", "outcome")
 MAX_TEXT = 500
 DEDUP_SIMILARITY = 0.8
+# Durable kinds (pref/fact) are superseded when a new memory is merely similar (same topic, changed value);
+# "outcome" is ephemeral turn history: only near-identical ones merge, and only the newest are kept.
+SUPERSEDE_SIMILARITY = 0.5
+MAX_OUTCOMES = 50
+OUTCOME_MAX_AGE = 30 * 86400
 _WORD = re.compile(r"\w+", re.UNICODE)
 # Credential-ish wording: such a memory needs approval (remember tool is CONDITIONAL).
 _SECRET_WORDS = re.compile(
@@ -74,22 +79,26 @@ class MemoryStore:
             return None
         now = time.time()
         with self._lock, self._conn() as c:
-            dup = self._find_dup(c, kind, text)
+            dup = self._find_dup(c, kind, text, DEDUP_SIMILARITY if kind == "outcome" else SUPERSEDE_SIMILARITY)
             if dup is not None:
-                c.execute("UPDATE memories SET text=?, last_used=? WHERE id=?", (text, now, dup))
+                c.execute("UPDATE memories SET text=?, created=?, last_used=? WHERE id=?", (text, now, now, dup))
                 return dup
-            return c.execute("INSERT INTO memories(kind,text,created,last_used) VALUES(?,?,?,?)",
-                             (kind, text, now, now)).lastrowid
+            new_id = c.execute("INSERT INTO memories(kind,text,created,last_used) VALUES(?,?,?,?)",
+                               (kind, text, now, now)).lastrowid
+            if kind == "outcome":
+                c.execute("DELETE FROM memories WHERE kind='outcome' AND id NOT IN "
+                          "(SELECT id FROM memories WHERE kind='outcome' ORDER BY created DESC LIMIT ?)", (MAX_OUTCOMES,))
+            return new_id
 
     @staticmethod
-    def _find_dup(c, kind: str, text: str) -> Optional[int]:
+    def _find_dup(c, kind: str, text: str, threshold: float = DEDUP_SIMILARITY) -> Optional[int]:
         mine = set(_tokens(text))
         for r in c.execute(
                 "SELECT m.id, m.text FROM memories_fts f JOIN memories m ON m.id=f.rowid "
                 "WHERE memories_fts MATCH ? AND m.kind=? ORDER BY bm25(memories_fts) LIMIT 10",
                 (_fts(text, "OR"), kind)):
             other = set(_tokens(r["text"]))
-            if mine and other and len(mine & other) / len(mine | other) >= DEDUP_SIMILARITY:
+            if mine and other and len(mine & other) / len(mine | other) >= threshold:
                 return r["id"]
         return None
 
@@ -118,18 +127,29 @@ class MemoryStore:
                 "SELECT id,kind,text,created,last_used,hits FROM memories ORDER BY created DESC LIMIT ?", (limit,))]
 
     def search(self, query: str, k: int = 4, max_chars: int = 600) -> List[Dict[str, Any]]:
-        """Top-k BM25 matches within a character budget; bumps hits/last_used on what it returns."""
+        """Top-k relevant BM25 matches within a character budget; bumps hits/last_used on what it returns.
+
+        Relevant = shares >=25% of the query words (at least one); stale outcomes are skipped.
+        """
         q = _fts(query, "OR")
         if not q:
             return []
+        qtokens = set(_tokens(query))
+        need = max(1, -(-len(qtokens) // 4))  # ceil(25%): 1 word for short queries, 2 from 5 words
+        now = time.time()
         out, used = [], 0
         with self._lock, self._conn() as c:
             for r in c.execute(
-                    "SELECT m.id,m.kind,m.text FROM memories_fts f JOIN memories m ON m.id=f.rowid "
-                    "WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts) LIMIT ?", (q, k)):
+                    "SELECT m.id,m.kind,m.text,m.created FROM memories_fts f JOIN memories m ON m.id=f.rowid "
+                    "WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts) LIMIT ?", (q, k * 3)):
+                if len(out) >= k:
+                    break
+                if len(qtokens & set(_tokens(r["text"]))) < need or (
+                        r["kind"] == "outcome" and now - r["created"] > OUTCOME_MAX_AGE):
+                    continue
                 if used + len(r["text"]) > max_chars and out:
                     break
-                out.append(dict(r))
+                out.append({"id": r["id"], "kind": r["kind"], "text": r["text"]})
                 used += len(r["text"])
             now = time.time()
             c.executemany("UPDATE memories SET hits=hits+1, last_used=? WHERE id=?", [(now, m["id"]) for m in out])
