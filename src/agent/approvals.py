@@ -29,7 +29,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from src.config.log import get_logger
 from src.security import pin as pin_mod
+
+logger = get_logger(__name__)
 
 # Origin channels
 CHANNEL_LOCAL = "local"
@@ -245,7 +248,7 @@ class ApprovalManager:
             try:
                 listener(event, req)
             except Exception as err:  # a broken listener must not break approvals
-                print(f"[Approvals] listener error on {event}: {err}")
+                logger.error("Approval listener error on %s: %s", event, type(err).__name__)
 
     @property
     def pin_required(self) -> bool:
@@ -400,7 +403,7 @@ class ApprovalManager:
                 try:
                     self.sweep()
                 except Exception as err:
-                    print(f"[Approvals] sweep error: {err}")
+                    logger.error("Approval sweep error: %s", type(err).__name__)
 
         self._sweeper = threading.Thread(target=_loop, name="AltronApprovalSweeper", daemon=True)
         self._sweeper.start()

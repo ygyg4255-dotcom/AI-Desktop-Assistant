@@ -513,7 +513,7 @@ def test_listener_keeps_processing_while_request_pending(agent, danger, monkeypa
     # main.py connects with DirectConnection: the slot runs on the listener thread.
     worker.remote_command_received.connect(on_command, Qt.ConnectionType.DirectConnection)
 
-    msg = lambda uid, text: {"update_id": uid, "message": {"chat": {"id": int(CHAT_ID)}, "text": text}}
+    msg = lambda uid, text: {"update_id": uid, "message": {"chat": {"id": int(CHAT_ID)}, "from": {"id": int(CHAT_ID)}, "text": text}}
     polls = {"n": 0}
 
     def fake_urlopen(req, timeout=None):

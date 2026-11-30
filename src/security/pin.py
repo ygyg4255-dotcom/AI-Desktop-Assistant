@@ -14,6 +14,7 @@ import secrets
 from src.config.settings import get_config_value
 
 ITERATIONS = 200_000
+MAX_ITERATIONS = 10_000_000  # a corrupted hash must not stall approvals (PBKDF2 runs under the manager lock)
 PIN_MIN_LEN, PIN_MAX_LEN = 4, 12
 _SCHEME = "pbkdf2_sha256"
 
@@ -33,11 +34,12 @@ def verify_pin(pin, stored: str) -> bool:
     """Constant-time check of ``pin`` against a stored hash; malformed input is just False."""
     try:
         scheme, iters, salt_hex, digest_hex = str(stored).split("$")
-        if scheme != _SCHEME or not isinstance(pin, str):
+        iterations = int(iters)
+        if scheme != _SCHEME or not isinstance(pin, str) or not 1 <= iterations <= MAX_ITERATIONS:
             return False
-        digest = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), bytes.fromhex(salt_hex), int(iters))
+        digest = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), bytes.fromhex(salt_hex), iterations)
         return hmac.compare_digest(digest, bytes.fromhex(digest_hex))
-    except (ValueError, TypeError):
+    except Exception:  # any malformed/corrupted hash fails closed (OverflowError, MemoryError, ...)
         return False
 
 

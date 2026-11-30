@@ -509,7 +509,16 @@ class TelegramApprovalBridge:
             self._manager.cancel(rid, "telegram")
             self._say("❌ Cancelled.")
             return True
-        res = self._manager.verify_pin_and_approve(rid, text, "telegram")
+        try:
+            res = self._manager.verify_pin_and_approve(rid, text, "telegram")
+        except Exception as err:  # fail closed: deny, and the PIN text never reaches commands/logs/LLM
+            logger.error("PIN verification failed: %s", type(err).__name__)
+            try:
+                self._manager.cancel(rid, "telegram")
+            except Exception as cancel_err:
+                logger.error("Cancelling the request failed: %s", type(cancel_err).__name__)
+            self._say("⚠️ Couldn't verify the PIN; the request was cancelled.")
+            return True
         if res.outcome == "approved":
             self._say("✅ PIN accepted — running now.")
         elif res.outcome == "wrong_pin":
@@ -604,8 +613,11 @@ class TelegramRemoteListener:
 
     def __init__(self, bot_token: Optional[str] = None, allowed_chat_id: Optional[str] = None,
                  callback_handler: Optional[Callable[[dict], object]] = None,
-                 message_interceptor: Optional[Callable[[dict], bool]] = None):
+                 message_interceptor: Optional[Callable[[dict], bool]] = None,
+                 owner_user_id: Optional[str] = None):
         self._token, self._allowed_chat_id = resolve_credentials(bot_token, allowed_chat_id)
+        # Explicit owner only; in a private chat chat.id == the owner's user id (see run()).
+        self._owner_user_id = str(owner_user_id or "").strip()
         self._is_running = True
         self._failures = 0
         self._offset = load_update_offset(self._token)
@@ -625,6 +637,10 @@ class TelegramRemoteListener:
         if not self._token or not self._allowed_chat_id:
             logger.error("Missing bot token or allowed chat ID; Telegram polling aborted")
             return
+        if owner_config_error(self._allowed_chat_id, self._owner_user_id):
+            logger.error(owner_config_error(self._allowed_chat_id, self._owner_user_id))
+            return
+        owner_id = self._owner_user_id or self._allowed_chat_id
 
         logger.info("Started polling Telegram getUpdates for chat_id %s", self._allowed_chat_id)
         global _ACTIVE
@@ -663,24 +679,29 @@ class TelegramRemoteListener:
                                 logger.error("Callback handling error: %s", redact_secrets(cb_err, self._token))
                         continue
 
-                    message = update.get("message") or update.get("channel_post")
+                    message = update.get("message")  # channel_post has no sender: never a command
                     if not message:
                         continue
 
-                    from_chat = message.get("chat", {})
-                    chat_id_str = str(from_chat.get("id", ""))
+                    chat_id_str = str((message.get("chat") or {}).get("id", ""))
+                    user_id_str = str((message.get("from") or {}).get("id", ""))
 
-                    # Strictly enforce authorization check
-                    if chat_id_str != self._allowed_chat_id:
-                        logger.warning("Ignored message from unauthorized chat_id %s", chat_id_str)
+                    # Both the owner's chat AND the owner's user id (group members are not the owner).
+                    if chat_id_str != self._allowed_chat_id or user_id_str != owner_id:
+                        logger.warning("Ignored message from unauthorized chat_id %s / user_id %s",
+                                       chat_id_str, user_id_str)
                         continue
 
                     if self._message_interceptor is not None:
                         try:
                             if self._message_interceptor(message):
                                 continue
-                        except Exception as ic_err:  # a broken interceptor must never swallow normal commands
-                            logger.error("Message interceptor error: %s", redact_secrets(ic_err, self._token))
+                        except Exception as ic_err:
+                            # Fail closed: the text may be a PIN, so it is never logged or run.
+                            logger.error("Message interceptor error: %s", type(ic_err).__name__)
+                            send_telegram_message_async("⚠️ Couldn't process that message, please resend.",
+                                                        token=self._token, chat_id=self._allowed_chat_id)
+                            continue
 
                     text = message.get("text", "").strip()
                     if text:
@@ -701,6 +722,14 @@ class TelegramRemoteListener:
                 time.sleep(BACKOFF_STEPS[min(self._failures, len(BACKOFF_STEPS)) - 1])
         if _ACTIVE is self:
             _ACTIVE = None
+
+
+def owner_config_error(chat_id: str, owner_user_id: str) -> Optional[str]:
+    """Why polling must not start, or None. A group/channel chat (negative id) needs an explicit owner."""
+    if str(chat_id or "").strip().startswith("-") and not str(owner_user_id or "").strip():
+        return ("TELEGRAM_CHAT_ID is a group/channel but TELEGRAM_OWNER_USER_ID is not set; "
+                "Telegram polling disabled")
+    return None
 
 
 _ACTIVE: Optional["TelegramRemoteListener"] = None  # listener currently inside run() (HUD health)

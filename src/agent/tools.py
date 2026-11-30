@@ -3843,7 +3843,7 @@ if ($box) {{
     return True
 
 
-def handle_whatsapp_send(params: Dict[str, Any]) -> ToolResult:
+def handle_whatsapp_send(params: Dict[str, Any], approved: bool = False) -> ToolResult:
     """Automate sending a message to a phone number or contact on Windows WhatsApp Desktop."""
     recipient = str(params.get("recipient", "")).strip()
     message = str(params.get("message", "")).strip()
@@ -3855,6 +3855,9 @@ def handle_whatsapp_send(params: Dict[str, Any]) -> ToolResult:
         return ToolResult(success=False, output=None, error="Parameter 'recipient' (phone number or contact name) is required")
     if not message:
         return ToolResult(success=False, output=None, error="Parameter 'message' is required")
+    if not approved:
+        return ToolResult(success=False, output=None, requires_permission=True, is_dangerous=True,
+                          permission_message=f"Send a WhatsApp message to {recipient[:60]}")
 
     import time
     import urllib.parse
@@ -5299,7 +5302,8 @@ def create_default_registry() -> ToolRegistry:
             ToolParameter("auto_send", "boolean", "Whether to automatically press Enter to send the message (default True)", required=False, default=True)
         ],
         handler=handle_whatsapp_send,
-        requires_permission=False
+        requires_permission=True,
+        is_dangerous=True,
     ))
 
     # WhatsApp Desktop Reader Tool

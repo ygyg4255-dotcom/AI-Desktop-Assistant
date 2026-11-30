@@ -75,7 +75,7 @@ def test_telegram_listener_runs_on_plain_thread(monkeypatch):
         polls["n"] += 1
         if polls["n"] == 1:
             return _Resp({"ok": True, "result": [
-                {"update_id": 10, "message": {"chat": {"id": int(CHAT_ID)}, "text": "hello"}},
+                {"update_id": 10, "message": {"chat": {"id": int(CHAT_ID)}, "from": {"id": int(CHAT_ID)}, "text": "hello"}},
                 {"update_id": 11, "message": {"chat": {"id": 999}, "text": "intruder"}},
             ]})
         listener.stop()

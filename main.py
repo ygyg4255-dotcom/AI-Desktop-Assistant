@@ -45,6 +45,7 @@ from src.services.telegram_service import (
     TelegramApprovalBridge,
     TelegramBotApi,
     TelegramRemoteListener,
+    owner_config_error,
     sweep_ephemeral_messages,
     TypingIndicator,
     send_telegram_message_async,
@@ -461,7 +462,8 @@ def main() -> None:
 
     # Approval callbacks need BOTH the owner's chat id and user id. In a private
     # chat they are equal; set TELEGRAM_OWNER_USER_ID when using a group chat.
-    owner_user_id = get_config_value("TELEGRAM_OWNER_USER_ID") or chat_id
+    explicit_owner = str(get_config_value("TELEGRAM_OWNER_USER_ID") or "").strip()
+    owner_user_id = explicit_owner or chat_id
     if bot_token and chat_id and str(bot_token).strip() and str(chat_id).strip():
         tg_bridge[0] = TelegramApprovalBridge(
             approvals, TelegramBotApi(str(bot_token).strip()),
@@ -472,6 +474,10 @@ def main() -> None:
         if not bot_token or not chat_id or str(bot_token).strip() == "" or str(chat_id).strip() == "":
             logger.warning("Telegram bot token or chat ID is not configured; Telegram listener disabled")
             return
+        config_error = owner_config_error(str(chat_id), explicit_owner)
+        if config_error:  # fail closed, once (the listener refuses too; no 5 s restart loop)
+            logger.error(config_error)
+            return
 
         while not shutdown_event.is_set():
             try:
@@ -480,6 +486,7 @@ def main() -> None:
                     allowed_chat_id=chat_id,
                     callback_handler=tg_bridge[0].handle_callback_query if tg_bridge[0] else None,
                     message_interceptor=tg_bridge[0].handle_message if tg_bridge[0] else None,
+                    owner_user_id=explicit_owner,
                 )
                 active_tg_worker[0] = tg_worker
 

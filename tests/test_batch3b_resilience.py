@@ -89,9 +89,9 @@ def _listener(updates, seen):
 
 def test_duplicate_update_id_is_processed_once():
     seen = []
-    ups = [{"update_id": 5, "message": {"chat": {"id": 1}, "text": "hi"}},
-           {"update_id": 5, "message": {"chat": {"id": 1}, "text": "hi"}},
-           {"update_id": 4, "message": {"chat": {"id": 1}, "text": "old"}}]
+    ups = [{"update_id": 5, "message": {"chat": {"id": 1}, "from": {"id": 1}, "text": "hi"}},
+           {"update_id": 5, "message": {"chat": {"id": 1}, "from": {"id": 1}, "text": "hi"}},
+           {"update_id": 4, "message": {"chat": {"id": 1}, "from": {"id": 1}, "text": "old"}}]
     w, fake_open = _listener(ups, seen)
     with mock.patch.object(tg.urllib.request, "urlopen", fake_open):
         w.run()

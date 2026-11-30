@@ -104,6 +104,14 @@ class PermissionGate:
         "browser_switch_tab",
         "browser_close_tab",
         "browser_video_control",
+        # Window/icon placement, screen and clipboard access, WhatsApp reading. The untrusted-content
+        # gate still asks for these (except exempt reads) after email/web text was read in the turn.
+        "desktop_icon_position",
+        "move_application_window",
+        "youtube_play_and_summarize",
+        "capture_and_inspect_screen",
+        "clipboard_manager",
+        "whatsapp_read",
     }
 
     # Tools that auto-run only for low-risk inputs; the handler decides per call
@@ -135,6 +143,8 @@ class PermissionGate:
         "gui_hotkey",
         # Gmail send: every call is approved individually (+PIN).
         "gmail_send_email",
+        # Sends a message to a third party; every call is approved.
+        "whatsapp_send",
     }
 
     # Keyboard automation. Always DANGEROUS, and a blanket "allow" (session or

@@ -14,7 +14,7 @@ TOKEN = "123456789:AAEhBP0av28vWbRYVqzcAbCdEfGhIjKlMnO"
 
 def _updates(*texts):
     return json.dumps({"ok": True, "result": [
-        {"update_id": i + 1, "message": {"chat": {"id": int(CHAT)}, "from": {"id": 1}, "text": t, "message_id": i}}
+        {"update_id": i + 1, "message": {"chat": {"id": int(CHAT)}, "from": {"id": int(CHAT)}, "text": t, "message_id": i}}
         for i, t in enumerate(texts)]}).encode()
 
 
@@ -46,10 +46,17 @@ def test_pin_reply_is_consumed_not_emitted(monkeypatch, tmp_path):
     assert _run_listener(monkeypatch, tmp_path, _updates("1234"), lambda m: True) == []
 
 
-def test_broken_interceptor_never_swallows_commands(monkeypatch, tmp_path):
+def test_broken_interceptor_drops_message_fail_closed(monkeypatch, tmp_path, caplog):
+    """The text may be a PIN: a failing interceptor drops it (never emitted or logged) and asks to resend."""
+    replies = []
+    monkeypatch.setattr(tg, "send_telegram_message_async", lambda text, **kw: replies.append(text))
+
     def boom(m):
-        raise RuntimeError("x")
-    assert _run_listener(monkeypatch, tmp_path, _updates("Hi"), boom) == ["Hi"]
+        raise RuntimeError("secret-4821")
+    with caplog.at_level("DEBUG"):
+        assert _run_listener(monkeypatch, tmp_path, _updates("4821"), boom) == []
+    assert "4821" not in caplog.text and "RuntimeError" in caplog.text
+    assert replies and "resend" in replies[0]
 
 
 def test_post_pin_tool_result_is_sent_to_telegram():

@@ -173,7 +173,7 @@ class PermissionRequest:
 # Tools whose output is outside content (web/files/terminal/screen): `remember` is refused after them in the same turn.
 # Tools whose output is attacker-controllable text (email, web pages, browser tabs). After one runs, any
 # non-exempt SAFE/CONDITIONAL tool asks for approval for the rest of the turn (prompt-injection guard).
-_UNTRUSTED_SOURCE_RE = re.compile(r"^(?:gmail_(?:list|read)|browser_(?:read_page|list_tabs)|web_fetch|web_search)")
+_UNTRUSTED_SOURCE_RE = re.compile(r"^(?:gmail_(?:list|read)|browser_(?:read_page|list_tabs)|web_fetch|web_search|whatsapp_read)")
 TAINT_EXEMPT_TOOLS = frozenset({
     # harmless reads (no side effects) and closing apps (the owner asked for no approval there)
     "file_search", "file_list", "file_read", "process_list", "usage_summary", "load_tool_pack", "system_info",
@@ -447,7 +447,7 @@ def intercept_raw_code_or_payload(
                 parsed_args = json.loads(m_sub.group(1)) if m_sub else {}
 
             if isinstance(parsed_args, dict) and executor.registry.get(tool_name):
-                res = executor.registry.execute(tool_name, **parsed_args)
+                res = executor._execute_tool_with_permission(tool_name, parsed_args)
                 if res.requires_permission:
                     return executor._request_approval(tool_name, parsed_args, res, user_message), res
                 confirmation = clean_tool_confirmation(
@@ -492,7 +492,7 @@ def intercept_raw_code_or_payload(
                         tool_input = {"window_query": target, "position": tool_input.get("position", "right")}
 
                 if tool_name and executor._registry.get(tool_name):
-                    res = executor._execute_tool(tool_name, tool_input)
+                    res = executor._execute_tool_with_permission(tool_name, tool_input)
                     if res.requires_permission:
                         return executor._request_approval(tool_name, tool_input, res, user_message), res
                     confirmation = clean_tool_confirmation(
@@ -1144,7 +1144,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             )
 
         if (self._turn_untrusted and tool_name not in TAINT_EXEMPT_TOOLS
-                and (self._gate.is_safe(tool_name) or self._gate.is_conditional(tool_name))):
+                and not self._gate.is_dangerous(tool_name)):  # untiered tools are gated too (fail closed)
             # Untrusted email/web text was read this turn: it must not trigger actions silently.
             return ToolResult(success=False, output=None, requires_permission=True,
                               permission_message="This turn read untrusted email/web content; confirm this action is what you asked for.")
@@ -1175,7 +1175,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         if tool.requires_permission:
             result = self._run_tool(tool_name, tool, tool_input)
 
-            if result.requires_permission and self._approvals is not None and self._approvals.trust_active(tool_name):
+            if (result.requires_permission and self._approvals is not None and not self._turn_untrusted
+                    and self._approvals.trust_active(tool_name)):
                 return self._run_tool(tool_name, tool, tool_input, True)  # PIN session-trust window
 
             if result.requires_permission:
@@ -1493,7 +1494,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                             m_sub = re.search(r'(\{[\s\S]*?\})', args_raw)
                             tool_input = json.loads(m_sub.group(1)) if m_sub else {}
 
-                        if self.registry.get(tool_name):
+                        if isinstance(tool_input, dict) and self.registry.get(tool_name):
                             last_tool_name = tool_name
                             last_tool_input = tool_input
 
@@ -1507,7 +1508,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                             if on_step:
                                 on_step(tool_step)
 
-                            res = self.registry.execute(tool_name, **tool_input)
+                            res = self._execute_tool_with_permission(tool_name, tool_input)
                             if res.requires_permission:
                                 return self._approval_response(
                                     tool_name, tool_input, res, user_message, tools_used, tool_outcomes,
