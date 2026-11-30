@@ -639,18 +639,18 @@ class TelegramRemoteListener:
                     data = json.loads(resp.read().decode("utf-8"))
 
                 if not data.get("ok"):
-                    time.sleep(1.0)
-                    continue
+                    raise RuntimeError(f"Telegram getUpdates not ok (error_code={data.get('error_code')})")
 
                 for update in data.get("result", []):
                     if not self._is_running:
                         break
 
                     update_id = update.get("update_id", 0)
-                    if update_id >= self._offset:
-                        self._offset = update_id + 1
-                        # Persist before handling: at-most-once, so a restart never replays commands.
-                        save_update_offset(self._token, self._offset)
+                    if update_id < self._offset:  # already processed (redelivery): never run twice
+                        continue
+                    self._offset = update_id + 1
+                    # Persist before handling: at-most-once, so a restart never replays commands.
+                    save_update_offset(self._token, self._offset)
 
                     callback_query = update.get("callback_query")
                     if callback_query is not None:

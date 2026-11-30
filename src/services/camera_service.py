@@ -208,7 +208,11 @@ class CameraService:
         frame = self.latest_frame
         if frame is None:
             raise CameraServiceError("The background camera has no frame.")
-        return _frame_to_jpeg(frame, self._cv2)
+        try:
+            return _frame_to_jpeg(frame, self._cv2)
+        except Exception as e:  # corrupt/odd frame must not crash the tool
+            logger.warning("Camera frame encode failed: %s", type(e).__name__)
+            raise CameraServiceError("The camera returned an unreadable frame. Try again.") from None
 
     def get_before_after_jpegs(self, seconds_ago: float = 5.0, wait: float = 2.0) -> BeforeAfter:
         """The buffered snapshot closest to ``seconds_ago`` seconds back, plus the current frame."""

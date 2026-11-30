@@ -31,6 +31,10 @@ class GmailError(Exception):
     """User-presentable Gmail failure (never contains tokens)."""
 
 
+REAUTH_HINT = ("Gmail authorization is missing or expired. Re-authorize by running "
+               "'python -m src.services.gmail_service' (needs credentials.json), then try again.")
+
+
 def credentials_file() -> Path:
     return runtime_file("gmail_credentials.json")
 
@@ -88,18 +92,28 @@ def _credentials(interactive: bool = False):
     token, cred_file = token_file(), credentials_file()
     creds = None
     if token.is_file():
-        creds = Credentials.from_authorized_user_info(json.loads(_unseal(token.read_text(encoding="utf-8"))), SCOPES)
+        try:
+            creds = Credentials.from_authorized_user_info(json.loads(_unseal(token.read_text(encoding="utf-8"))), SCOPES)
+        except (ValueError, OSError) as err:  # corrupt/unreadable token file
+            logger.warning("Gmail token unreadable: %s", type(err).__name__)
+            if not interactive:
+                raise GmailError(REAUTH_HINT) from None
     if creds and creds.valid:
         return creds
     if creds and creds.expired and creds.refresh_token:
-        creds.refresh(Request())
+        try:
+            creds.refresh(Request())
+        except Exception as err:  # RefreshError (revoked/invalid_grant) or network; never leak the trace
+            logger.warning("Gmail token refresh failed: %s", type(err).__name__)
+            raise GmailError(REAUTH_HINT if type(err).__name__ == "RefreshError" else
+                             "Could not reach Google to refresh Gmail access. Check the internet connection and retry.") from None
     elif interactive:
         from google_auth_oauthlib.flow import InstalledAppFlow
         if not cred_file.is_file():
             raise GmailError(f"Missing {cred_file.name} in {cred_file.parent}.")
         creds = InstalledAppFlow.from_client_secrets_file(str(cred_file), SCOPES).run_local_server(port=0)
     else:
-        raise GmailError("Gmail is not authorized yet. Run: python -m src.services.gmail_service")
+        raise GmailError(REAUTH_HINT)
     token.parent.mkdir(parents=True, exist_ok=True)
     token.write_text(_seal(creds.to_json()), encoding="utf-8")
     return creds
@@ -157,7 +171,7 @@ class GmailService:
 
     def read_message(self, message_id: str) -> Dict[str, str]:
         m = self._users().messages().get(userId="me", id=str(message_id), format="full").execute()
-        body = _plain_text(m.get("payload", {})) or m.get("snippet", "")
+        body = _plain_text(m.get("payload", {})) or m.get("snippet", "") or "(empty message body)"
         truncated = len(body) > MAX_BODY_CHARS
         body = body[:MAX_BODY_CHARS] + ("\n[truncated]" if truncated else "")
         return {"id": m["id"], "from": _header(m, "From"), "to": _header(m, "To"),

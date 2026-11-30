@@ -228,8 +228,10 @@ FILE_SEARCH_TIMEOUT_S = 10
 
 def handle_file_search(params: Dict[str, Any]) -> ToolResult:
     """Handle file search tool."""
-    query = params.get("query", "")
+    query = str(params.get("query") or "").strip()
     directory = params.get("directory", str(Path.home()))
+    if not query:
+        return ToolResult(success=False, output=None, error="A file name to search for is required.")
 
     try:
         results = []
@@ -261,6 +263,8 @@ def handle_file_search(params: Dict[str, Any]) -> ToolResult:
         if truncated:
             output["note"] = f"Search stopped after {FILE_SEARCH_TIMEOUT_S}s; narrow the directory for full coverage."
         return ToolResult(success=True, output=output)
+    except PermissionError:
+        return ToolResult(success=False, output=None, error=f"Permission denied: {directory}")
     except Exception as e:
         return ToolResult(
             success=False,
@@ -3078,6 +3082,15 @@ def handle_web_search(params: Dict[str, Any]) -> ToolResult:
         results = web_search_service.search(query, fetch=_public_get_text, limit=limit)
     except web_search_service.WebSearchError as err:
         return _tool_error(str(err))
+    except urllib.error.HTTPError as err:
+        logger.debug("web search HTTP %s", err.code)
+        if err.code == 429:
+            return _tool_error("The search engine is rate-limiting requests (HTTP 429). Wait a minute and try again.")
+        if err.code >= 500:
+            return _tool_error(f"The search engine is unavailable (HTTP {err.code}). Try again shortly.")
+        return _tool_error(f"The search request was rejected (HTTP {err.code}).")
+    except TimeoutError:
+        return _tool_error("The web search timed out. Try again.")
     except (OSError, http.client.HTTPException) as err:
         logger.debug("web search request failed: %s", err)
         return _tool_error("The web search request failed. Check the internet connection and try again.")
