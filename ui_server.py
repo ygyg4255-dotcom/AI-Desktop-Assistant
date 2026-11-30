@@ -44,8 +44,8 @@ _TOKEN_PLACEHOLDER = "__HUD_TOKEN__"
 _HUD_PORT: int = 5000
 
 _API_PATHS = {"/status", "/status.json", "/config", "/test_config", "/command", "/clear_logs",
-              "/approvals", "/approve", "/config/pin", "/memories"}
-_JSON_ONLY_PATHS = {"/command", "/config", "/test_config", "/approve", "/config/pin", "/memories"}
+              "/approvals", "/approve", "/config/pin", "/memories", "/reveal"}
+_JSON_ONLY_PATHS = {"/command", "/config", "/test_config", "/approve", "/config/pin", "/memories", "/reveal"}
 _CONFIG_FIELDS = {"api_key", "model", "language", "provider", "base_url"}
 
 # Registered callbacks
@@ -372,6 +372,13 @@ def approve_route():
     resp = jsonify({"status": result.outcome})
     resp.status_code = _APPROVE_STATUS.get(result.outcome, 400)
     return resp
+
+
+@flask_app.route("/reveal", methods=["POST"])
+def reveal_route():
+    """One-shot pop of a secret (Wi-Fi password) the user asked to see; token-protected like every API path."""
+    from src.services import secret_reveal
+    return jsonify({"reveal": secret_reveal.take()})
 
 
 @flask_app.route("/memories", methods=["GET", "POST"])

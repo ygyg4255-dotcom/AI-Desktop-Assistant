@@ -785,6 +785,29 @@
     }
   }
 
+  // Wi-Fi password the user asked to see: popped once from /reveal, shown 30 s, textContent only.
+  const revealCardEl = document.getElementById('reveal-card');
+  let revealTimer = null;
+  setInterval(async function () {
+    if (!revealCardEl) return;
+    try {
+      const resp = await fetch('/reveal', { method: 'POST', cache: 'no-store',
+        headers: { 'X-HUD-Token': HUD_TOKEN, 'Content-Type': 'application/json' }, body: '{}' });
+      const data = resp.ok ? await resp.json() : null;
+      if (!data || !data.reveal) return;
+      document.getElementById('reveal-label').textContent = data.reveal.label;
+      document.getElementById('reveal-secret').textContent = data.reveal.secret;
+      revealCardEl.hidden = false;
+      clearTimeout(revealTimer);
+      revealTimer = setTimeout(function () {
+        revealCardEl.hidden = true;
+        document.getElementById('reveal-secret').textContent = '';
+      }, 30000);
+    } catch (err) {
+      console.error('Reveal poll error:', err);
+    }
+  }, 1500);
+
   // 10. Memories modal (view / add / delete); text is always set via textContent.
   const memoriesModalEl = document.getElementById('memories-modal');
   const memoriesListEl = document.getElementById('memories-list');

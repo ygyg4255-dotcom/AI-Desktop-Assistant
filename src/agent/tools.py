@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 import os
 import shutil
+import threading
 import time
 import subprocess
 import platform
@@ -28,7 +29,7 @@ from src.config.settings import get_config_value
 from src.config.log import get_logger, redact_secrets
 from src.agent import screen_geometry as geo
 from src.agent.vision import CameraError, capture_camera_jpeg, compress_image_file, image_block, jpeg_dimensions
-from src.services import artcraft_service, media_service, network_service, steam_service, web_search_service
+from src.services import artcraft_service, media_service, network_service, secret_reveal, steam_service, web_search_service
 from src.services.camera_service import CameraServiceError, get_camera_service
 from src.services.notes_service import NotesError, get_notes_service
 from src.services.reminder_service import ReminderError, get_reminder_service, parse_when
@@ -37,6 +38,7 @@ from src.services.scheduler import SchedulerError, get_scheduler
 logger = get_logger(__name__)
 from src.agent.permissions import (
     needs_approval_app_open,
+    needs_approval_claude_code,
     needs_approval_file_open,
     needs_approval_file_read,
     needs_approval_power_control,
@@ -2762,6 +2764,21 @@ def handle_play_music(params: Dict[str, Any]) -> ToolResult:
 
 # --- Wi-Fi / Bluetooth --------------------------------------------------
 
+def _copy_secret_to_clipboard(secret: str, clear_after: float = 30.0) -> bool:
+    """Copy a secret, then empty the clipboard later if it still holds that secret."""
+    if not _set_clipboard_unicode(secret):
+        return False
+
+    def _clear() -> None:
+        if _get_clipboard_unicode() == secret:
+            _set_clipboard_unicode("")
+
+    timer = threading.Timer(clear_after, _clear)
+    timer.daemon = True
+    timer.start()
+    return True
+
+
 def handle_network_control(params: Dict[str, Any]) -> ToolResult:
     action = str(params.get("action", "")).strip().lower()
     try:
@@ -2783,14 +2800,17 @@ def handle_network_control(params: Dict[str, Any]) -> ToolResult:
         if action == "wifi_get_password":
             ssid = network_service.validate_ssid(params.get("ssid", ""))
             password = network_service.wifi_get_password(ssid)
-            # The password is returned as a field only. The message stays free of it, because
-            # the message is what gets spoken aloud and shown in the HUD.
+            # The password never enters the tool result: that goes to the cloud model, TTS,
+            # Telegram and history. The owner gets it on the local HUD and the clipboard instead.
+            secret_reveal.offer(f"WI-FI PASSWORD: {ssid}", password)
+            copied = _copy_secret_to_clipboard(password)
             return ToolResult(success=True, output={
-                "ssid": ssid, "password": password,
-                "message": f"Saved the Wi-Fi password for {ssid} in the Wi-Fi vault.",
+                "ssid": ssid,
+                "message": f"Showing the Wi-Fi password for {ssid} on your HUD"
+                          + (" and copied it to the clipboard (cleared in 30 seconds)." if copied else "."),
             })
         if action == "wifi_forget":
-            info = network_service.wifi_forget(params.get("ssid", ""))
+            info = network_service.wifi_forget(params.get("ssid", ""), force=bool(params.get("force", False)))
             if info["backed_up"]:
                 msg = f"Forgot {info['ssid']}. Its password is backed up, so I can reconnect later."
             else:
@@ -4398,8 +4418,13 @@ def handle_steam_add_to_cart(params: Dict[str, Any]) -> ToolResult:
                       error=None if outcome["added"] else outcome["message"])
 
 
-def handle_claude_code_run(params: Dict[str, Any]) -> ToolResult:
+def handle_claude_code_run(params: Dict[str, Any], approved: bool = False) -> ToolResult:
     from src.services import claude_code_service
+    if not approved and needs_approval_claude_code(str(params.get("project_path") or "")):
+        return ToolResult(
+            success=False, output=None, requires_permission=True, is_dangerous=True,
+            permission_message=f"Run a coding task in: {params.get('project_path') or 'the current workspace'}",
+        )
     result = claude_code_service.run_claude_code(
         str(params.get("prompt", "")),
         project_path=params.get("project_path") or None,
@@ -5010,7 +5035,7 @@ def create_default_registry() -> ToolRegistry:
     ))
     registry.register(Tool(
         name="network_control",
-        description="Check or toggle Wi-Fi and Bluetooth on Windows. Actions: wifi_status, wifi_on, wifi_off, wifi_networks (saved profiles), wifi_connect (join a saved network; needs ssid), wifi_get_password (read a saved network's password, needs ssid; stored in the Wi-Fi vault), wifi_forget (back up the password to the vault, then delete the profile; needs ssid), wifi_connect_new (add and join a network with password, or with no password reuse the vault's; needs ssid), bluetooth_status, bluetooth_devices, bluetooth_on, bluetooth_off. Turning adapters on/off may require Altron to run as administrator.",
+        description="Check or toggle Wi-Fi and Bluetooth on Windows. Actions: wifi_status, wifi_on, wifi_off, wifi_networks (saved profiles), wifi_connect (join a saved network; needs ssid), wifi_get_password (read a saved network's password, needs ssid; it is shown on the HUD and copied to the clipboard, never returned to you), wifi_forget (back up the password to the vault, then delete the profile; needs ssid; refuses if no backup was possible unless force=true), wifi_connect_new (add and join a network with password, or with no password reuse the vault's; needs ssid), bluetooth_status, bluetooth_devices, bluetooth_on, bluetooth_off. Turning adapters on/off may require Altron to run as administrator.",
         category=ToolCategory.SYSTEM,
         parameters=[
             ToolParameter("action", "string", "Network action to perform",
@@ -5019,6 +5044,7 @@ def create_default_registry() -> ToolRegistry:
                                 "bluetooth_status", "bluetooth_devices", "bluetooth_on", "bluetooth_off"]),
             ToolParameter("ssid", "string", "Wi-Fi network name (for wifi_connect, wifi_get_password, wifi_forget, wifi_connect_new)", required=False, default=""),
             ToolParameter("password", "string", "Wi-Fi password (only for wifi_connect_new; omit to reuse the vault's password)", required=False, default=""),
+            ToolParameter("force", "boolean", "wifi_forget only: delete the profile even though its password could not be backed up (set only after the user confirms)", required=False, default=False),
         ],
         handler=handle_network_control,
         requires_permission=False,
@@ -5369,7 +5395,7 @@ def create_default_registry() -> ToolRegistry:
             ToolParameter("summary", "string", "Short plain-language sentence (user's language) saying what this does; shown in the approval prompt", required=False, default=""),
         ],
         handler=handle_claude_code_run,
-        requires_permission=False,
+        requires_permission=True,
     ))
 
     return registry

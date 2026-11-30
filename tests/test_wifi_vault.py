@@ -214,15 +214,17 @@ def test_forget_backs_up_password_before_deleting(monkeypatch):
     assert netsh.calls[-1] == ["netsh", "wlan", "delete", "profile", 'name="HomeNet"']
 
 
-def test_forget_without_readable_password_still_deletes_and_says_so(monkeypatch):
+def test_forget_without_backup_refuses_unless_forced(monkeypatch):
     netsh = FakeNetsh({"Cafe 5G": PROFILE_OPEN})
     monkeypatch.setattr(network_service, "_run", netsh)
 
-    result = network_service.wifi_forget("Cafe 5G")
+    with pytest.raises(NetworkError, match="force=true"):
+        network_service.wifi_forget("Cafe 5G")
+    assert not any(v == "wlan delete profile" for v in netsh.verbs())
 
+    result = network_service.wifi_forget("Cafe 5G", force=True)
     assert result["backed_up"] is False and "did not return a password" in result["reason"]
     assert netsh.calls[-1][:4] == ["netsh", "wlan", "delete", "profile"]
-    assert network_service.vault_get("Cafe 5G") is None
 
 
 def test_forget_keeps_profile_when_backup_cannot_be_written(monkeypatch):
@@ -317,14 +319,17 @@ def test_explicit_password_replaces_the_vault_entry(monkeypatch):
 
 # --- handler behaviour -------------------------------------------------------------
 
-def test_get_password_handler_returns_password_but_keeps_it_out_of_the_message(monkeypatch):
+def test_get_password_handler_keeps_password_out_of_the_tool_result(monkeypatch):
+    from src.services import secret_reveal
     monkeypatch.setattr(network_service, "_run", FakeNetsh({"HomeNet": PROFILE_WITH_KEY.replace("Wi-Fi-HomeNet", "HomeNet")}))
+    monkeypatch.setattr(tools_mod, "_copy_secret_to_clipboard", lambda s: True)
 
     result = tools_mod.handle_network_control({"action": "wifi_get_password", "ssid": "HomeNet"})
 
     assert result.success is True
-    assert result.output["password"] == "c0lon:in:pass"
-    assert "c0lon" not in result.output["message"]   # the message is spoken aloud
+    assert "c0lon:in:pass" not in repr(result)   # the result goes to the cloud model, TTS and history
+    assert secret_reveal.take() == {"label": "WI-FI PASSWORD: HomeNet", "secret": "c0lon:in:pass"}
+    assert secret_reveal.take() is None          # one-shot
 
 
 def test_connect_new_handler_redacts_password_from_errors(monkeypatch):
@@ -344,7 +349,10 @@ def test_connect_new_handler_redacts_password_from_errors(monkeypatch):
 def test_forget_handler_reports_backup_status(monkeypatch):
     monkeypatch.setattr(network_service, "_run", FakeNetsh({"Cafe 5G": PROFILE_OPEN}))
 
-    result = tools_mod.handle_network_control({"action": "wifi_forget", "ssid": "Cafe 5G"})
+    refused = tools_mod.handle_network_control({"action": "wifi_forget", "ssid": "Cafe 5G"})
+    assert refused.success is False and "force=true" in refused.error
+
+    result = tools_mod.handle_network_control({"action": "wifi_forget", "ssid": "Cafe 5G", "force": True})
 
     assert result.success is True
     assert result.output["backed_up"] is False
@@ -358,3 +366,16 @@ def test_new_actions_are_in_the_tool_schema():
     enum = schema["properties"]["action"]["enum"]
     assert {"wifi_get_password", "wifi_forget", "wifi_connect_new"} <= set(enum)
     assert "password" in schema["properties"]
+
+
+def test_hud_reveal_route_needs_token_and_is_one_shot():
+    import ui_server
+    from src.services import secret_reveal
+    secret_reveal.offer("WI-FI PASSWORD: X", "pw-12345678")
+    client = ui_server.flask_app.test_client()
+    host = {"Host": f"127.0.0.1:{ui_server._HUD_PORT}", "Content-Type": "application/json"}
+    assert client.post("/reveal", headers=host, data="{}").status_code == 401
+    ok = client.post("/reveal", headers={**host, "X-HUD-Token": ui_server._HUD_TOKEN}, data="{}")
+    assert ok.get_json()["reveal"]["secret"] == "pw-12345678"
+    again = client.post("/reveal", headers={**host, "X-HUD-Token": ui_server._HUD_TOKEN}, data="{}")
+    assert again.get_json() == {"reveal": None}

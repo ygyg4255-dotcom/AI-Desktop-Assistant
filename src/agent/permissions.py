@@ -90,8 +90,6 @@ class PermissionGate:
         "steam_search_store",
         "steam_open_store_page",
         "steam_add_to_cart",
-        # Delegates to the local Claude Code CLI (acceptEdits, no shell, cwd-scoped).
-        "claude_code_run",
         # Puts a Recycle Bin item back where it was; never deletes or overwrites.
         "file_restore",
         # Read-only Gmail; message bodies are wrapped as untrusted content by gmail_service.
@@ -117,6 +115,7 @@ class PermissionGate:
         "app_open",
         "send_to_telegram",
         "telegram_send_file",  # sensitive paths (secrets, Wi-Fi vault, browser data) ask
+        "claude_code_run",  # edits files autonomously: only Desktop project folders outside Altron auto-run
         "remember",  # secret-looking text asks (memory_store.looks_secret)
         "schedule_task",  # kind=action that needs approval (shutdown, DANGEROUS tools) asks at scheduling time
         "power_control",  # shutdown/restart ask (needs_approval_power_control); lock/sleep/cancel run
@@ -270,6 +269,22 @@ def _has_risky_extension(path: str) -> bool:
 
 def needs_approval_file_read(path: str) -> bool:
     return is_sensitive_path(path)
+
+
+def needs_approval_claude_code(project_path: str = "") -> bool:
+    """Auto-run only inside a Desktop project folder that is not Altron's own code."""
+    from src.config.paths import get_desktop_dir
+    from src.services.claude_code_service import resolve_project_path
+    try:
+        target = Path(os.path.realpath(resolve_project_path(project_path or None)))
+        desktop = Path(os.path.realpath(get_desktop_dir()))
+        altron = Path(os.path.realpath(Path(__file__).resolve().parents[2]))
+        if is_sensitive_path(str(target)):
+            return True
+        inside = lambda base: target == base or base in target.parents
+        return inside(altron) or not inside(desktop) or target == desktop
+    except (OSError, ValueError):
+        return True
 
 
 def needs_approval_telegram_send_file(path: str) -> bool:

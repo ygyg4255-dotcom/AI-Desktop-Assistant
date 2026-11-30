@@ -152,7 +152,11 @@
       <!-- RIGHT COLUMN: CONVERSATION -->
       <aside class="panel right-panel">
         <!-- Pending tool approvals (hidden when there are none) -->
-        <div id="approvals-card" class="card approvals-card" hidden>
+        <div id="reveal-card" class="card approvals-card" hidden>
+        <div class="card-header"><span class="card-tag" id="reveal-label"></span></div>
+        <div id="reveal-secret" style="padding:8px 12px;font-family:monospace;user-select:all;word-break:break-all"></div>
+      </div>
+      <div id="approvals-card" class="card approvals-card" hidden>
           <div class="card-header">
             <span class="card-tag">APPROVAL REQUIRED</span>
           </div>

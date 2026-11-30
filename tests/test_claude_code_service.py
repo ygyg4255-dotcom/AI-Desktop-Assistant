@@ -149,11 +149,27 @@ def test_default_path_is_cwd(env, tmp_path, monkeypatch):
     assert Path(out["project_path"]).resolve() == tmp_path.resolve()
 
 
-def test_tool_registered_and_safe():
+def test_tool_registered_and_conditional():
     reg = tools_mod.create_default_registry()
     tool = reg.get("claude_code_run") if hasattr(reg, "get") else None
     assert tool is not None
-    assert "claude_code_run" in PermissionGate.SAFE_TOOLS
+    assert "claude_code_run" in PermissionGate.CONDITIONAL_TOOLS
+    assert "claude_code_run" not in PermissionGate.SAFE_TOOLS
+
+
+def test_claude_code_asks_outside_desktop_projects(tmp_path, monkeypatch):
+    from src.agent import permissions
+    desktop = tmp_path / "Desktop"
+    (desktop / "proj").mkdir(parents=True)
+    monkeypatch.setattr("src.config.paths.get_desktop_dir", lambda: desktop)
+    monkeypatch.setattr("src.services.claude_code_service.get_desktop_dir", lambda: desktop, raising=False)
+    assert permissions.needs_approval_claude_code("proj") is False
+    assert permissions.needs_approval_claude_code(str(desktop / "new")) is False
+    assert permissions.needs_approval_claude_code(str(tmp_path)) is True          # outside Desktop
+    assert permissions.needs_approval_claude_code(str(desktop)) is True           # the Desktop itself
+    assert permissions.needs_approval_claude_code("") is True                     # cwd (Altron repo)
+    repo = Path(permissions.__file__).resolve().parents[2]
+    assert permissions.needs_approval_claude_code(str(repo / "src")) is True      # Altron's own code
 
 
 def test_vscode_alias():

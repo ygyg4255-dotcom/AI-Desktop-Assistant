@@ -265,7 +265,7 @@ def wifi_get_password(ssid: str) -> str:
     return password
 
 
-def wifi_forget(ssid: str) -> dict:
+def wifi_forget(ssid: str, force: bool = False) -> dict:
     """Back up the password to the vault if it can be read, then delete the Windows profile.
 
     If the password is readable but the vault cannot be written, the profile is kept.
@@ -279,6 +279,10 @@ def wifi_forget(ssid: str) -> dict:
     except NetworkError as err:
         reason = str(err)
         logger.debug("No password backed up for %r: %s", name, err)
+        backed_up = vault_get(name) is not None  # an earlier vault copy still counts as a backup
+        if not (backed_up or force):
+            raise NetworkError(f"{reason} Forgetting {name!r} now would lose its password. "
+                               "Ask the user to confirm, then retry with force=true.")
     _run(["netsh", "wlan", "delete", "profile", f'name="{name}"'])
     return {"ssid": name, "backed_up": backed_up, "reason": reason}
 
