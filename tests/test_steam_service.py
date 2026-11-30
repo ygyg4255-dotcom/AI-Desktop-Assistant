@@ -158,3 +158,79 @@ def test_search_tool_network_error(monkeypatch):
     monkeypatch.setattr(tools, "_public_get_text", boom)
     res = tools.handle_steam_search_store({"query": "portal"})
     assert not res.success
+
+
+# ---------------------------------------------------------------- steam_library (Web API + local merge)
+
+API_JSON = json.dumps({"response": {"game_count": 3, "games": [
+    {"appid": 730, "name": "Counter-Strike 2", "playtime_forever": 125},
+    {"appid": 440, "name": "Team Fortress 2", "playtime_forever": 0},
+    {"appid": 10, "name": "alpha Game", "playtime_forever": 90},
+]}})
+
+
+@pytest.fixture
+def lib_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("ALTRON_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(steam, "get_config_value", lambda *k, **kw: {"STEAM_API_KEY": "SECRETKEY", "STEAM_ID": "7656"}.get(k[0], ""))
+    return _steam_tree(tmp_path)
+
+
+def test_library_merges_api_and_local(lib_env):
+    out = steam.get_owned_games(fetch=lambda url: API_JSON, steam_path=lib_env)
+    assert out["source"] == "steam_api" and "note" not in out
+    assert [g["name"] for g in out["games"]] == ["alpha Game", "Counter-Strike 2", "Portal 2", "Team Fortress 2"]
+    by = {g["appid"]: g for g in out["games"]}
+    assert by[730]["installed"] and by[730]["playtime_hours"] == 2.1
+    assert by[620]["installed"] and by[620]["playtime_hours"] == 0.0  # local-only game still listed
+    assert not by[440]["installed"] and by[10]["playtime_hours"] == 1.5
+
+
+def test_library_filter_and_query(lib_env):
+    f = lambda url: API_JSON
+    inst = steam.get_owned_games("installed", fetch=f, steam_path=lib_env)
+    assert {g["appid"] for g in inst["games"]} == {730, 620}
+    assert {g["appid"] for g in steam.get_owned_games("uninstalled", fetch=f, steam_path=lib_env)["games"]} == {440, 10}
+    assert [g["appid"] for g in steam.get_owned_games(query="ALPHA", fetch=f, steam_path=lib_env)["games"]] == [10]
+    with pytest.raises(steam.SteamError):
+        steam.get_owned_games("bogus", fetch=f, steam_path=lib_env)
+
+
+def test_library_fallback_missing_env(monkeypatch, lib_env):
+    monkeypatch.setattr(steam, "get_config_value", lambda *k, **kw: "")
+    def no_call(url):
+        raise AssertionError("must not call the API")
+    out = steam.get_owned_games(fetch=no_call, steam_path=lib_env)
+    assert out["source"] == "local_only" and "STEAM_API_KEY" in out["note"]
+    assert [g["appid"] for g in out["games"]] == [730, 620] or {g["appid"] for g in out["games"]} == {730, 620}
+
+
+@pytest.mark.parametrize("fetch", [
+    lambda url: (_ for _ in ()).throw(OSError("boom " + url)),
+    lambda url: '{"response": {}}',  # private profile
+    lambda url: "not json",
+])
+def test_library_fallback_api_failure(lib_env, fetch, caplog):
+    with caplog.at_level("DEBUG"):
+        out = steam.get_owned_games(fetch=fetch, steam_path=lib_env)
+    assert out["source"] == "local_only" and out["note"]
+    assert {g["appid"] for g in out["games"]} == {730, 620}
+    assert "SECRETKEY" not in caplog.text
+
+
+def test_steam_library_safe_and_routed():
+    from src.agent.tool_router import PACKS, ToolRouter
+    reg = tools.create_default_registry()
+    assert reg.get("steam_library") is not None and not reg.get("steam_library").requires_permission
+    assert PermissionGate().is_safe("steam_library")
+    assert "steam_library" in PACKS["gaming_media"]
+    for msg in ("اذكر اسماء الالعاب في مكتبة ستيم", "list my steam games", "ستيم", "مكتبة", "العاب"):
+        r = ToolRouter(reg)
+        r.observe(msg)
+        assert "gaming_media" in r.active_packs, msg
+
+
+def test_steam_library_handler(monkeypatch):
+    monkeypatch.setattr(steam, "get_owned_games", lambda m, q: {"source": "x", "count": 0, "games": [], "m": m, "q": q})
+    res = tools.handle_steam_library({"query": "por"})
+    assert res.success and res.output["m"] == "all" and res.output["q"] == "por"

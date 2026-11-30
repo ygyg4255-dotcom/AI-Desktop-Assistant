@@ -1771,6 +1771,19 @@ def handle_system_control(params: Dict[str, Any]) -> ToolResult:
         return ToolResult(success=False, output=None, error=str(e))
 
 
+def _open_url_cdp_first(url: str) -> str:
+    """Open a URL in the CDP-controlled Brave (same window as browser_video_control); OS default browser only if CDP fails."""
+    try:
+        from src.services.browser_service import get_browser_service
+        get_browser_service().open_url(url, True)
+        return "cdp"
+    except Exception as err:
+        logger.debug("CDP open failed (%s); falling back to the OS browser", err)
+    import webbrowser
+    webbrowser.open(url)
+    return "os"
+
+
 def handle_youtube_play(params: Dict[str, Any]) -> ToolResult:
     """Search YouTube for a query and immediately play the first matching video directly."""
     query = params.get("query", "").strip()
@@ -1801,24 +1814,7 @@ def handle_youtube_play(params: Dict[str, Any]) -> ToolResult:
 
     target_url = video_url or search_url
     try:
-        if platform.system() == "Windows":
-            os.startfile(target_url)
-        elif platform.system() == "Darwin":
-            subprocess.Popen(
-                ["open", target_url],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                close_fds=True
-            )
-        else:
-            subprocess.Popen(
-                ["xdg-open", target_url],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                close_fds=True
-            )
+        _open_url_cdp_first(target_url)
 
         return ToolResult(
             success=True,
@@ -2012,14 +2008,9 @@ def handle_youtube_play_and_summarize(params: Dict[str, Any]) -> ToolResult:
     # 1. Play in browser if requested
     if play:
         try:
-            import webbrowser
-            webbrowser.open(video_url)
-        except Exception:
-            try:
-                if platform.system() == "Windows":
-                    os.startfile(video_url)
-            except Exception:
-                pass
+            _open_url_cdp_first(video_url)
+        except Exception as err:
+            logger.debug("Could not open video: %s", err)
 
     # 2. Extract transcript if summarize requested
     transcript_text = ""
@@ -2754,7 +2745,7 @@ def handle_play_music(params: Dict[str, Any]) -> ToolResult:
             os.startfile(f"spotify:search:{encoded}")  # type: ignore[attr-defined]  # Windows only
         except (OSError, AttributeError) as err:
             logger.debug("Spotify app not reachable (%s); using the web player", err)
-            webbrowser.open(f"https://open.spotify.com/search/{encoded}", new=2)
+            _open_url_cdp_first(f"https://open.spotify.com/search/{encoded}")
         return ToolResult(success=True, output={
             "service": "spotify", "query": query,
             "message": f"Searching Spotify for '{query}'.",
@@ -2804,10 +2795,17 @@ def handle_network_control(params: Dict[str, Any]) -> ToolResult:
             # Telegram and history. The owner gets it on the local HUD and the clipboard instead.
             secret_reveal.offer(f"WI-FI PASSWORD: {ssid}", password)
             copied = _copy_secret_to_clipboard(password)
+            from src.services import telegram_service
+            sent = telegram_service.send_ephemeral_secret(
+                f"Wi-Fi password for {ssid}:\n{password}\n\n(deletes itself in 60 seconds)", ttl_seconds=60)
+            parts = ["on your HUD"]
+            if copied:
+                parts.append("copied to the clipboard (clears in 30s)")
+            if sent:
+                parts.append("sent to Telegram (auto-deletes in 60s)")
             return ToolResult(success=True, output={
                 "ssid": ssid,
-                "message": f"Showing the Wi-Fi password for {ssid} on your HUD"
-                          + (" and copied it to the clipboard (cleared in 30 seconds)." if copied else "."),
+                "message": f"Wi-Fi password for {ssid} is ready: " + ", ".join(parts) + ".",
             })
         if action == "wifi_forget":
             info = network_service.wifi_forget(params.get("ssid", ""), force=bool(params.get("force", False)))
@@ -3239,38 +3237,85 @@ def _record_clipboard_history(text: str) -> None:
         _CLIPBOARD_HISTORY.pop()
 
 
+def _clipboard_api():
+    """user32/kernel32 with explicit 64-bit-safe signatures (default ctypes ints truncate handles)."""
+    import ctypes
+    from ctypes import wintypes as w
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    u.OpenClipboard.argtypes, u.OpenClipboard.restype = [w.HWND], w.BOOL
+    u.CloseClipboard.restype = w.BOOL
+    u.EmptyClipboard.restype = w.BOOL
+    u.GetClipboardData.argtypes, u.GetClipboardData.restype = [w.UINT], w.HANDLE
+    u.SetClipboardData.argtypes, u.SetClipboardData.restype = [w.UINT, w.HANDLE], w.HANDLE
+    k.GlobalAlloc.argtypes, k.GlobalAlloc.restype = [w.UINT, ctypes.c_size_t], w.HGLOBAL
+    k.GlobalFree.argtypes, k.GlobalFree.restype = [w.HGLOBAL], w.HGLOBAL
+    k.GlobalLock.argtypes, k.GlobalLock.restype = [w.HGLOBAL], ctypes.c_void_p
+    k.GlobalUnlock.argtypes, k.GlobalUnlock.restype = [w.HGLOBAL], w.BOOL
+    return u, k
+
+
+def _open_clipboard(u) -> bool:
+    import time
+    for _ in range(10):  # another process may hold it briefly
+        if u.OpenClipboard(None):
+            return True
+        time.sleep(0.05)
+    return False
+
+
 def _get_clipboard_unicode() -> str:
-    """Retrieve text from Windows clipboard safely."""
+    """Read Unicode text from the Windows clipboard ("" if none or on any failure)."""
     try:
-        import win32clipboard
-        import win32con
-        win32clipboard.OpenClipboard()
-        try:
-            if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
-                return win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT) or ""
-            elif win32clipboard.IsClipboardFormatAvailable(win32con.CF_TEXT):
-                data = win32clipboard.GetClipboardData(win32con.CF_TEXT)
-                return data.decode("utf-8", errors="ignore") if isinstance(data, bytes) else str(data)
+        import ctypes
+        u, k = _clipboard_api()
+        if not _open_clipboard(u):
             return ""
+        try:
+            handle = u.GetClipboardData(13)  # CF_UNICODETEXT
+            if not handle:
+                return ""
+            ptr = k.GlobalLock(handle)
+            if not ptr:
+                return ""
+            try:
+                return ctypes.wstring_at(ptr)
+            finally:
+                k.GlobalUnlock(handle)
         finally:
-            win32clipboard.CloseClipboard()
-    except Exception:
+            u.CloseClipboard()
+    except Exception as err:
+        logger.debug("clipboard read failed: %s", err)
         return ""
 
 
 def _set_clipboard_unicode(text: str) -> bool:
-    """Set Windows clipboard to unicode text."""
+    """Set the Windows clipboard to Unicode text via ctypes (pywin32 SetClipboardData crashed natively)."""
     try:
-        import win32clipboard
-        import win32con
-        win32clipboard.OpenClipboard()
+        import ctypes
+        u, k = _clipboard_api()
+        data = (str(text) + "\0").encode("utf-16-le")
+        if not _open_clipboard(u):
+            return False
         try:
-            win32clipboard.EmptyClipboard()
-            win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, str(text))
+            u.EmptyClipboard()
+            handle = k.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
+            if not handle:
+                return False
+            ptr = k.GlobalLock(handle)
+            if not ptr:
+                k.GlobalFree(handle)
+                return False
+            ctypes.memmove(ptr, data, len(data))
+            k.GlobalUnlock(handle)
+            if not u.SetClipboardData(13, handle):  # CF_UNICODETEXT
+                k.GlobalFree(handle)  # on success the system owns the memory
+                return False
             return True
         finally:
-            win32clipboard.CloseClipboard()
-    except Exception:
+            u.CloseClipboard()
+    except Exception as err:
+        logger.debug("clipboard write failed: %s", err)
         return False
 
 
@@ -4288,6 +4333,14 @@ def handle_steam_list_installed(params: Dict[str, Any]) -> ToolResult:
     except steam_service.SteamError as err:
         return _tool_error(str(err))
     return ToolResult(success=True, output={"count": len(games), "games": games})
+
+
+def handle_steam_library(params: Dict[str, Any]) -> ToolResult:
+    try:
+        return ToolResult(success=True, output=steam_service.get_owned_games(
+            params.get("filter_mode") or "all", params.get("query") or None))
+    except steam_service.SteamError as err:
+        return _tool_error(str(err))
 
 
 def handle_steam_launch_game(params: Dict[str, Any]) -> ToolResult:
@@ -5346,6 +5399,18 @@ def create_default_registry() -> ToolRegistry:
         category=ToolCategory.SYSTEM,
         parameters=[],
         handler=handle_steam_list_installed,
+        requires_permission=False,
+    ))
+    registry.register(Tool(
+        name="steam_library",
+        description="List/search the user's full Steam library (owned games, installed flag, playtime hours). "
+                    "Uses the Steam Web API when configured, else installed games only (see 'source'/'note').",
+        category=ToolCategory.SYSTEM,
+        parameters=[
+            ToolParameter("filter_mode", "string", "all (default), installed or uninstalled", required=False),
+            ToolParameter("query", "string", "Case-insensitive title substring to search for", required=False),
+        ],
+        handler=handle_steam_library,
         requires_permission=False,
     ))
     registry.register(Tool(

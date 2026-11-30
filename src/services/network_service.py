@@ -105,7 +105,7 @@ def wifi_status() -> dict:
 
 def wifi_set_enabled(enabled: bool) -> str:
     adapter = wifi_status()["adapter"]
-    _run(["netsh", "interface", "set", "interface", f'name="{adapter}"',
+    _run(["netsh", "interface", "set", "interface", f"name={adapter}",
           "admin=enabled" if enabled else "admin=disabled"])
     return adapter
 
@@ -134,7 +134,7 @@ def wifi_connect(ssid: str) -> str:
     name = validate_ssid(ssid)
     if name not in wifi_known_networks():
         raise NetworkError(f"No saved Wi-Fi profile named {name!r}. Only known networks can be joined.")
-    _run(["netsh", "wlan", "connect", f'name="{name}"'])
+    _run(["netsh", "wlan", "connect", f"name={name}"])
     return name
 
 
@@ -247,7 +247,7 @@ def _profile_password(text: str) -> Optional[str]:
 
 
 def _read_profile_password(name: str) -> str:
-    text = _run(["netsh", "wlan", "show", "profile", f'name="{name}"', "key=clear"])
+    text = _run(["netsh", "wlan", "show", "profile", f"name={name}", "key=clear"])
     password = _profile_password(text)
     if not password:
         raise NetworkError(
@@ -283,7 +283,7 @@ def wifi_forget(ssid: str, force: bool = False) -> dict:
         if not (backed_up or force):
             raise NetworkError(f"{reason} Forgetting {name!r} now would lose its password. "
                                "Ask the user to confirm, then retry with force=true.")
-    _run(["netsh", "wlan", "delete", "profile", f'name="{name}"'])
+    _run(["netsh", "wlan", "delete", "profile", f"name={name}"])
     return {"ssid": name, "backed_up": backed_up, "reason": reason}
 
 
@@ -341,11 +341,11 @@ def wifi_connect_new(ssid: str, password: Optional[str] = None) -> str:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(xml)
-        _run(["netsh", "wlan", "add", "profile", f'filename="{tmp}"'])
+        _run(["netsh", "wlan", "add", "profile", f"filename={tmp}"])
     finally:
         _remove_quietly(tmp)
     vault_put(name, key)
-    _run(["netsh", "wlan", "connect", f'name="{name}"'])
+    _run(["netsh", "wlan", "connect", f"name={name}"])
     return name
 
 

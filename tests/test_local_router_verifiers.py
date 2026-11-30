@@ -190,3 +190,26 @@ def test_screenshot_still_triggers():
 def test_standalone_play_pause_local(p):
     r = match_local_intent(p)
     assert r["tool_name"] == "media_control" and r["tool_input"]["action"] == "play_pause"
+
+
+@pytest.mark.parametrize("text,payload,msg", [
+    ("copy: hello world", "hello world", "Copied to clipboard (11 chars)."),
+    ("copy hello world", "hello world", "Copied to clipboard (11 chars)."),
+    ("copy to clipboard: a\n  b", "a\n  b", "Copied to clipboard (5 chars)."),
+    ("انسخ: مرحبا", "مرحبا", "تم نسخ النص إلى الحافظة (5 حرفاً)."),
+    ("انسخ هذا النص الى الحافظة\nmultiline\ntext", "multiline\ntext", "تم نسخ النص إلى الحافظة (14 حرفاً)."),
+])
+def test_copy_shortcut(text, payload, msg):
+    intent = match_local_intent(text)
+    assert intent["tool_name"] == "clipboard_manager"
+    assert intent["tool_input"] == {"action": "set", "text": payload}
+    assert intent["render"](None) == msg
+
+
+@pytest.mark.parametrize("text", [
+    "copy file a.txt to b.txt", "انسخ ملف التقرير", "copy the last reply", "copy my last message",
+    "انسخ آخر رسالة", "انسخ الرد", "copy", "انسخ", "copy:", "copy to clipboard", "انسخ هذا النص الى الحافظة",
+])
+def test_copy_shortcut_guards(text):
+    intent = match_local_intent(text)
+    assert not intent or intent["tool_input"].get("action") != "set"

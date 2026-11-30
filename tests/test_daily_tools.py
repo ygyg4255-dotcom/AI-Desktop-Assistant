@@ -159,7 +159,7 @@ def test_play_music_spotify_falls_back_to_web_player(monkeypatch):
         raise OSError("no handler")
     opened = []
     monkeypatch.setattr(tools_mod.os, "startfile", no_app, raising=False)
-    monkeypatch.setattr(tools_mod.webbrowser, "open", lambda url, new=0: opened.append(url) or True)
+    monkeypatch.setattr(tools_mod, "_open_url_cdp_first", lambda url: opened.append(url) or "os")
     assert tools_mod.handle_play_music({"query": "x y", "service": "spotify"}).success
     assert opened == ["https://open.spotify.com/search/x%20y"]
 
@@ -219,7 +219,7 @@ def test_wifi_connect_only_joins_saved_networks(monkeypatch):
     monkeypatch.setattr(network_service, "wifi_known_networks", lambda: ["HomeNet"])
 
     assert network_service.wifi_connect("HomeNet") == "HomeNet"
-    assert calls == [["netsh", "wlan", "connect", 'name="HomeNet"']]
+    assert calls == [["netsh", "wlan", "connect", "name=HomeNet"]]
 
     calls.clear()
     with pytest.raises(NetworkError, match="No saved Wi-Fi profile"):
@@ -240,7 +240,7 @@ def test_wifi_toggle_targets_detected_adapter_with_fixed_argv(monkeypatch):
     calls = []
     monkeypatch.setattr(network_service, "_run", lambda argv: calls.append(argv) or NETSH_INTERFACES)
     network_service.wifi_set_enabled(False)
-    assert calls[-1] == ["netsh", "interface", "set", "interface", 'name="Wi-Fi"', "admin=disabled"]
+    assert calls[-1] == ["netsh", "interface", "set", "interface", "name=Wi-Fi", "admin=disabled"]
 
 
 def test_run_never_uses_a_shell_and_maps_elevation_errors(monkeypatch):
@@ -556,3 +556,46 @@ def test_web_search_rejects_empty_query_before_fetching(monkeypatch):
     monkeypatch.setattr(tools_mod, "_public_get_text", called)
     assert tools_mod.handle_web_search({"query": ""}).success is False
     called.assert_not_called()
+
+
+def test_youtube_play_routes_through_cdp_first(monkeypatch):
+    from unittest.mock import MagicMock
+    import src.services.browser_service as bs
+    svc, opened = MagicMock(), []
+    monkeypatch.setattr(bs, "get_browser_service", lambda: svc)
+    monkeypatch.setattr(tools_mod.webbrowser, "open", lambda *a, **k: opened.append(a) or True)
+    assert tools_mod._open_url_cdp_first("https://www.youtube.com/watch?v=abcdefghijk") == "cdp"
+    svc.open_url.assert_called_once_with("https://www.youtube.com/watch?v=abcdefghijk", True)
+    assert opened == []
+
+
+def test_youtube_play_falls_back_to_os_browser_on_cdp_failure(monkeypatch):
+    from unittest.mock import MagicMock
+    import src.services.browser_service as bs
+    svc, opened = MagicMock(), []
+    svc.open_url.side_effect = bs.BrowserError("no cdp")
+    monkeypatch.setattr(bs, "get_browser_service", lambda: svc)
+    monkeypatch.setattr(tools_mod.webbrowser, "open", lambda *a, **k: opened.append(a) or True)
+    assert tools_mod._open_url_cdp_first("https://example.com") == "os"
+    assert opened == [("https://example.com",)]
+
+
+def test_handle_youtube_play_uses_cdp_helper(monkeypatch):
+    import urllib.request
+    calls = []
+    class R:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b'/watch?v=abcdefghijk'
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: R())
+    monkeypatch.setattr(tools_mod, "_open_url_cdp_first", lambda u: calls.append(u) or "cdp")
+    assert tools_mod.handle_youtube_play({"query": "lofi"}).success
+    assert calls == ["https://www.youtube.com/watch?v=abcdefghijk"]
+
+
+def test_spotify_web_fallback_uses_cdp_helper(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tools_mod.os, "startfile", lambda u: (_ for _ in ()).throw(OSError("x")), raising=False)
+    monkeypatch.setattr(tools_mod, "_open_url_cdp_first", lambda u: calls.append(u) or "cdp")
+    assert tools_mod.handle_play_music({"query": "x y", "service": "spotify"}).success
+    assert calls == ["https://open.spotify.com/search/x%20y"]

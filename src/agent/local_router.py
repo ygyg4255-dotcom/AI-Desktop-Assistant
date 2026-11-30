@@ -560,16 +560,6 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
             "confirmation": "✅ تم لصق النص في النافذة النشطة."
         }
 
-    copy_text_match = re.match(r'^(?:انسخ|نسخ|ضع في الحافظة|ضع في الحافظه)\s+(?:هذا\s+)?(?:النص\s*)?(?:\:|\-|\s)\s*(.+)$', clean_p, re.IGNORECASE)
-    if copy_text_match:
-        text_to_copy = copy_text_match.group(1).strip()
-        if text_to_copy:
-            return {
-                "tool_name": "clipboard_manager",
-                "tool_input": {"action": "set", "text": text_to_copy},
-                "confirmation": "✅ تم نسخ النص إلى الحافظة بنجاح."
-            }
-
     return None
 
 
@@ -791,6 +781,31 @@ ROUTES = [
 _COMPILED = [(re.compile(rx), build) for rx, build in ROUTES]
 
 
+# Explicit "copy <literal text>" shortcut. Matched on the RAW prompt so the payload keeps its exact whitespace.
+_COPY_RE = re.compile(
+    r"^(?:(?P<ar>انسخ(?: هذا النص [اإ]لى الحافظ[ةه]| النص التالي)?)|"
+    r"(?P<en>copy(?: this)?(?: to clipboard)?))(?:[ \t]*:[ \t]*\r?\n?|\s+)(?P<text>.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+# Payloads that are not literal text: bare-prefix leftovers, files/folders, "the last reply", selection (normalized form).
+_COPY_NOT_TEXT = re.compile(
+    r"^(?:(?:this )?to clipboard$|(?:هذا النص )?الي الحافظه$|"
+    r"(?:the |a |my |your |that |this )?(?:files?|folders?|director(?:y|ies)|last|previous|latest|answer|reply|"
+    r"response|result|output|message|code|selected)\b|"
+    r"(?:ال)?(?:ملف|مجلد|اخر|رد\b|جواب|اجابه|رساله|نتيجه|كود|محدد))"
+)
+
+
+def _match_copy_text(prompt: str) -> Optional[Dict[str, Any]]:
+    m = _COPY_RE.match(prompt.lstrip())
+    if not m or not m.group("text").strip() or _COPY_NOT_TEXT.match(_norm(m.group("text")[:60])):
+        return None
+    text, ar = m.group("text"), m.group("ar") is not None
+    done = f"تم نسخ النص إلى الحافظة ({len(text)} حرفاً)." if ar else f"Copied to clipboard ({len(text)} chars)."
+    return {"tool_name": "clipboard_manager", "tool_input": {"action": "set", "text": text},
+            "confirmation": done, "render": lambda _o: done}
+
+
 def match_local_intent(prompt: str) -> Optional[Dict[str, Any]]:
     """Legacy rule chain first, then the ROUTES table. Returns {tool_name, tool_input, confirmation[, render]}.
 
@@ -798,6 +813,9 @@ def match_local_intent(prompt: str) -> Optional[Dict[str, Any]]:
     """
     if not prompt:
         return None
+    intent = _match_copy_text(prompt)
+    if intent:
+        return intent
     intent = _match_legacy_intent(prompt)
     if intent:
         return intent

@@ -113,6 +113,27 @@ def send_telegram_message_async(text: str, token: Optional[str] = None, chat_id:
     return thread
 
 
+def send_ephemeral_secret(text: str, ttl_seconds: int = 60) -> bool:
+    """Send a secret to the configured chat and delete it after ttl_seconds. Never logs text.
+
+    shortcut: the delete timer lives in this process, so quitting Altron within the TTL leaves the message.
+    """
+    bot_token, chat_id = resolve_credentials()
+    if not bot_token or not chat_id or not text:
+        return False
+    api = TelegramBotApi(bot_token)
+    res = api.call("sendMessage", {"chat_id": chat_id, "text": text})
+    message_id = (res.get("result") or {}).get("message_id") if res.get("ok") else None
+    if message_id is None:
+        logger.debug("ephemeral secret send failed")
+        return False
+    timer = threading.Timer(ttl_seconds, api.call, args=("deleteMessage", {"chat_id": chat_id, "message_id": message_id}))
+    timer.daemon = True
+    timer.start()
+    logger.debug("ephemeral secret sent, message_id=%s", message_id)
+    return True
+
+
 # Bot API upload limits (sendDocument 50 MB, sendPhoto 10 MB).
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
 MAX_PHOTO_BYTES = 10 * 1024 * 1024

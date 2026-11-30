@@ -6,11 +6,13 @@ so this module has no network access of its own. The only host it ever builds UR
 """
 import json
 import re
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import quote
 
 from src.config.log import get_logger
+from src.config.settings import get_config_value
 
 logger = get_logger(__name__)
 
@@ -18,6 +20,9 @@ STORE_SEARCH_URL = "https://store.steampowered.com/api/storesearch/?term={term}&
 CART_URL = "https://store.steampowered.com/cart/"
 MAX_QUERY_CHARS = 100
 MAX_SEARCH_RESULTS = 10
+OWNED_GAMES_URL = ("https://api.steampowered.com/IPlayerService/GetOwnedGames/v0001/"
+                   "?key={key}&steamid={steamid}&include_appinfo=1&include_played_free_games=1&format=json")
+API_TIMEOUT_S = 10
 
 _COMMON_STEAM_PATHS = (
     r"C:\Program Files (x86)\Steam",
@@ -159,6 +164,66 @@ def resolve_installed(name_or_appid: str, games: List[Dict[str, Any]]) -> Dict[s
         raise SteamError(f"No installed game matches '{needle}'.")
     names = ", ".join(g["name"] for g in partial[:5])
     raise SteamError(f"'{needle}' matches several installed games: {names}. Be more specific.")
+
+
+# ---------------------------------------------------------------- Full library (Web API + local)
+
+def _http_get(url: str) -> str:
+    # Host is fixed to api.steampowered.com by OWNED_GAMES_URL; the key never reaches a log line.
+    with urllib.request.urlopen(url, timeout=API_TIMEOUT_S) as resp:  # noqa: S310
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def get_owned_games(filter_mode: str = "all", query: Optional[str] = None, *,
+                    fetch: Callable[[str], str] = _http_get,
+                    steam_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Owned games merged with the local install list: ``{source, note, count, games}``.
+
+    Falls back to installed games only when the key/ID is missing or the API fails or is private.
+    """
+    mode = (filter_mode or "all").strip().lower()
+    if mode not in ("all", "installed", "uninstalled"):
+        raise SteamError("filter_mode must be 'all', 'installed' or 'uninstalled'.")
+    try:
+        local = {g["appid"]: g["name"] for g in list_installed(steam_path)}
+    except SteamError:
+        local = {}
+    key, steamid = get_config_value("STEAM_API_KEY"), get_config_value("STEAM_ID")
+    source, note, owned = "local_only", "", []
+    if not key or not steamid:
+        note = "STEAM_API_KEY or STEAM_ID is not set, so only installed games are listed."
+    else:
+        try:
+            payload = json.loads(fetch(OWNED_GAMES_URL.format(key=quote(key), steamid=quote(steamid))))
+            owned = payload["response"].get("games") or []
+        except Exception as err:  # network, HTTP, JSON or shape errors all mean "use the fallback"
+            logger.debug("Steam owned-games call failed: %s", str(err).replace(key, "***"))
+        if owned:
+            source = "steam_api"
+        else:
+            note = ("The Steam API returned no games (request failed, or the profile's game details "
+                    "are private), so only installed games are listed.")
+    merged: Dict[int, Dict[str, Any]] = {}
+    for g in owned:
+        try:
+            appid = int(g["appid"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        merged[appid] = {"appid": appid, "name": str(g.get("name") or local.get(appid) or f"App {appid}"),
+                         "installed": appid in local,
+                         "playtime_hours": round((g.get("playtime_forever") or 0) / 60, 1)}
+    for appid, name in local.items():
+        merged.setdefault(appid, {"appid": appid, "name": name, "installed": True, "playtime_hours": 0.0})
+    games = sorted(merged.values(), key=lambda g: g["name"].lower())
+    if mode != "all":
+        games = [g for g in games if g["installed"] == (mode == "installed")]
+    needle = (query or "").strip().lower()
+    if needle:
+        games = [g for g in games if needle in g["name"].lower()]
+    out: Dict[str, Any] = {"source": source, "count": len(games), "games": games}
+    if note:
+        out["note"] = note
+    return out
 
 
 # ---------------------------------------------------------------- URIs

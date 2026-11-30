@@ -86,6 +86,7 @@ class PermissionGate:
         # Steam: read-only library scan, public store search, and steam:// URIs built only
         # from a validated numeric appid (never free text).
         "steam_list_installed",
+        "steam_library",
         "steam_launch_game",
         "steam_search_store",
         "steam_open_store_page",
@@ -114,8 +115,8 @@ class PermissionGate:
         "file_open",
         "app_open",
         "send_to_telegram",
-        "telegram_send_file",  # sensitive paths (secrets, Wi-Fi vault, browser data) ask
         "claude_code_run",  # edits files autonomously: only Desktop project folders outside Altron auto-run
+        "telegram_send_file",  # sensitive paths (secrets, Wi-Fi vault, browser data) ask
         "remember",  # secret-looking text asks (memory_store.looks_secret)
         "schedule_task",  # kind=action that needs approval (shutdown, DANGEROUS tools) asks at scheduling time
         "power_control",  # shutdown/restart ask (needs_approval_power_control); lock/sleep/cancel run
@@ -252,6 +253,10 @@ def needs_approval_file_read(path: str) -> bool:
     return is_sensitive_path(path)
 
 
+def needs_approval_telegram_send_file(path: str) -> bool:
+    return is_sensitive_path(path)
+
+
 def needs_approval_claude_code(project_path: str = "") -> bool:
     """Auto-run only inside a Desktop project folder that is not Altron's own code."""
     from src.config.paths import get_desktop_dir
@@ -266,10 +271,6 @@ def needs_approval_claude_code(project_path: str = "") -> bool:
         return inside(altron) or not inside(desktop) or target == desktop
     except (OSError, ValueError):
         return True
-
-
-def needs_approval_telegram_send_file(path: str) -> bool:
-    return is_sensitive_path(path)
 
 
 def needs_approval_file_open(path: str) -> bool:

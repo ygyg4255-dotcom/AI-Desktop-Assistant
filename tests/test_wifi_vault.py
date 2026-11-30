@@ -54,12 +54,12 @@ class FakeNetsh:
     def __call__(self, argv):
         self.calls.append(list(argv))
         if argv[:4] == ["netsh", "wlan", "show", "profile"]:
-            name = argv[4].split('name="', 1)[1].rstrip('"')
+            name = argv[4].split("name=", 1)[1]
             if self.fail_show or name not in self.profiles:
                 raise NetworkError(f'The profile "{name}" is not found on the interface.')
             return self.profiles[name]
         if argv[:4] == ["netsh", "wlan", "add", "profile"]:
-            path = argv[4].split('filename="', 1)[1].rstrip('"')
+            path = argv[4].split("filename=", 1)[1]
             self.added_paths.append(path)
             with open(path, encoding="utf-8") as fh:
                 self.added_xml.append(fh.read())
@@ -175,7 +175,7 @@ def test_get_password_parses_key_content_and_stores_it(monkeypatch):
     monkeypatch.setattr(network_service, "_run", netsh)
 
     assert network_service.wifi_get_password("Wi-Fi-HomeNet") == "c0lon:in:pass"
-    assert netsh.calls == [["netsh", "wlan", "show", "profile", 'name="Wi-Fi-HomeNet"', "key=clear"]]
+    assert netsh.calls == [["netsh", "wlan", "show", "profile", "name=Wi-Fi-HomeNet", "key=clear"]]
     assert network_service.vault_get("Wi-Fi-HomeNet") == "c0lon:in:pass"
 
 
@@ -186,6 +186,19 @@ def test_get_password_open_network_raises_and_stores_nothing(monkeypatch):
     with pytest.raises(NetworkError, match="did not return a password"):
         network_service.wifi_get_password("Cafe 5G")
     assert network_service.vault_get("Cafe 5G") is None
+
+
+def test_ssid_with_spaces_builds_unquoted_netsh_arg(monkeypatch):
+    import subprocess
+    ssid = "Cafe Gotas 2.4Ghz"
+    netsh = FakeNetsh({ssid: PROFILE_WITH_KEY})
+    monkeypatch.setattr(network_service, "_run", netsh)
+
+    assert network_service.wifi_get_password(ssid) == "c0lon:in:pass"
+    argv = netsh.calls[0]
+    assert argv == ["netsh", "wlan", "show", "profile", "name=Cafe Gotas 2.4Ghz", "key=clear"]
+    # Inner quotes would be backslash-escaped by Windows and netsh rejects them (parameter error).
+    assert '\\"' not in subprocess.list2cmdline(argv)
 
 
 def test_get_password_unknown_profile_is_reported(monkeypatch):
@@ -211,7 +224,7 @@ def test_forget_backs_up_password_before_deleting(monkeypatch):
     assert network_service.vault_get("HomeNet") == "c0lon:in:pass"
     verbs = netsh.verbs()
     assert verbs.index("wlan show profile") < verbs.index("wlan delete profile")
-    assert netsh.calls[-1] == ["netsh", "wlan", "delete", "profile", 'name="HomeNet"']
+    assert netsh.calls[-1] == ["netsh", "wlan", "delete", "profile", "name=HomeNet"]
 
 
 def test_forget_without_backup_refuses_unless_forced(monkeypatch):
@@ -267,7 +280,7 @@ def test_connect_new_with_explicit_password_adds_connects_and_cleans_up(monkeypa
     assert not os.path.exists(netsh.added_paths[0])
     assert netsh.verbs()[0] == "wlan add profile"
     assert netsh.verbs()[-1].startswith("wlan connect")
-    assert netsh.calls[-1] == ["netsh", "wlan", "connect", 'name="Office & Lab"']
+    assert netsh.calls[-1] == ["netsh", "wlan", "connect", "name=Office & Lab"]
     assert network_service.vault_get("Office & Lab") == "correct horse 9"
 
 
@@ -276,7 +289,7 @@ def test_connect_new_temp_file_removed_even_when_netsh_fails(monkeypatch):
 
     def failing(argv):
         if argv[:4] == ["netsh", "wlan", "add", "profile"]:
-            seen.append(argv[4].split('filename="', 1)[1].rstrip('"'))
+            seen.append(argv[4].split("filename=", 1)[1])
             raise NetworkError("Access is denied")
         return ""
     monkeypatch.setattr(network_service, "_run", failing)
@@ -296,7 +309,7 @@ def test_connect_new_reconnects_from_vault_when_no_password_given(monkeypatch):
 
     root = ET.fromstring(netsh.added_xml[0])
     assert root.find(f"{NS}MSM/{NS}security/{NS}sharedKey/{NS}keyMaterial").text == "vault-password"
-    assert netsh.calls[-1] == ["netsh", "wlan", "connect", 'name="HomeNet"']
+    assert netsh.calls[-1] == ["netsh", "wlan", "connect", "name=HomeNet"]
 
 
 def test_connect_new_without_password_or_vault_entry_does_nothing(monkeypatch):
@@ -330,6 +343,54 @@ def test_get_password_handler_keeps_password_out_of_the_tool_result(monkeypatch)
     assert "c0lon:in:pass" not in repr(result)   # the result goes to the cloud model, TTS and history
     assert secret_reveal.take() == {"label": "WI-FI PASSWORD: HomeNet", "secret": "c0lon:in:pass"}
     assert secret_reveal.take() is None          # one-shot
+
+
+def test_ephemeral_secret_sends_then_deletes_exact_message_id(monkeypatch):
+    from src.services import telegram_service as ts
+    calls, timers = [], []
+
+    class FakeTimer:
+        def __init__(self, interval, fn, args=()):
+            timers.append((interval, fn, args))
+            self.daemon = False
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(ts, "resolve_credentials", lambda *a, **k: ("TOKEN", "42"))
+    monkeypatch.setattr(ts.TelegramBotApi, "call",
+                        lambda self, m, p: calls.append((m, p)) or {"ok": True, "result": {"message_id": 777}})
+    monkeypatch.setattr(ts.threading, "Timer", FakeTimer)
+
+    assert ts.send_ephemeral_secret("pw", ttl_seconds=60) is True
+    assert calls == [("sendMessage", {"chat_id": "42", "text": "pw"})]
+    interval, fn, args = timers[0]
+    assert interval == 60
+    fn(*args)
+    assert calls[1] == ("deleteMessage", {"chat_id": "42", "message_id": 777})
+
+
+def test_ephemeral_secret_skips_when_telegram_unconfigured(monkeypatch):
+    from src.services import telegram_service as ts
+    monkeypatch.setattr(ts, "resolve_credentials", lambda *a, **k: ("", ""))
+    assert ts.send_ephemeral_secret("pw") is False
+
+
+def test_get_password_handler_sends_telegram_but_result_and_logs_stay_clean(monkeypatch, caplog):
+    import logging
+    from src.services import secret_reveal, telegram_service as ts
+    sent = []
+    monkeypatch.setattr(network_service, "_run", FakeNetsh({"HomeNet": PROFILE_WITH_KEY.replace("Wi-Fi-HomeNet", "HomeNet")}))
+    monkeypatch.setattr(tools_mod, "_copy_secret_to_clipboard", lambda s: True)
+    monkeypatch.setattr(ts, "send_ephemeral_secret", lambda text, ttl_seconds=60: sent.append((text, ttl_seconds)) or True)
+
+    with caplog.at_level(logging.DEBUG):
+        result = tools_mod.handle_network_control({"action": "wifi_get_password", "ssid": "HomeNet"})
+    secret_reveal.take()
+
+    assert sent and "c0lon:in:pass" in sent[0][0] and sent[0][1] == 60
+    assert "c0lon:in:pass" not in repr(result)
+    assert "Telegram" in result.output["message"]
+    assert "c0lon:in:pass" not in caplog.text
 
 
 def test_connect_new_handler_redacts_password_from_errors(monkeypatch):

@@ -21,7 +21,7 @@ PACKS: Dict[str, tuple] = {
                     "wordcraft_create", "wordcraft_read", "wordcraft_edit",
                     "gridcraft_create", "gridcraft_read", "gridcraft_edit",
                     "pdfcraft_read", "pdfcraft_merge", "pdfcraft_split", "create_and_send_pdf"),
-    "gaming_media": ("steam_list_installed", "steam_launch_game", "steam_search_store",
+    "gaming_media": ("steam_list_installed", "steam_library", "steam_launch_game", "steam_search_store",
                      "steam_open_store_page", "steam_add_to_cart", "play_music",
                      "youtube_play", "youtube_play_and_summarize"),
     "dev_coding": ("claude_code_run", "code_edit", "terminal_execute"),
@@ -31,7 +31,7 @@ _KEYWORDS = {
     "browser": r"\b(brave|browser|tabs?|url|website|https?|www|youtube|videos?)\b|متصفح|تبويب|تبويبة|علامة تبويب|يوتيوب|فيديو|دقيقة|ثانية",
     "email_messaging": r"\b(gmail|e-?mail|inbox|whatsapp|telegram)\b|بريد|إيميل|ايميل|واتس|تيليجرام|تلغرام",
     "office_docs": r"\b(word|excel|powerpoint|pdf|docx|xlsx|pptx|spreadsheet|slides?)\b|ورد|اكسل|إكسل|بوربوينت",
-    "gaming_media": r"\b(steam|spotify|youtube|game|games)\b|لعبة|ألعاب|سبوتيفاي|يوتيوب",
+    "gaming_media": r"\b(steam|spotify|youtube|game|games)\b|لعبة|ألعاب|العاب|ستيم|مكتبة|سبوتيفاي|يوتيوب",
     "dev_coding": r"\b(code|coding|terminal|script|refactor)\b|كود|ترمنال|ترمينال|برمجة",
 }
 _KEYWORD_RES = {k: re.compile(v, re.IGNORECASE) for k, v in _KEYWORDS.items()}
@@ -43,7 +43,7 @@ _PACKED = {n for names in PACKS.values() for n in names}
 PARALLEL_SAFE = frozenset({
     "file_search", "file_list", "process_list", "system_info", "usage_summary", "web_fetch",
     "web_search", "list_reminders", "list_scheduled_tasks", "todo_list", "note_list", "note_read",
-    "steam_list_installed", "steam_search_store",
+    "steam_list_installed", "steam_search_store", "steam_library",
     "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read",
 })
 
