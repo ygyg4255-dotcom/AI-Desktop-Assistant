@@ -38,7 +38,9 @@ def tts():
     m.started = []
     m.speech_finished.connect(lambda: m.finished.append(1), Qt.DirectConnection)
     m.speech_started.connect(lambda t: m.started.append(t), Qt.DirectConnection)
-    return m
+    yield m
+    if m._loop is not None and not m._loop.is_running():
+        m._loop.close()  # the persistent edge-tts loop (and its self-pipe sockets) must not outlive the test
 
 
 def test_enqueue_returns_immediately_and_sentences_play_in_order(tts):

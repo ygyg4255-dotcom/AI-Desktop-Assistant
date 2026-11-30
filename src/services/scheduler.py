@@ -8,7 +8,6 @@ before it runs, so it fires at most once even if the callback crashes.
 """
 import json
 import re
-import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
@@ -16,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from src.config.log import get_logger, redact_secrets
 from src.config.paths import runtime_file
+from src.storage.sqlite_util import connect_closing
 
 logger = get_logger(__name__)
 
@@ -76,10 +76,8 @@ class SchedulerService:
         with self._conn() as c:
             c.executescript(_SCHEMA)
 
-    def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self._path, timeout=5)
-        c.row_factory = sqlite3.Row
-        return c
+    def _conn(self):
+        return connect_closing(self._path)  # `with` commits AND closes (no leaked connections)
 
     def set_callbacks(self, on_notify=None, run_action=None) -> None:
         self._on_notify, self._run_action = on_notify, run_action

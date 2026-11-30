@@ -3,12 +3,17 @@ import functools
 import sqlite3
 import json
 import threading
+import time
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from dataclasses import dataclass, field
 
-from src.config.log import redact_secrets
+from src.config.log import get_logger, redact_secrets
+
+logger = get_logger(__name__)
+
+BUSY_TIMEOUT_S = 10  # wait this long for another connection's lock instead of failing at once
 
 
 @dataclass
@@ -52,10 +57,49 @@ class Database:
         # One shared connection (check_same_thread=False) is used from HUD, voice and Telegram threads.
         self._lock = threading.RLock()
 
+    def _connect(self, target: str) -> sqlite3.Connection:
+        conn = sqlite3.connect(target, timeout=BUSY_TIMEOUT_S, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_S * 1000}")
+        return conn
+
+    def _open_verified(self) -> sqlite3.Connection:
+        """Open the DB; if it is corrupt, move it (and its -wal/-shm) aside and start a fresh one.
+
+        A locked or unopenable file (OperationalError) is NOT corruption and is never touched.
+        If the corrupt file cannot be moved, fall back to an in-memory DB so startup still succeeds.
+        """
+        target = str(self.db_path)
+        conn = None
+        try:
+            conn = self._connect(target)
+            row = conn.execute("PRAGMA integrity_check").fetchone()
+            if row and row[0] == "ok":
+                return conn
+            reason = "integrity_check failed"
+        except sqlite3.OperationalError:
+            if conn is not None:
+                conn.close()
+            raise
+        except sqlite3.DatabaseError as err:  # "file is not a database", "malformed", ...
+            reason = type(err).__name__
+        if conn is not None:
+            conn.close()
+        backup = Path(f"{target}.corrupt-{int(time.time())}")
+        try:
+            for suffix in ("", "-wal", "-shm"):
+                src = Path(target + suffix)
+                if src.exists():
+                    src.replace(backup if not suffix else Path(f"{backup}{suffix}"))
+            logger.error("Database was corrupt (%s); moved to %s and recreated", reason, backup.name)
+            return self._connect(target)
+        except OSError as err:
+            logger.error("Corrupt database could not be moved (%s); using an in-memory database", type(err).__name__)
+            return self._connect(":memory:")
+
     def initialize(self) -> None:
         """Initialize database connection and create tables."""
-        self._connection = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
+        self._connection = self._open_verified()
         self._create_tables()
         self._migrate()
 

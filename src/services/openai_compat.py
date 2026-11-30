@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
 from src.config.log import get_logger, redact_secrets
+from src.services.ai_client import RETRYABLE_HTTP
 
 logger = get_logger(__name__)
 
@@ -229,7 +230,7 @@ class OpenAICompatClient:
                 except Exception:  # noqa: BLE001
                     detail = ""
                 last = redact_secrets(f"HTTP {e.code}: {detail}", self._api_key)
-                if e.code not in (429, 502, 503, 504):
+                if e.code not in RETRYABLE_HTTP:
                     break
             except (urllib.error.URLError, TimeoutError, OSError) as e:
                 last = redact_secrets(f"Connection error: {getattr(e, 'reason', e)}", self._api_key)

@@ -4,6 +4,7 @@ import io
 import sys
 import threading
 import time
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -375,7 +376,7 @@ def test_camera_autostart_setting(tmp_path, monkeypatch, raw, expected):
 
 
 def test_main_stops_camera_on_shutdown():
-    source = open("main.py", encoding="utf-8").read()
+    source = Path("main.py").read_text(encoding="utf-8")
     assert "camera_service.stop()" in source
     assert source.index("tts_manager.stop()") < source.rindex("camera_service.stop()") < source.index("stop_hud_server(grace")
 

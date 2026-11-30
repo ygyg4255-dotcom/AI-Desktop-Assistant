@@ -209,17 +209,28 @@ class ToolRegistry:
 
 # === Built-in Tool Handlers ===
 
-from src.config.paths import get_desktop_dir
+from src.config.paths import KNOWN_FOLDER_NAMES, get_desktop_dir, get_known_folder
 
 
 def resolve_user_path(value: str) -> Path:
-    """Expand a tool path; 'desktop', 'desktop/x', '~/Desktop/x' map to the real Desktop."""
+    """Expand a tool path. 'documents/x', '~/Documents/x' and the un-redirected C:\\Users\\me\\Documents\\x
+    all map to the real (OneDrive-aware) Known Folder, so every file tool sees the same directory."""
     parts = re.split(r"[\\/]+", str(value or "").strip())
     if parts and parts[0] == "~":
         parts = parts[1:]
-    if parts and parts[0].lower() == "desktop":
-        return get_desktop_dir().joinpath(*[x for x in parts[1:] if x])
-    return Path(value).expanduser()
+    if parts and parts[0].lower() in KNOWN_FOLDER_NAMES:
+        base = get_desktop_dir() if parts[0].lower() == "desktop" else get_known_folder(parts[0])
+        return base.joinpath(*[x for x in parts[1:] if x])
+    path = Path(value).expanduser()
+    try:  # a literal ~/<Folder>/... that Windows redirects elsewhere (OneDrive) would miss the real files
+        rel = path.relative_to(Path.home())
+    except ValueError:
+        return path
+    if rel.parts and rel.parts[0].lower() in KNOWN_FOLDER_NAMES:
+        real = get_desktop_dir() if rel.parts[0].lower() == "desktop" else get_known_folder(rel.parts[0])
+        if real != Path.home() / rel.parts[0]:
+            return real.joinpath(*rel.parts[1:])
+    return path
 
 
 FILE_SEARCH_MAX_DEPTH = 8
@@ -565,7 +576,7 @@ def handle_file_open(params: Dict[str, Any], approved: bool = False) -> ToolResu
             permission_message=f"Open executable/script file: {path_str}"
         )
 
-    path = Path(path_str).expanduser()
+    path = resolve_user_path(path_str)
     if not path.exists():
         return ToolResult(success=False, output=None, error=f"File not found: {path_str}")
 
@@ -1450,7 +1461,7 @@ def handle_code_edit(params: Dict[str, Any], approved: bool = False) -> ToolResu
     if not old_string:
         return ToolResult(success=False, output=None, error="Target old_string is required")
 
-    path = Path(path_str).expanduser().resolve()
+    path = resolve_user_path(path_str).resolve()
     if not path.exists():
         return ToolResult(success=False, output=None, error=f"File not found: {path}")
     if not path.is_file():
@@ -3091,6 +3102,9 @@ def handle_web_search(params: Dict[str, Any]) -> ToolResult:
         return _tool_error(f"The search request was rejected (HTTP {err.code}).")
     except TimeoutError:
         return _tool_error("The web search timed out. Try again.")
+    except ValueError as err:  # DNS failure from the SSRF-checked opener ("Cannot resolve host")
+        logger.debug("web search could not connect: %s", err)
+        return _tool_error("The web search request failed. Check the internet connection and try again.")
     except (OSError, http.client.HTTPException) as err:
         logger.debug("web search request failed: %s", err)
         return _tool_error("The web search request failed. Check the internet connection and try again.")

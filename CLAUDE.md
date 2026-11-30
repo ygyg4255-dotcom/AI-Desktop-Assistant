@@ -36,7 +36,7 @@ recorded speech (STT only) to Groq Whisper.
   (in-memory HUD state, flushed atomically to `status.json`), `signals.py` (Qt-free
   `CallbackSignal`), `service_health.py` (HUD `phase`/`approval`/`services` payload: AI, camera, Gmail, Telegram), plus desktop icon and OmniRoute helpers.
 - `src/security/`: `pin.py` (PBKDF2 approval PIN hash/verify; `python -m src.security.pin`).
-- `src/config/`: `health.py` (bilingual en/ar startup diagnostics, `check_config`; never returns secrets), `settings.py` (configuration), `paths.py` (runtime dir), `log.py`
+- `src/config/`: `health.py` (bilingual en/ar startup diagnostics, `check_config`; never returns secrets), `settings.py` (configuration), `paths.py` (runtime dir, `get_known_folder()`: the one OneDrive-aware resolver for Desktop/Documents/Downloads/Pictures/Music/Videos, used by every file tool via `tools.resolve_user_path`), `log.py`
   (logging).
 
 ### Legacy (deprecated, do not extend)
@@ -109,7 +109,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **1360 passed** (`tests/` plus `test_agent.py`). `test_pin_settings.py` failed
+- Current status: **1420 passed** (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

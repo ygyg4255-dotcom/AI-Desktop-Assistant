@@ -2,6 +2,7 @@
 import os
 import shutil
 from pathlib import Path
+from typing import Optional
 
 _LEGACY_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -25,6 +26,70 @@ def get_desktop_dir() -> Path:
             pass  # fall through to the home-based guesses
     home = Path.home()
     cands = [home / "OneDrive" / "Desktop", home / "Desktop"]
+    return next((c for c in cands if c.is_dir()), cands[-1])
+
+
+# Windows Known Folder ids for the shorthand folders the file tools accept.
+_KNOWN_FOLDER_GUIDS = {
+    "documents": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
+    "downloads": "{374DE290-123F-4565-9164-39C4925E467B}",
+    "pictures": "{33E28130-4E1E-4676-835A-98395C3BC3BB}",
+    "music": "{4BD8D571-6D19-48D3-BE97-422220080E43}",
+    "videos": "{18989B1D-99B5-42FD-8EE3-ECC9B62E4C65}",
+}
+KNOWN_FOLDER_NAMES = ("desktop",) + tuple(_KNOWN_FOLDER_GUIDS)
+
+
+def _shell_known_folder(name: str) -> Optional[Path]:
+    """SHGetKnownFolderPath for ``name`` (follows OneDrive/Known Folder Move redirection); None if unavailable."""
+    if os.name != "nt" or name not in _KNOWN_FOLDER_GUIDS:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class GUID(ctypes.Structure):
+            _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD), ("c", wintypes.WORD), ("d", ctypes.c_ubyte * 8)]
+
+        ole32, shell32 = ctypes.WinDLL("ole32"), ctypes.WinDLL("shell32")  # private handles: no shared argtypes
+        ole32.CLSIDFromString.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(GUID)]
+        ole32.CLSIDFromString.restype = ctypes.c_long
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        ole32.CoTaskMemFree.restype = None
+        shell32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE,
+                                                 ctypes.POINTER(ctypes.c_void_p)]
+        shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+        guid, out = GUID(), ctypes.c_void_p()
+        if ole32.CLSIDFromString(_KNOWN_FOLDER_GUIDS[name], ctypes.byref(guid)) != 0:
+            return None
+        try:
+            if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out)) != 0 or not out.value:
+                return None
+            path = Path(ctypes.wstring_at(out.value))
+        finally:
+            if out.value:
+                ole32.CoTaskMemFree(out)
+        return path if path.is_dir() else None
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def get_known_folder(name: str) -> Path:
+    """The ONE resolver for Desktop/Documents/Downloads/Pictures/Music/Videos, used by every file tool.
+
+    Windows Shell API first (so a OneDrive-redirected folder wins), then ~/OneDrive/<Name> if it
+    exists, else ~/<Name>.
+    """
+    key = str(name).strip().lower()
+    if key not in KNOWN_FOLDER_NAMES:
+        raise ValueError(f"Unknown folder: {name!r}")
+    if key == "desktop":
+        return get_desktop_dir()
+    shell = _shell_known_folder(key)
+    if shell is not None:
+        return shell
+    home, title = Path.home(), key.capitalize()
+    cands = [home / "OneDrive" / title, home / title]
     return next((c for c in cands if c.is_dir()), cands[-1])
 
 

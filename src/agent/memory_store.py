@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from src.config.log import get_logger, redact_secrets
 from src.config.paths import runtime_file
+from src.storage.sqlite_util import connect_closing
 
 logger = get_logger(__name__)
 
@@ -65,9 +66,7 @@ class MemoryStore:
             c.executescript(_SCHEMA)
 
     def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self._path, timeout=5)
-        c.row_factory = sqlite3.Row
-        return _Closing(c)
+        return connect_closing(self._path)
 
     # -- write ---------------------------------------------------------------
     def add(self, kind: str, text: str) -> Optional[int]:
@@ -154,19 +153,6 @@ class MemoryStore:
             now = time.time()
             c.executemany("UPDATE memories SET hits=hits+1, last_used=? WHERE id=?", [(now, m["id"]) for m in out])
         return out
-
-
-class _Closing:
-    """sqlite3's own context manager commits but never closes; Windows then keeps the file locked."""
-    def __init__(self, c): self._c = c
-    def __getattr__(self, name): return getattr(self._c, name)
-    def __enter__(self): return self._c
-    def __exit__(self, et, ev, tb):
-        try:
-            (self._c.rollback if et else self._c.commit)()
-        finally:
-            self._c.close()
-        return False
 
 
 _stores: Dict[str, MemoryStore] = {}

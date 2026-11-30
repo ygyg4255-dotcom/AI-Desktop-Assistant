@@ -182,6 +182,57 @@ TAINT_EXEMPT_TOOLS = frozenset({
     "steam_library", "steam_search_store", "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read",
     "app_close", "window_close",
 })
+_PROVIDER_MESSAGES = {  # kind -> (English, Arabic); never includes raw provider text (may echo URLs/keys)
+    "rate": ("The AI service is busy (rate limited). Please wait a moment and try again.",
+             "خدمة الذكاء الاصطناعي مشغولة حاليا. انتظر قليلا ثم حاول مرة أخرى."),
+    "down": ("The AI service is having problems right now. Please try again shortly.",
+             "خدمة الذكاء الاصطناعي تواجه مشكلة الآن. حاول مرة أخرى بعد قليل."),
+    "auth": ("The AI service rejected my API key. Please check it in Settings.",
+             "رفضت الخدمة مفتاح API. تحقق منه في الإعدادات."),
+    "net": ("I can't reach the AI service. Check your internet connection and try again.",
+            "لا أستطيع الوصول إلى خدمة الذكاء الاصطناعي. تحقق من اتصال الإنترنت وحاول مرة أخرى."),
+    "bad": ("The AI service sent back an empty or unreadable reply. Please try again.",
+            "أعادت الخدمة ردا فارغا أو غير مفهوم. حاول مرة أخرى."),
+    "other": ("I couldn't get an answer from the AI service. Please try again.",
+              "لم أحصل على رد من خدمة الذكاء الاصطناعي. حاول مرة أخرى."),
+}
+
+
+class MalformedModelResponse(ValueError):
+    """The provider answered, but not with a usable Messages-API object."""
+
+
+def describe_provider_error(err: BaseException, arabic: bool = False) -> str:
+    """Fixed, user-safe sentence for a failed model request (classified from the error text/type)."""
+    text = f"{err}".lower()
+    if isinstance(err, MalformedModelResponse):
+        kind = "bad"
+    elif "http 429" in text:
+        kind = "rate"
+    elif "http 401" in text or "http 403" in text:
+        kind = "auth"
+    elif re.search(r"http 5\d\d", text):
+        kind = "down"
+    elif isinstance(err, (OSError, TimeoutError)) or any(
+            w in text for w in ("connection", "timed out", "timeout", "unreachable", "getaddrinfo", "ssl")):
+        kind = "net"
+    else:
+        kind = "other"
+    return _PROVIDER_MESSAGES[kind][1 if arabic else 0]
+
+
+def _validated_response(data: Any) -> Dict[str, Any]:
+    """The model reply as a dict with a list-of-dict ``content``; anything else is malformed."""
+    if not isinstance(data, dict):
+        raise MalformedModelResponse(f"response is {type(data).__name__}, not an object")
+    content = data.get("content", [])
+    if content is None:
+        content = []
+    if not isinstance(content, list) or any(not isinstance(b, dict) for b in content):
+        raise MalformedModelResponse("response content is not a list of blocks")
+    return {**data, "content": content}
+
+
 _EXTERNAL_TOOL_RE = re.compile(r"web|browse|fetch|search|read|http|terminal|screenshot|screen|ocr|clipboard|youtube|claude_code|camera|vision|telegram", re.I)
 from src.agent.local_router import match_local_intent  # noqa: E402,F401 (tests patch executor.match_local_intent)
 
@@ -913,10 +964,11 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
         for block in content:
             if block.get("type") == "tool_use":
+                tool_input = block.get("input")
                 tool_uses.append({
                     "id": block.get("id"),
                     "name": block.get("name"),
-                    "input": block.get("input", {})
+                    "input": tool_input if isinstance(tool_input, dict) else {}
                 })
 
         return tool_uses
@@ -946,6 +998,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         update_hud_status(phase="executing_tool", log_entry=None)
         try:
             result = tool.run(tool_input, approved=approved)
+        except Exception as err:  # a crashing handler fails this step, not the whole turn
+            logger.exception("Tool %s raised", tool_name)
+            result = ToolResult(success=False, output=None, error=f"{tool_name} failed: {redact_secrets(str(err)) or type(err).__name__}")
         finally:
             update_hud_status(phase="thinking")
         if (not result.success and not result.requires_permission and tool_name in RETRYABLE_TOOLS
@@ -1461,9 +1516,14 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 on_step(thinking_step)
 
             streamer = SpeechStreamer(on_sentence) if on_sentence else None
-            response_data = self._make_tool_request(
-                payload, on_text=streamer.feed if streamer else None
-            )
+            try:
+                response_data = _validated_response(self._make_tool_request(
+                    payload, on_text=streamer.feed if streamer else None
+                ))
+            except Exception as err:
+                if self._cancel_flag:
+                    raise  # the user cancelled: not a provider outage
+                return self._provider_failure_response(err, user_message, tools_used, tool_outcomes)
             if streamer:
                 streamer.flush()
 
@@ -1477,7 +1537,12 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 content = response_data.get("content", [])
                 for block in content:
                     if block.get("type") == "text":
-                        final_content += block.get("text", "")
+                        final_content += str(block.get("text") or "")
+
+                if not final_content.strip() and not tools_used and not self._cancel_flag:
+                    # Nothing said and nothing done: an unusable reply, not a success (checked before sanitizing).
+                    return self._provider_failure_response(
+                        MalformedModelResponse("empty reply"), user_message, tools_used, tool_outcomes)
 
                 # Detect plain-text tool call format: Using tool: <tool_name> with input: {"key": "value"}
                 using_tool_match = re.search(r'Using tool:\s*([a-zA-Z0-9_]+)\s*with input:\s*(\{.*\})', final_content, re.DOTALL)
@@ -1771,6 +1836,30 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             success=True,
             streamed_speech=bool(streamed_speech and final_content),
         )
+
+    def _provider_failure_response(self, err: BaseException, user_message: str,
+                                   tools_used: List[str], tool_outcomes: List[str]) -> AgentResponse:
+        """End the turn with a clear message when the model request failed or came back unusable.
+
+        The turn finishes normally (lock released by the caller, HUD back to idle) and the apology is
+        stored as the assistant turn, so the conversation never keeps a user message without a reply.
+        """
+        logger.warning("AI request failed (%s): %s", type(err).__name__, redact_secrets(str(err)))
+        arabic = any('؀' <= c <= 'ۿ' for c in (user_message or ""))
+        content = describe_provider_error(err, arabic)
+        if tool_outcomes:
+            content += (" (تم قبل التعطل: " if arabic else " (Done before the failure: ") + ", ".join(tool_outcomes) + ")"
+        self._messages.append(Message(role="assistant", content=content, timestamp=time.time()))
+        self._remember("assistant", content, tool_outcomes)
+        if self._database and self._conversation_id:
+            try:
+                self._database.add_message(self._conversation_id, "assistant", content)
+            except Exception:
+                logger.debug("Could not store the AI-failure reply", exc_info=True)
+        update_hud_status(phase="idle", log_entry=f"AI request failed: {type(err).__name__}")
+        self._state = AgentState.IDLE
+        return AgentResponse(content=content, steps=self._steps, tools_used=tools_used, success=False,
+                             error=f"ai_request_failed: {type(err).__name__}")
 
     def _make_tool_request(self, payload: Dict[str, Any], max_attempts: int = 3, backoff: float = 1.5,
                            on_text: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:

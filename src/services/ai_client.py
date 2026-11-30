@@ -25,6 +25,8 @@ logger = get_logger(__name__)
 
 
 CACHE_CONTROL = {"type": "ephemeral"}
+# Transient HTTP statuses worth another attempt: rate limit, server error, bad gateway/unavailable/timeout, Anthropic overloaded.
+RETRYABLE_HTTP = (429, 500, 502, 503, 504, 529)
 
 
 def apply_prompt_caching(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -364,7 +366,7 @@ class AIClient:
                 except Exception:
                     logger.debug("stream_tool_request: ignored error", exc_info=True)
                 self._last_error = f"HTTP {e.code}: {err_text[:160]}"
-                if e.code in (429, 502, 503, 504) and attempt < max_attempts and not self._cancel_flag:
+                if e.code in RETRYABLE_HTTP and attempt < max_attempts and not self._cancel_flag:
                     time.sleep(backoff)
                     continue
                 raise ConnectionError(self._last_error)
@@ -420,7 +422,7 @@ class AIClient:
 
                 self._last_error = f"HTTP {e.code}: {err_text[:160]}"
 
-                if e.code in (429, 502, 503, 504) and attempt < max_attempts and not self._cancel_flag:
+                if e.code in RETRYABLE_HTTP and attempt < max_attempts and not self._cancel_flag:
                     time.sleep(backoff)
                     continue
                 raise ConnectionError(self._last_error)
