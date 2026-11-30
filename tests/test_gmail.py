@@ -91,7 +91,7 @@ def test_token_refresh_reads_and_rewrites_sealed_token(monkeypatch):
 
 
 def test_status_reports_files():
-    assert gmail_service.status() == {"credentials_present": False, "authorized": False}
+    assert gmail_service.status() == {"credentials_present": False, "authorized": False, "needs_reauth": False}
     gmail_service.credentials_file().write_text("{}")
     assert gmail_service.status()["credentials_present"] is True
 
@@ -102,7 +102,7 @@ def test_legacy_files_migrate_out_of_repo(tmp_path, monkeypatch):
     (legacy / "gmail_credentials.json").write_text('{"c": 1}')
     (legacy / "gmail_token.json").write_text('{"secret": "tok"}')
     monkeypatch.setattr(gmail_service, "LEGACY_DATA_DIR", legacy)
-    assert gmail_service.status() == {"credentials_present": True, "authorized": True}
+    assert gmail_service.status() == {"credentials_present": True, "authorized": True, "needs_reauth": False}
     assert list(legacy.iterdir()) == []
     assert gmail_service.credentials_file().read_text() == '{"c": 1}'
     raw = gmail_service.token_file().read_text()
@@ -173,3 +173,15 @@ def test_schedule_send_requires_approval_and_rechecks_at_fire(svc):
     assert run_scheduled_action(reg, "gmail_send_email", ARGS["gmail_send_email"], True).success
     msgs.send.assert_called_once()
     scheduler.reset_scheduler()
+
+
+def test_reauth_flag_tracks_credential_failures(monkeypatch):
+    def boom(interactive=False):
+        raise gmail_service.GmailError(gmail_service.REAUTH_HINT)
+    monkeypatch.setattr(gmail_service, "_load_credentials", boom)
+    with pytest.raises(gmail_service.GmailError):
+        gmail_service._credentials()
+    assert gmail_service.status()["needs_reauth"] is True
+    monkeypatch.setattr(gmail_service, "_load_credentials", lambda interactive=False: object())
+    gmail_service._credentials()
+    assert gmail_service.status()["needs_reauth"] is False

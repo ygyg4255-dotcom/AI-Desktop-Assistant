@@ -115,11 +115,21 @@ def get_hud_status() -> Dict[str, Any]:
     return data
 
 
-def update_hud_status(state: Optional[str] = None, log_entry: Optional[str] = None) -> None:
+# Coarse UI state -> operational phase (explicit ``phase=`` wins; "Speaking" is still idle for the HUD).
+_PHASE_FROM_STATE = {"idle": "idle", "listening": "listening", "thinking": "thinking", "speaking": "idle"}
+
+
+def update_hud_status(state: Optional[str] = None, log_entry: Optional[str] = None,
+                      phase: Optional[str] = None, channel: Optional[str] = None) -> None:
     """Thread-safe update of HUD state and logs (deduplicating consecutive identical logs)."""
     with _LOCK:
         if state is not None:
             _STATE["state"] = state
+            phase = phase or _PHASE_FROM_STATE.get(state.strip().lower())
+        if phase:
+            _STATE["phase"] = phase
+        if channel:
+            _STATE["channel"] = channel
 
         if log_entry:
             entry = log_entry.strip()
@@ -154,5 +164,5 @@ def init_hud_status() -> None:
     """Reset to a clean default state and write it to status.json."""
     with _LOCK:
         _STATE.clear()
-        _STATE.update({"state": "Idle", "updated_at": time.time(), "logs": []})
+        _STATE.update({"state": "Idle", "phase": "idle", "channel": "", "updated_at": time.time(), "logs": []})
         _flush_locked()

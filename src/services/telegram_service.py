@@ -627,6 +627,8 @@ class TelegramRemoteListener:
             return
 
         logger.info("Started polling Telegram getUpdates for chat_id %s", self._allowed_chat_id)
+        global _ACTIVE
+        _ACTIVE = self
 
         while self._is_running:
             try:
@@ -697,6 +699,17 @@ class TelegramRemoteListener:
                 else:
                     logger.debug("Telegram poll retry %d: %s", self._failures, redact_secrets(e, self._token))
                 time.sleep(BACKOFF_STEPS[min(self._failures, len(BACKOFF_STEPS)) - 1])
+        if _ACTIVE is self:
+            _ACTIVE = None
+
+
+_ACTIVE: Optional["TelegramRemoteListener"] = None  # listener currently inside run() (HUD health)
+
+
+def polling_state() -> str:
+    """"polling" while getUpdates is healthy, else "offline" (stopped, or failing and backing off)."""
+    lst = _ACTIVE
+    return "polling" if lst is not None and lst._is_running and not lst._failures else "offline"
 
 
 def __getattr__(name):

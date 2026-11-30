@@ -117,6 +117,7 @@
         return;
       }
       renderState(data.state || 'Idle');
+      renderServices(data);
       renderMetrics(data.metrics || data);
       renderLogs(data.logs || []);
       showToast(data.toast);
@@ -141,6 +142,18 @@
       if (coreStatusTextEl) coreStatusTextEl.textContent = 'Offline';
     }
     try { window.close(); } catch (e) { /* tab not script-closable; stays on Offline */ }
+  }
+
+  // Phase/channel plus per-service health, one line (textContent only).
+  function renderServices(data) {
+    const el = document.getElementById('svc-strip');
+    if (!el) return;
+    const s = data.services || {};
+    const parts = [`${data.phase || 'idle'}${data.channel ? ' · ' + data.channel : ''}`];
+    for (const k of ['ai', 'camera', 'gmail', 'telegram']) if (s[k]) parts.push(`${k}: ${s[k].state}`);
+    el.textContent = parts.join('  |  ');
+    const err = (data.health || []).find((i) => i.severity === 'error');
+    el.title = err ? err.message : '';
   }
 
   // 3. Render State Accents & Subtitle
@@ -657,7 +670,7 @@
 
       const title = document.createElement('div');
       title.className = 'approval-tool';
-      title.textContent = `${req.tool} — via ${req.channel}`;
+      title.textContent = `${req.tool} — via ${req.channel}${req.tainted ? ' ⚠ untrusted web/email content involved · محتوى غير موثوق' : ''}`;
 
       const summary = document.createElement('div');
       summary.className = 'approval-summary';

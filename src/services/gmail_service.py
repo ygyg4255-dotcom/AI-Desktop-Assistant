@@ -78,12 +78,27 @@ def _migrate_legacy() -> None:
             logger.warning("Could not migrate %s: %s", name, err)
 
 
+_reauth_needed = False  # last credential load demanded re-authorization (HUD health)
+
+
 def status() -> Dict[str, bool]:
     _migrate_legacy()
-    return {"credentials_present": credentials_file().is_file(), "authorized": token_file().is_file()}
+    return {"credentials_present": credentials_file().is_file(), "authorized": token_file().is_file(),
+            "needs_reauth": _reauth_needed}
 
 
 def _credentials(interactive: bool = False):
+    global _reauth_needed
+    try:
+        creds = _load_credentials(interactive)
+    except GmailError as err:
+        _reauth_needed = str(err).startswith(REAUTH_HINT)
+        raise
+    _reauth_needed = False
+    return creds
+
+
+def _load_credentials(interactive: bool = False):
     """Load the saved token, refreshing it when expired. Browser login only if ``interactive``."""
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials

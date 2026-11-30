@@ -32,6 +32,7 @@ from src.agent.approvals import (
     CHANNEL_TELEGRAM,
     CHANNEL_VOICE,
 )
+from src.config.health import check_config, lang_from_setting
 from src.services.hud_status import init_hud_status, push_hud_toast, update_hud_status
 from src.services.voice_service import (
     TTSManager,
@@ -178,6 +179,14 @@ def main() -> None:
 
     # Initialize shared HUD status
     init_hud_status()
+
+    # First-run diagnostics: actionable, in the user's language; never blocks startup.
+    _lang = lang_from_setting()
+    _issues = check_config(_lang)
+    for _i in _issues:
+        {"error": logger.error, "warning": logger.warning}.get(_i.severity, logger.info)("%s", _i.message)
+    if any(i.severity == "error" for i in _issues):
+        push_hud_toast(next(i.message for i in _issues if i.severity == "error"))
 
     # Load configuration & database
     settings = Settings()

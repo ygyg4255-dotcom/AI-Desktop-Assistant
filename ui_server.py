@@ -30,6 +30,8 @@ from src.config.settings import (
 )
 from src.security import pin as pin_mod
 from src.services.openai_compat import OpenAICompatClient, validate_base_url
+from src.config.health import check_config
+from src.services.service_health import approval_view, effective_phase, get_services
 from src.services.hud_status import get_hud_status, clear_hud_logs, update_hud_status
 
 logger = get_logger("hud")
@@ -84,6 +86,11 @@ def _get_status_payload_str() -> str:
     # Enrich with active AI configuration
     cfg = get_active_config()
     data["ai_config"] = cfg
+    pending = _APPROVAL_MANAGER.list_pending() if _APPROVAL_MANAGER is not None else []
+    data["phase"] = effective_phase(data.get("phase", "idle"), pending)
+    data["approval"] = approval_view(pending)
+    data["services"] = get_services()
+    data["health"] = [i.to_dict() for i in check_config()]
     return json.dumps(data, ensure_ascii=False)
 
 

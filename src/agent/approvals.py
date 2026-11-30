@@ -281,7 +281,7 @@ class ApprovalManager:
         with self._lock:
             pin = self.pin_required
             return [
-                {**r.public_view(now), "pin_required": pin,
+                {**r.public_view(now), "pin_required": pin, "tainted": bool(r.meta.get("tainted")),
                  "attempts_left": MAX_PIN_ATTEMPTS - r.meta.get("pin_attempts", 0)}
                 for r in self._requests.values() if r.status == PENDING
             ]

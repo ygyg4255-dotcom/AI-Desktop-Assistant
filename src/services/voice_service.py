@@ -1008,7 +1008,7 @@ class SpeechRecognitionListener:
                 if not is_recording:
                     if is_voice and sum(sliding_speech_flags) >= 2:
                         is_recording = True
-                        update_hud_status(state="Listening")
+                        update_hud_status(state="Listening", channel="voice")
                         audio_chunks = list(pre_roll_frames)
                         silence_frame_count = 0
                         t_record_start = time.perf_counter()

@@ -33,7 +33,7 @@ from src.services import scheduler
 from src.agent.verifiers import verify_result
 from src.agent.tool_prompts import strip_action_tag, tag_reply, tool_result_prompt
 from src.services.ai_client import AIClient, Message
-from src.services.hud_status import update_hud_status
+from src.services.hud_status import get_hud_status, update_hud_status
 from src.services.sentence_chunker import SentenceChunker
 from src.config.log import get_logger, redact_secrets
 from src.config.paths import get_desktop_dir
@@ -943,7 +943,11 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._turn_tainted = True
         if _UNTRUSTED_SOURCE_RE.search(tool_name):
             self._turn_tainted = self._turn_untrusted = True
-        result = tool.run(tool_input, approved=approved)
+        update_hud_status(phase="executing_tool", log_entry=None)
+        try:
+            result = tool.run(tool_input, approved=approved)
+        finally:
+            update_hud_status(phase="thinking")
         if (not result.success and not result.requires_permission and tool_name in RETRYABLE_TOOLS
                 and _TRANSIENT_RE.search(result.error or "")):
             logger.info("Retrying %s once after transient error: %s", tool_name, result.error)
@@ -1075,10 +1079,13 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         if self._approvals is None:
             return (f"⚠️ يتطلب هذا الإجراء موافقة ولم يتم تنفيذه: {summary}" if arabic
                     else f"⚠️ This action needs approval and was not run: {summary}")
-        self._approvals.create_request(
+        rid = self._approvals.create_request(
             tool_name, strip_internal_keys(tool_input), channel=self._origin, summary=summary
         )
-        update_hud_status(log_entry=f"Approval pending: {tool_name} — {summary}")
+        req = self._approvals.get(rid)
+        if req is not None:
+            req.meta["tainted"] = self._turn_tainted  # HUD warns when untrusted content may have steered this
+        update_hud_status(phase="awaiting_approval", log_entry=f"Approval pending: {tool_name} — {summary}")
         return self.approval_wait_message(self._origin, tool_name, summary, arabic,
                                           pin=self._approvals.pin_required)
 
@@ -1274,7 +1281,14 @@ Available tools are provided in the tool definitions. Use them responsibly."""
     def _process_sync(self, *args, **kwargs) -> AgentResponse:
         """Serialized entry point: only one turn may touch the shared per-turn state at a time."""
         with self._run_lock:
-            return self._process_unlocked(*args, **kwargs)
+            try:
+                resp = self._process_unlocked(*args, **kwargs)
+            except Exception:
+                update_hud_status(phase="error")
+                raise
+            if get_hud_status().get("phase") != "awaiting_approval":
+                update_hud_status(phase="idle")
+            return resp
 
     def _process_unlocked(
         self,
@@ -1309,7 +1323,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         if resume_prompt is None:
             self._remember("user", user_message)
             self._tool_router.observe(user_message)
-        update_hud_status(state="Thinking")
+        update_hud_status(state="Thinking", channel=origin)
 
         # Include last 10 messages from memory.json as conversation context
         recent = self._memory.get_recent_messages(limit=10)
