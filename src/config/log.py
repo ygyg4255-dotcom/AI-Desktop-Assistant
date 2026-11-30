@@ -38,6 +38,12 @@ _GROQ_KEY_RE = re.compile(r"gsk_[A-Za-z0-9_-]{8,}")
 # Google OAuth: access token (ya29.), refresh token (1//), client secret (GOCSPX-)
 _GOOGLE_OAUTH_RE = re.compile(r"ya29\.[A-Za-z0-9_.-]{20,}|\b1//[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{10,}")
 
+# Inline credentials typed in chat/commands: "password=x", "wifi pass: x", "api key is x", "token=x".
+# shortcut: a quoted value with spaces is cut at the first space; upgrade if that leaks in practice.
+_INLINE_CRED_RE = re.compile(
+    r"(?i)\b((?:pass(?:word|wd|phrase)?|pwd|secret|(?:api|access|auth)[ _-]?(?:key|token)|token)\s*(?:=|:|\bis\b)\s*)"
+    r"(?!<redacted)[\"']?[^\s\"',;]+[\"']?")
+
 _SETUP_LOCK =threading.Lock()
 _INSTALLED: list = []  # (logger, handler) pairs added by setup_logging
 
@@ -52,7 +58,8 @@ def redact_secrets(text: object, *tokens: Optional[str]) -> str:
     out = _BARE_BOT_TOKEN_RE.sub("<redacted>", out)
     out = _ANTHROPIC_KEY_RE.sub("sk-ant-<redacted>", out)
     out = _GROQ_KEY_RE.sub("gsk_<redacted>", out)
-    return _GOOGLE_OAUTH_RE.sub("<redacted-google-oauth>", out)
+    out = _GOOGLE_OAUTH_RE.sub("<redacted-google-oauth>", out)
+    return _INLINE_CRED_RE.sub(r"\1<redacted>", out)
 
 
 class RedactingFormatter(logging.Formatter):

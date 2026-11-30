@@ -17,6 +17,7 @@ from typing import Optional, Dict, Any
 from dotenv import load_dotenv
 
 from src.config.log import get_logger
+from src.config.paths import get_runtime_dir
 
 logger = get_logger(__name__)
 
@@ -31,7 +32,6 @@ DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_FAST_MODEL = "claude-haiku-5-5"
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-_DEFAULT_DATA_DIR = Path.home() / ".ai-desktop-assistant"
 
 
 # Cached active config for the HUD /status poll (invalidated by save_ai_config or .env mtime).
@@ -64,7 +64,7 @@ def resolve_env_path(data_dir: Optional[Path] = None) -> Path:
     """
     if getattr(sys, "frozen", False):
         exe_env = Path(sys.executable).parent / ".env"
-        data_env = (data_dir or _DEFAULT_DATA_DIR) / ".env"
+        data_env = (data_dir or get_runtime_dir()) / ".env"
         if not exe_env.exists() and data_env.exists():
             return data_env
         return exe_env
@@ -291,7 +291,7 @@ class Settings:
     app_author: str = "Altron"
 
     # Paths
-    data_dir: Path = field(default_factory=lambda: Path.home() / ".ai-desktop-assistant")
+    data_dir: Path = field(default_factory=get_runtime_dir)
     db_path: Path = field(init=False)
     config_path: Path = field(init=False)
     env_path: Path = field(init=False)

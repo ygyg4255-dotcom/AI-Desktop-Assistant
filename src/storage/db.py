@@ -8,6 +8,8 @@ from typing import Optional, List, Dict, Any
 from datetime import datetime
 from dataclasses import dataclass, field
 
+from src.config.log import redact_secrets
+
 
 @dataclass
 class Conversation:
@@ -227,6 +229,7 @@ class Database:
         metadata: Dict[str, Any] = None
     ) -> int:
         """Add a message to a conversation."""
+        content = redact_secrets(content)
         cursor = self._connection.cursor()
         now = datetime.now().isoformat()
         cursor.execute(

@@ -4,7 +4,7 @@ import threading
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Union
 
-from src.config.log import get_logger
+from src.config.log import get_logger, redact_secrets
 from src.config.paths import runtime_file
 from src.agent.vision import scrub_image_data
 
@@ -70,7 +70,7 @@ class ConversationMemory:
         """Append a message and trim to last max_messages."""
         if not content:
             return
-        content = scrub_image_data(content)  # never persist base64 screenshot data
+        content = redact_secrets(scrub_image_data(content))  # no base64 screenshots or credentials on disk
         with self._lock:
             messages = self._read_messages()
             messages.append({"role": role, "content": content})
