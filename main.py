@@ -44,6 +44,7 @@ from src.services.telegram_service import (
     TelegramApprovalBridge,
     TelegramBotApi,
     TelegramRemoteListener,
+    sweep_ephemeral_messages,
     TypingIndicator,
     send_telegram_message_async,
 )
@@ -514,6 +515,7 @@ def main() -> None:
                 logger.exception("Telegram subsystem failed; restarting in 5s")
                 time.sleep(5)
 
+    threading.Thread(target=sweep_ephemeral_messages, name="AltronEphemeralSweep", daemon=True).start()
     tg_thread = threading.Thread(target=_run_telegram, name="AltronTelegramThread", daemon=True)
     tg_thread.start()
 
@@ -543,6 +545,10 @@ def main() -> None:
             active_tg_worker[0].stop()
         except Exception as err:
             logger.warning("Telegram listener did not stop cleanly: %s", err)
+    try:
+        sweep_ephemeral_messages(reschedule=False)  # delete overdue secrets; the rest are swept on next start
+    except Exception as err:
+        logger.warning("Ephemeral message sweep failed: %s", err)
     try:
         executor.cancel()
         approvals.stop()

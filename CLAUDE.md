@@ -58,7 +58,7 @@ call `.run()` on a QThread from a Python thread. Root `test_app.py`, `test_chat_
 ## Runtime directory
 Runtime state lives in `~/.ai-desktop-assistant/` (override with `ALTRON_DATA_DIR`), never in
 the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
-`telegram_offset.json`, `conversation_history.json` (redacted, capped, reference-only),
+`telegram_offset.json`, `telegram_ephemeral.json` (pending secret-message deletions, ids only), `conversation_history.json` (redacted, capped, reference-only),
 `assistant.db` and `altron.log` (rotating: 1 MB x 3). Use
 `src.config.paths.runtime_file(name)` for new files.
 
@@ -109,7 +109,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **1255 passed** (`tests/` plus `test_agent.py`). `test_pin_settings.py` failed
+- Current status: **1280 passed** (`tests/` plus `test_agent.py`). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

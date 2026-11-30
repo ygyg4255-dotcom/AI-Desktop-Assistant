@@ -113,10 +113,58 @@ def send_telegram_message_async(text: str, token: Optional[str] = None, chat_id:
     return thread
 
 
-def send_ephemeral_secret(text: str, ttl_seconds: int = 60) -> bool:
-    """Send a secret to the configured chat and delete it after ttl_seconds. Never logs text.
+_EPH_LOCK = threading.Lock()
 
-    shortcut: the delete timer lives in this process, so quitting Altron within the TTL leaves the message.
+
+def _eph_file() -> Path:
+    return runtime_file("telegram_ephemeral.json")
+
+
+def _eph_load() -> list:
+    try:
+        data = json.loads(_eph_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _eph_save(records: list) -> None:
+    path = _eph_file()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(records), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _eph_add(chat_id: str, message_id: int, delete_at: float) -> None:
+    """Persist ids and deadline only, never the secret text."""
+    with _EPH_LOCK:
+        _eph_save(_eph_load() + [{"chat_id": str(chat_id), "message_id": message_id, "delete_at": delete_at}])
+
+
+def _delete_ephemeral(api, chat_id: str, message_id: int) -> bool:
+    """deleteMessage, then drop the record. A failed delete keeps it so the next sweep retries."""
+    res = api.call("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+    # Telegram says "message to delete not found" once it is gone; nothing left to retry.
+    gone = "not found" in str(res.get("description", "")).lower()
+    if not (res.get("ok") or gone):
+        return False
+    with _EPH_LOCK:
+        _eph_save([r for r in _eph_load()
+                   if not (r.get("chat_id") == str(chat_id) and r.get("message_id") == message_id)])
+    return True
+
+
+def _schedule_delete(api, chat_id: str, message_id: int, delay: float) -> None:
+    timer = threading.Timer(delay, _delete_ephemeral, args=(api, chat_id, message_id))
+    timer.daemon = True
+    timer.start()
+
+
+def send_ephemeral_secret(text: str, ttl_seconds: int = 60) -> bool:
+    """Send a secret to the configured chat and delete it after ttl_seconds. Never logs or stores text.
+
+    A Timer does the delete; the message id + deadline are also persisted so a restart can finish the job
+    (see sweep_ephemeral_messages).
     """
     bot_token, chat_id = resolve_credentials()
     if not bot_token or not chat_id or not text:
@@ -127,11 +175,40 @@ def send_ephemeral_secret(text: str, ttl_seconds: int = 60) -> bool:
     if message_id is None:
         logger.debug("ephemeral secret send failed")
         return False
-    timer = threading.Timer(ttl_seconds, api.call, args=("deleteMessage", {"chat_id": chat_id, "message_id": message_id}))
-    timer.daemon = True
-    timer.start()
+    try:
+        _eph_add(chat_id, message_id, time.time() + ttl_seconds)
+    except OSError:
+        logger.warning("could not persist ephemeral message record; relying on in-process timer")
+    _schedule_delete(api, chat_id, message_id, ttl_seconds)
     logger.debug("ephemeral secret sent, message_id=%s", message_id)
     return True
+
+
+def sweep_ephemeral_messages(api=None, reschedule: bool = True) -> int:
+    """Delete overdue ephemeral messages now; re-arm timers for unexpired ones (startup) or leave them (shutdown).
+
+    Returns the number of records handled. Call at startup (reschedule=True) and shutdown (False).
+    """
+    with _EPH_LOCK:
+        records = _eph_load()
+    if not records:
+        return 0
+    if api is None:
+        bot_token, _ = resolve_credentials()
+        if not bot_token:
+            return 0
+        api = TelegramBotApi(bot_token)
+    now = time.time()
+    for r in records:
+        try:
+            chat_id, message_id, delete_at = str(r["chat_id"]), r["message_id"], float(r["delete_at"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if delete_at <= now:
+            _delete_ephemeral(api, chat_id, message_id)
+        elif reschedule:
+            _schedule_delete(api, chat_id, message_id, delete_at - now)
+    return len(records)
 
 
 # Bot API upload limits (sendDocument 50 MB, sendPhoto 10 MB).

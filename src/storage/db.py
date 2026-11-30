@@ -271,6 +271,21 @@ class Database:
 
     # === Tool Executions ===
 
+    _SENSITIVE_KEYS = ("password", "passwd", "passphrase", "token", "secret", "api_key", "apikey")
+
+    @classmethod
+    def _redact_obj(cls, obj: Any) -> Any:
+        """Deep-copy obj with sensitive-key values and inline credentials in strings redacted."""
+        if isinstance(obj, dict):
+            return {
+                k: "<redacted>" if any(s in str(k).lower().replace("-", "_") for s in cls._SENSITIVE_KEYS)
+                else cls._redact_obj(v)
+                for k, v in obj.items()
+            }
+        if isinstance(obj, (list, tuple)):
+            return [cls._redact_obj(v) for v in obj]
+        return redact_secrets(obj) if isinstance(obj, str) else obj
+
     def log_tool_execution(
         self,
         conversation_id: int,
@@ -285,7 +300,7 @@ class Database:
             """INSERT INTO tool_executions
                (conversation_id, tool_name, tool_input, status, created_at)
                VALUES (?, ?, ?, ?, ?)""",
-            (conversation_id, tool_name, json.dumps(tool_input), status, now)
+            (conversation_id, tool_name, json.dumps(self._redact_obj(tool_input)), status, now)
         )
         self._connection.commit()
         return cursor.lastrowid
@@ -302,7 +317,7 @@ class Database:
             """UPDATE tool_executions
                SET tool_output = ?, status = ?
                WHERE id = ?""",
-            (json.dumps(tool_output), status, execution_id)
+            (json.dumps(self._redact_obj(tool_output)), status, execution_id)
         )
         self._connection.commit()
 
