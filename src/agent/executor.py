@@ -46,9 +46,11 @@ DIRECT_ACTION_TOOLS = frozenset({
     "send_to_telegram", "desktop_icon_position", "move_application_window", "capture_and_inspect_screen",
     "capture_camera", "camera_start", "camera_stop", "whatsapp_send", "whatsapp_read", "clipboard_manager",
 })
-# Read-only SAFE tools that are safe to run twice; retried once on a transient error.
+# Read-only tools that are safe to run twice; retried once on a transient error. Mutating tools are never listed.
 RETRYABLE_TOOLS = frozenset({"file_search", "file_list", "system_info", "process_list", "note_list",
-                             "note_read", "todo_list", "list_reminders"})
+                             "note_read", "todo_list", "list_reminders", "web_fetch", "web_search", "gmail_list_messages",
+                             "gmail_read_message", "browser_list_tabs", "browser_read_page", "steam_search_store",
+                             "file_read", "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read"})
 _TRANSIENT_RE = re.compile(r"timed? ?out|temporar|busy|being used by another process|try again|connection (?:reset|aborted)", re.I)
 # A request listing several actions ("a, b and then c"); such turns must not fast-return after one tool.
 _COMPOUND_RE = re.compile(r"\b(?:and|then|also)\b|[,;،]|\bثم\b|\bو\S", re.IGNORECASE)
@@ -713,6 +715,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._previous_context = self._history.load_reference()
         self._persona_cache: Optional[str] = None
         self._tool_failures: Dict[str, int] = {}
+        self._turn_outcomes: list = []  # (tool, ok) per executed tool this turn
         self._turn_tainted = self._turn_untrusted = False
         self._memory.clear()
         self._state = AgentState.IDLE
@@ -787,6 +790,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         a text placeholder), and image data is never passed to ``_remember``/history.
         """
         text = tool_result_prompt(tool_name, result_repr, result.success, self._tool_failures.get(tool_name, 0))
+        if any(not ok for _, ok in self._turn_outcomes):  # multi-step: keep the final reply honest per step
+            text += (" Steps this turn: " + ", ".join(f"{n} {'ok' if ok else 'FAILED'}" for n, ok in self._turn_outcomes)
+                     + ". In your reply say which steps succeeded and which failed; never claim a FAILED step was done.")
         if result.success and result.image:
             kinds = self.__dict__.setdefault("_image_kinds", {})  # id(message) -> "camera" | "screenshot"
             for msg in self._messages:
@@ -951,6 +957,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._working_state.update(tool_name, tool_input, result.output)
             if tool_name == "load_tool_pack":
                 self._tool_router.activate(str(tool_input.get("pack_name") or "").strip())
+        if not result.requires_permission:
+            self._turn_outcomes.append((tool_name, result.success))
         if not result.success and not result.requires_permission:
             self._tool_failures[tool_name] = self._tool_failures.get(tool_name, 0) + 1
         return result
@@ -1285,6 +1293,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._tool_failures = {}
         if resume_prompt is None:  # a resumed turn keeps the taint of the turn that paused
             self._turn_tainted = self._turn_untrusted = False
+            self._turn_outcomes = []
         # Clean up any temporary inspect_wa.ps1 if present in root directory
         try:
             wa_script = Path("inspect_wa.ps1")

@@ -24,7 +24,7 @@
 - **Local zero-token router**: Common commands (English and Arabic) are matched locally and run with no model call. Post-tool verifiers check that an action really worked.
 - **Fast, Qt-free startup**: `main.py` runs on plain threads and never imports PySide6.
 - **Persistent memory (SQLite + FTS5)**: Long-term facts and outcomes live in `memory.db`. Relevant memories are retrieved per user turn in a cache-friendly way, and you can view and delete them in the HUD *Memories* panel.
-- **Out-of-band Approvals**: Dangerous actions (file writes and deletes, terminal commands, closing apps, ...) never run unprompted. You approve or deny each request in the HUD or with Telegram inline buttons.
+- **Out-of-band Approvals**: Dangerous actions (file writes and deletes, terminal commands, sending email, ...) never run unprompted. You approve or deny each request in the HUD or with Telegram inline buttons.
 - **Autonomous Multi-Step Execution**: Give one request and Altron chains tool calls until the task is done (up to 20 tool iterations per turn) instead of stopping after the first step or asking "shall I continue?". It only pauses for an approval or when something genuinely blocks it (for example a login or credential prompt).
 - **Compound Tasks**: One command with several actions ("list my Desktop, delete the old PDF, then send me the report") runs every step in order. If a step needs approval, the remaining steps resume automatically once you approve, so the chain is never dropped halfway.
 - **Approval PIN (optional)**: Set a PIN in the HUD settings and every dangerous approval then needs it: type it in the HUD, or reply with it in Telegram (the reply is never logged or echoed, and the message is deleted). Only a PBKDF2 hash (`APPROVAL_PIN_HASH`) is stored, wrong tries are rate-limited and locked out, and you can change or disable the PIN from the same panel. Without a PIN, the Approve/Deny buttons are used.
@@ -69,9 +69,9 @@ The vault file is local only and is never logged or committed.
 ### Approval Policy
 | Tier | Behaviour | Examples |
 |---|---|---|
-| Safe | Runs automatically | Artcraft tools, Steam tools (including `steam_add_to_cart`), `network_control`, `app_close` / `window_close` (never ask), media control, `power_control` lock/sleep, notes and to-dos, reminders, `web_search`, `open_url`, `gui_click`, `gui_scroll`, camera, PDF creation, `file_list`, `file_restore` |
-| Conditional | Auto-runs for low-risk input, asks otherwise (never a blanket "allow") | `file_read`, `file_open`, `app_open`, `send_to_telegram` and `telegram_send_file` (sensitive paths ask), `claude_code_run` (asks outside Desktop project folders), `power_control` (shutdown and restart ask) |
-| Dangerous | Always asks, per call | `file_write`, `file_delete` (to the Recycle Bin), `file_move`, `file_copy`, `terminal_execute`, `code_edit`, `gui_type`, `gui_hotkey` |
+| Safe | Runs automatically (but after Altron reads email, a web page or a browser tab, non-read-only safe tools ask until the next request) | Artcraft tools, Steam tools (including `steam_add_to_cart`), `network_control`, `app_close` / `window_close` (never ask), `window_control`, `system_control`, media control and `play_music`, notes and to-dos, reminders and scheduled-task listing/cancel, `web_search`, `web_fetch`, `open_url`, `youtube_play`, Brave browser tools, read-only Gmail (`gmail_list_messages`, `gmail_read_message`), `gui_click`, `gui_scroll`, camera, PDF creation, `file_list`, `file_search`, `file_restore`, `process_list`, `system_info` |
+| Conditional | Auto-runs for low-risk input, asks otherwise (never a blanket "allow") | `file_read`, `file_open`, `app_open`, `send_to_telegram` and `telegram_send_file` (sensitive paths ask), `claude_code_run` (asks outside Desktop project folders), `remember` (secret-looking text asks), `schedule_task` (actions that need approval ask), `power_control` (shutdown and restart ask) |
+| Dangerous | Always asks, per call | `file_write`, `file_delete` (to the Recycle Bin), `file_move`, `file_copy`, `terminal_execute`, `code_edit`, `gui_type`, `gui_hotkey`, `gmail_send_email` |
 
 Approvals are given in the HUD or with Telegram inline buttons, or with the PIN when one is set. Voice can never approve. New tools default to Dangerous.
 
@@ -231,7 +231,7 @@ The HUD opens in your browser at `http://127.0.0.1:5000`, and the console prints
 pip install pytest
 pytest -p no:cacheprovider
 ```
-`pytest.ini` limits collection to `tests/` and `test_agent.py` and disables the pytest cache, so nothing is written into the synced project folder. Tests use a temporary `ALTRON_DATA_DIR` and never touch your real `.env` or the network. Current status: **872 passed**. The root `test_app.py`, `test_chat_ui.py`, `test_step3_final.py` and `test_ui_integration.py` are manual GUI scripts for the legacy UI, not part of the suite.
+`pytest.ini` limits collection to `tests/` and `test_agent.py` and disables the pytest cache, so nothing is written into the synced project folder. Tests use a temporary `ALTRON_DATA_DIR` and never touch your real `.env` or the network. The suite has 1,200+ automated tests, verified on every push by GitHub Actions CI. The root `test_app.py`, `test_chat_ui.py`, `test_step3_final.py` and `test_ui_integration.py` are manual GUI scripts for the legacy UI, not part of the suite.
 
 ---
 

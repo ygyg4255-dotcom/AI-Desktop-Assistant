@@ -47,7 +47,7 @@ def test_context_never_in_cached_system_prompt():
 
 def test_run_tool_updates_state_on_success():
     ex = _bare_executor()
-    ex._turn_tainted, ex._tool_failures = False, {}
+    ex._turn_tainted, ex._tool_failures, ex._turn_outcomes = False, {}, []
     tool = types.SimpleNamespace(run=lambda i, approved=False: tools.ToolResult(success=True, output={"message": "ok"}))
     ex._run_tool("app_open", tool, {"app_name": "calc"})
     assert ex._working_state.last_opened_app == "calc"
