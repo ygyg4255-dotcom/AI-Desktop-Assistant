@@ -185,25 +185,6 @@ class PermissionGate:
         """Clear all session permissions."""
         self._session_rules.clear()
 
-    def get_permission_message(self, tool_name: str, tool_input: dict) -> str:
-        """Generate a human-readable permission message."""
-        messages = {
-            "file_write": f"Write to file: {tool_input.get('path', 'unknown')}",
-            "file_delete": f"Delete file: {tool_input.get('path', 'unknown')}",
-            "file_copy": f"Copy: {tool_input.get('source', 'unknown')} -> {tool_input.get('destination', 'unknown')}",
-            "file_move": f"Move/rename: {tool_input.get('source', 'unknown')} -> {tool_input.get('destination', 'unknown')}",
-            "terminal_execute": f"Run command: {tool_input.get('command', 'unknown')[:100]}",
-            "app_close": f"Close application: {tool_input.get('app_name', 'unknown')}",
-            "window_close": f"Close window: {tool_input.get('title') or tool_input.get('hwnd', 'unknown')}",
-            "browser_open_url": f"Open in browser: {str(tool_input.get('url', 'unknown'))[:200]}",
-            "browser_switch_tab": f"Switch browser tab: {tool_input.get('query', 'unknown')}",
-            "browser_close_tab": f"Close browser tab: {tool_input.get('query', 'unknown')}",
-            "code_edit": f"Edit file: {tool_input.get('path', 'unknown')} (targeted replace)",
-            "gui_type": f"Type text: {str(tool_input.get('text', ''))[:60]!r}",
-            "gui_hotkey": f"Press hotkey: {tool_input.get('keys', 'unknown')}",
-        }
-        return messages.get(tool_name, f"Execute tool: {tool_name}")
-
 
 # === Per-call input checks used by conditional tools ===
 
