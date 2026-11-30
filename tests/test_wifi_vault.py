@@ -114,12 +114,23 @@ def test_vault_persists_across_instances_and_is_in_runtime_dir():
     assert _vault_file().parent == network_service.vault_path().parent
     assert _vault_file().name == "wifi_vault.json"
     on_disk = json.loads(_vault_file().read_text(encoding="utf-8"))
-    assert on_disk == {"HomeNet": "secret-one", "Cafe 5G": "secret-two"}
+    assert set(on_disk) == {"HomeNet", "Cafe 5G"}
+    assert all(v.startswith("dpapi:") and "secret" not in v for v in on_disk.values())
 
     # A fresh read (simulating a restart) sees the same data.
     assert network_service.vault_get("HomeNet") == "secret-one"
     assert network_service.vault_get("Cafe 5G") == "secret-two"
     assert network_service.vault_get("Unknown") is None
+
+
+def test_legacy_plaintext_vault_is_readable_and_migrated_on_next_write():
+    _vault_file().parent.mkdir(parents=True, exist_ok=True)
+    _vault_file().write_text(json.dumps({"Old": "plain-pass1"}), encoding="utf-8")
+    assert network_service.vault_get("Old") == "plain-pass1"
+    network_service.vault_put("New", "new-pass-12")
+    on_disk = json.loads(_vault_file().read_text(encoding="utf-8"))
+    assert all(v.startswith("dpapi:") for v in on_disk.values())
+    assert network_service.vault_get("Old") == "plain-pass1"
 
 
 def test_vault_write_is_atomic_and_leaves_no_temp_files():

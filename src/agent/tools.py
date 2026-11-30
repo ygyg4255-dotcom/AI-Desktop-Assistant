@@ -40,6 +40,7 @@ from src.agent.permissions import (
     needs_approval_file_open,
     needs_approval_file_read,
     needs_approval_power_control,
+    needs_approval_telegram_send_file,
 )
 
 
@@ -2196,11 +2197,18 @@ def handle_create_and_send_pdf(params: Dict[str, Any]) -> ToolResult:
         )
 
 
-def handle_telegram_send_file(params: Dict[str, Any]) -> ToolResult:
-    """Send a local file to the owner's Telegram chat (fixed destination, auto-approved)."""
-    from src.services.telegram_service import send_file
+def handle_telegram_send_file(params: Dict[str, Any], approved: bool = False) -> ToolResult:
+    """Send a local file to the owner's Telegram chat (fixed destination; sensitive paths ask)."""
+    from src.services.telegram_service import resolve_send_path, send_file
     path = str(params.get("path") or "").strip()
     caption = str(params.get("caption") or "").strip() or None
+    if path and not approved and needs_approval_telegram_send_file(str(resolve_send_path(path))):
+        return ToolResult(
+            success=False, output=None,
+            error="Approval required: this file holds secrets or browser data.",
+            requires_permission=True, is_dangerous=True,
+            permission_message=f"Send sensitive file to Telegram (leaves this machine): {path}",
+        )
     ok, msg = send_file(path, caption)
     if not ok:
         return ToolResult(success=False, output=None, error=msg)
@@ -4757,7 +4765,7 @@ def create_default_registry() -> ToolRegistry:
             ToolParameter("caption", "string", "Optional caption", required=False, default=""),
         ],
         handler=handle_telegram_send_file,
-        requires_permission=False
+        requires_permission=True
     ))
 
     # Screen Capture & Vision Tools

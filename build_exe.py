@@ -83,6 +83,9 @@ def build() -> bool:
     root_dir = Path(__file__).resolve().parent
     entry_point = root_dir / "main.py"
     ui_dir = root_dir / "ui"
+    if not (root_dir / "prompts" / "system_prompt.txt").is_file():
+        log.error("[FAIL] Missing prompts/system_prompt.txt")
+        return False
     dist_dir = root_dir / "dist"
     build_dir = root_dir / "build"
     onefile = "--onefile" in sys.argv
@@ -110,6 +113,8 @@ def build() -> bool:
         f"--paths={root_dir}",
         # ui_server.py serves <bundle>/ui next to its own module file
         f"--add-data={ui_dir};ui",
+        # executor.py loads <bundle>/prompts/system_prompt.txt; without it the persona and rules vanish
+        f"--add-data={root_dir / 'prompts'};prompts",
         "--onefile" if onefile else "--onedir",
     ]
     args += [f"--hidden-import={name}" for name in HIDDEN_IMPORTS]

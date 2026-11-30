@@ -76,7 +76,20 @@ def test_tool_registered_and_safe():
     from src.agent.permissions import PermissionGate
     from src.agent.tools import create_default_registry
     assert create_default_registry().get("telegram_send_file") is not None
-    assert "telegram_send_file" in PermissionGate.SAFE_TOOLS
+    assert "telegram_send_file" in PermissionGate.CONDITIONAL_TOOLS
+    assert "telegram_send_file" not in PermissionGate.SAFE_TOOLS
+
+
+def test_sensitive_files_need_approval_before_telegram_send(tmp_path):
+    from src.agent.tools import handle_telegram_send_file
+    for name in (".env", "wifi_vault.json", "wifi_vault.json.corrupt-1", "memory.json"):
+        f = tmp_path / name
+        f.write_text("x")
+        with patch("src.services.telegram_service.send_file") as sf:
+            r = handle_telegram_send_file({"path": str(f)})
+        assert r.requires_permission and not sf.called, name
+    with patch("src.services.telegram_service.send_file", return_value=(True, ".env")) as sf:
+        assert handle_telegram_send_file({"path": str(tmp_path / ".env")}, approved=True).success
 
 
 def test_tool_handler_error_and_success():

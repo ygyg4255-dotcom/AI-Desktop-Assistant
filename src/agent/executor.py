@@ -744,6 +744,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 except Exception:
                     logger.debug("ignored error", exc_info=True)
 
+        if not persona:
+            logger.warning("prompts/system_prompt.txt not found; running with the built-in prompt only")
         persona = self._persona_cache = persona or ""
         nl = chr(10) * 2
         prompt = f"{persona}{nl}{self.SYSTEM_PROMPT}" if persona else self.SYSTEM_PROMPT

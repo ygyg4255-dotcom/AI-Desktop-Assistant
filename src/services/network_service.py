@@ -7,6 +7,7 @@ SSID, must match a profile that already exists on this PC and is passed as a sin
 Toggling an adapter normally needs an elevated (administrator) Altron. When it is refused,
 the error says so rather than failing silently.
 """
+import base64
 import json
 import os
 import re
@@ -26,6 +27,7 @@ logger = get_logger(__name__)
 
 # Saved Wi-Fi passwords ({ssid: password}) live in the runtime dir, never in the project folder.
 # This is the one place Altron keeps a credential, and only for Wi-Fi networks the user names.
+# Values are DPAPI-encrypted ("dpapi:<base64>"); old plaintext entries are migrated on the next write.
 VAULT_FILENAME = "wifi_vault.json"
 PASSWORD_MIN_CHARS = 8    # WPA2/WPA3 passphrase length limits
 PASSWORD_MAX_CHARS = 63
@@ -189,16 +191,38 @@ def _remove_quietly(path: str) -> None:
         logger.warning("Could not delete temporary Wi-Fi file: %s", err)
 
 
+_SEALED = "dpapi:"
+
+
+def _seal(password: str) -> str:
+    """Encrypt with Windows DPAPI: only this Windows user on this PC can decrypt it."""
+    import win32crypt
+    blob = win32crypt.CryptProtectData(password.encode("utf-8"), "altron-wifi", None, None, None, 0)
+    return _SEALED + base64.b64encode(blob).decode("ascii")
+
+
+def _unseal(value: str) -> str:
+    if not value.startswith(_SEALED):  # legacy plaintext entry; re-sealed on the next write
+        return value
+    import win32crypt
+    try:
+        blob = base64.b64decode(value[len(_SEALED):])
+        return win32crypt.CryptUnprotectData(blob, None, None, None, 0)[1].decode("utf-8")
+    except Exception as err:  # pywin32 raises pywintypes.error; the type is not importable off Windows
+        raise NetworkError("The saved Wi-Fi password could not be decrypted (wrong Windows user?).") from err
+
+
 def vault_get(ssid: str) -> Optional[str]:
     with _vault_lock:
-        return _load_vault().get(validate_ssid(ssid))
+        value = _load_vault().get(validate_ssid(ssid))
+    return None if value is None else _unseal(value)
 
 
 def vault_put(ssid: str, password: str) -> None:
     name = validate_ssid(ssid)
     with _vault_lock:
-        data = _load_vault()
-        data[name] = password
+        data = {k: v if v.startswith(_SEALED) else _seal(v) for k, v in _load_vault().items()}
+        data[name] = _seal(password)
         _save_vault(data)
 
 

@@ -85,7 +85,6 @@ class PermissionGate:
         "pdfcraft_split",
         # Steam: read-only library scan, public store search, and steam:// URIs built only
         # from a validated numeric appid (never free text).
-        "telegram_send_file",
         "steam_list_installed",
         "steam_launch_game",
         "steam_search_store",
@@ -117,6 +116,7 @@ class PermissionGate:
         "file_open",
         "app_open",
         "send_to_telegram",
+        "telegram_send_file",  # sensitive paths (secrets, Wi-Fi vault, browser data) ask
         "remember",  # secret-looking text asks (memory_store.looks_secret)
         "schedule_task",  # kind=action that needs approval (shutdown, DANGEROUS tools) asks at scheduling time
         "power_control",  # shutdown/restart ask (needs_approval_power_control); lock/sleep/cancel run
@@ -209,7 +209,8 @@ class PermissionGate:
 # === Per-call input checks used by conditional tools ===
 
 _SENSITIVE_SUFFIXES = (".pem", ".key", ".pfx", ".p12", ".ppk", ".kdbx")
-_SENSITIVE_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
+_SENSITIVE_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+                       "wifi_vault", ".wifi_vault")  # Wi-Fi vault, its .corrupt-* and temp copies
 _SENSITIVE_NAMES = {"memory.json", "status.json"}
 _SENSITIVE_DIRS = {".ssh", ".aws", ".gnupg", "user data"}  # "User Data": Chrome/Edge/Brave profiles
 _SENSITIVE_DIR_PAIRS = {
@@ -268,6 +269,10 @@ def _has_risky_extension(path: str) -> bool:
 
 
 def needs_approval_file_read(path: str) -> bool:
+    return is_sensitive_path(path)
+
+
+def needs_approval_telegram_send_file(path: str) -> bool:
     return is_sensitive_path(path)
 
 
