@@ -74,7 +74,6 @@ def test_sqlite_storage():
     # Cleanup
     db.close()
     print("\n[RESULT] SQLite Storage: PASSED")
-    return True
 
 
 def test_tool_registry():
@@ -145,7 +144,6 @@ def test_tool_registry():
     print(f"        Permission message: {result.permission_message}")
 
     print("\n[RESULT] Tool Registry: PASSED")
-    return True
 
 
 def test_permission_gate():
@@ -190,7 +188,6 @@ def test_permission_gate():
     print("    [OK] Session permissions work")
 
     print("\n[RESULT] Permission Gate: PASSED")
-    return True
 
 
 def test_agent_executor():
@@ -272,6 +269,11 @@ def test_agent_executor():
 
     db.close()
     print("\n[RESULT] Agent Executor: PASSED")
+
+
+def _run(fn):
+    """Manual-runner adapter: a test passes when it raises nothing (pytest ignores this helper)."""
+    fn()
     return True
 
 
@@ -285,25 +287,25 @@ def main():
 
     # Run tests
     try:
-        results.append(("SQLite Storage", test_sqlite_storage()))
+        results.append(("SQLite Storage", _run(test_sqlite_storage)))
     except Exception as e:
         print(f"\n[FAIL] SQLite Storage: {e}")
         results.append(("SQLite Storage", False))
 
     try:
-        results.append(("Tool Registry", test_tool_registry()))
+        results.append(("Tool Registry", _run(test_tool_registry)))
     except Exception as e:
         print(f"\n[FAIL] Tool Registry: {e}")
         results.append(("Tool Registry", False))
 
     try:
-        results.append(("Permission Gate", test_permission_gate()))
+        results.append(("Permission Gate", _run(test_permission_gate)))
     except Exception as e:
         print(f"\n[FAIL] Permission Gate: {e}")
         results.append(("Permission Gate", False))
 
     try:
-        results.append(("Agent Executor", test_agent_executor()))
+        results.append(("Agent Executor", _run(test_agent_executor)))
     except Exception as e:
         print(f"\n[FAIL] Agent Executor: {e}")
         results.append(("Agent Executor", False))

@@ -25,3 +25,38 @@ def _no_ambient_approval_pin(monkeypatch):
 def _isolated_data_dir(monkeypatch, tmp_path):
     """Executor turns write outcome memories; keep that out of the real runtime dir (tests may override)."""
     monkeypatch.setenv("ALTRON_DATA_DIR", str(tmp_path / "altron-data"))
+
+
+@pytest.fixture(autouse=True)
+def _block_real_telegram(monkeypatch):
+    """No test may reach api.telegram.org with the developer's real .env credentials.
+
+    Tests that exercise Telegram install their own fake urlopen/requests.post, which replaces this guard.
+    A blocked attempt fails the test at teardown, so a leak can never pass silently.
+    """
+    import urllib.request
+
+    import requests
+
+    attempts = []
+    real_urlopen, real_post = urllib.request.urlopen, requests.post
+
+    def _is_telegram(target):
+        return "api.telegram.org" in str(getattr(target, "full_url", target))
+
+    def urlopen(target, *args, **kwargs):
+        if _is_telegram(target):
+            attempts.append("urlopen")
+            raise RuntimeError("real Telegram call blocked in tests")
+        return real_urlopen(target, *args, **kwargs)
+
+    def post(url, *args, **kwargs):
+        if _is_telegram(url):
+            attempts.append("requests.post")
+            raise RuntimeError("real Telegram call blocked in tests")
+        return real_post(url, *args, **kwargs)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(requests, "post", post)
+    yield
+    assert not attempts, f"test attempted a real Telegram request: {attempts}"

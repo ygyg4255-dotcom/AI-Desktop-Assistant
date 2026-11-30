@@ -221,6 +221,10 @@ def resolve_user_path(value: str) -> Path:
     return Path(value).expanduser()
 
 
+FILE_SEARCH_MAX_DEPTH = 8
+FILE_SEARCH_TIMEOUT_S = 10
+
+
 def handle_file_search(params: Dict[str, Any]) -> ToolResult:
     """Handle file search tool."""
     query = params.get("query", "")
@@ -237,16 +241,25 @@ def handle_file_search(params: Dict[str, Any]) -> ToolResult:
                 error=f"Directory not found: {directory}"
             )
 
-        for item in search_dir.rglob("*"):
-            if query.lower() in item.name.lower():
-                results.append(str(item))
-                if len(results) >= 20:  # Limit results
-                    break
+        needle = query.lower()
+        deadline = time.monotonic() + FILE_SEARCH_TIMEOUT_S
+        base_depth = len(search_dir.parts)
+        truncated = False
+        for dirpath, dirnames, filenames in os.walk(search_dir):  # does not follow symlinks
+            if len(Path(dirpath).parts) - base_depth >= FILE_SEARCH_MAX_DEPTH:
+                dirnames[:] = []
+            results.extend(os.path.join(dirpath, n) for n in dirnames + filenames if needle in n.lower())
+            if len(results) >= 20:  # Limit results
+                del results[20:]
+                break
+            if time.monotonic() > deadline:
+                truncated = True
+                break
 
-        return ToolResult(
-            success=True,
-            output={"files": results, "count": len(results)}
-        )
+        output = {"files": results, "count": len(results)}
+        if truncated:
+            output["note"] = f"Search stopped after {FILE_SEARCH_TIMEOUT_S}s; narrow the directory for full coverage."
+        return ToolResult(success=True, output=output)
     except Exception as e:
         return ToolResult(
             success=False,

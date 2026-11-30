@@ -5,6 +5,8 @@ Email text is attacker-controlled, so ``read_message`` wraps it in untrusted-dat
 Google libraries are imported lazily so the app starts without them.
 """
 import base64
+import json
+import shutil
 import threading
 from email.message import EmailMessage
 from email.utils import parseaddr
@@ -12,13 +14,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from src.config.log import get_logger
+from src.config.paths import runtime_file
 
 logger = get_logger(__name__)
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.send"]
-DATA_DIR = Path(__file__).resolve().parents[2] / "data"
-CREDENTIALS_FILE = DATA_DIR / "gmail_credentials.json"
-TOKEN_FILE = DATA_DIR / "gmail_token.json"
+LEGACY_DATA_DIR = Path(__file__).resolve().parents[2] / "data"  # inside the OneDrive-synced repo: migrate out
+_SEALED = "dpapi:"
 MAX_BODY_CHARS = 8000
 MAX_RESULTS_CAP = 25
 UNTRUSTED_OPEN = "<untrusted_email_content>"
@@ -29,8 +31,52 @@ class GmailError(Exception):
     """User-presentable Gmail failure (never contains tokens)."""
 
 
+def credentials_file() -> Path:
+    return runtime_file("gmail_credentials.json")
+
+
+def token_file() -> Path:
+    return runtime_file("gmail_token.json")
+
+
+def _seal(text: str) -> str:
+    """Encrypt with Windows DPAPI (same scheme as the Wi-Fi vault): only this Windows user can decrypt."""
+    import win32crypt
+    blob = win32crypt.CryptProtectData(text.encode("utf-8"), "altron-gmail", None, None, None, 0)
+    return _SEALED + base64.b64encode(blob).decode("ascii")
+
+
+def _unseal(value: str) -> str:
+    if not value.startswith(_SEALED):  # legacy plaintext token; re-sealed on the next write
+        return value
+    import win32crypt
+    try:
+        return win32crypt.CryptUnprotectData(base64.b64decode(value[len(_SEALED):]), None, None, None, 0)[1].decode("utf-8")
+    except Exception as err:  # pywin32 raises pywintypes.error; not importable off Windows
+        raise GmailError("The saved Gmail token could not be decrypted (wrong Windows user?). Re-authorize.") from err
+
+
+def _migrate_legacy() -> None:
+    """Move credentials/token out of <repo>/data into the runtime dir; the token is sealed on the way."""
+    for name in ("gmail_credentials.json", "gmail_token.json"):
+        old, new = LEGACY_DATA_DIR / name, runtime_file(name)
+        if not old.is_file() or new.exists():
+            continue
+        try:
+            new.parent.mkdir(parents=True, exist_ok=True)
+            if name == "gmail_token.json":
+                new.write_text(_seal(old.read_text(encoding="utf-8")), encoding="utf-8")
+                old.unlink()
+            else:
+                shutil.move(str(old), str(new))
+            logger.info("Moved %s out of the project folder", name)
+        except Exception as err:  # a failed move must never lose the original
+            logger.warning("Could not migrate %s: %s", name, err)
+
+
 def status() -> Dict[str, bool]:
-    return {"credentials_present": CREDENTIALS_FILE.is_file(), "authorized": TOKEN_FILE.is_file()}
+    _migrate_legacy()
+    return {"credentials_present": credentials_file().is_file(), "authorized": token_file().is_file()}
 
 
 def _credentials(interactive: bool = False):
@@ -38,20 +84,24 @@ def _credentials(interactive: bool = False):
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
 
-    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES) if TOKEN_FILE.is_file() else None
+    _migrate_legacy()
+    token, cred_file = token_file(), credentials_file()
+    creds = None
+    if token.is_file():
+        creds = Credentials.from_authorized_user_info(json.loads(_unseal(token.read_text(encoding="utf-8"))), SCOPES)
     if creds and creds.valid:
         return creds
     if creds and creds.expired and creds.refresh_token:
         creds.refresh(Request())
     elif interactive:
         from google_auth_oauthlib.flow import InstalledAppFlow
-        if not CREDENTIALS_FILE.is_file():
-            raise GmailError(f"Missing {CREDENTIALS_FILE.name} in the data folder.")
-        creds = InstalledAppFlow.from_client_secrets_file(str(CREDENTIALS_FILE), SCOPES).run_local_server(port=0)
+        if not cred_file.is_file():
+            raise GmailError(f"Missing {cred_file.name} in {cred_file.parent}.")
+        creds = InstalledAppFlow.from_client_secrets_file(str(cred_file), SCOPES).run_local_server(port=0)
     else:
         raise GmailError("Gmail is not authorized yet. Run: python -m src.services.gmail_service")
-    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    TOKEN_FILE.write_text(creds.to_json(), encoding="utf-8")
+    token.parent.mkdir(parents=True, exist_ok=True)
+    token.write_text(_seal(creds.to_json()), encoding="utf-8")
     return creds
 
 

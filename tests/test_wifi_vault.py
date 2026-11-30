@@ -336,6 +336,7 @@ def test_get_password_handler_keeps_password_out_of_the_tool_result(monkeypatch)
     from src.services import secret_reveal
     monkeypatch.setattr(network_service, "_run", FakeNetsh({"HomeNet": PROFILE_WITH_KEY.replace("Wi-Fi-HomeNet", "HomeNet")}))
     monkeypatch.setattr(tools_mod, "_copy_secret_to_clipboard", lambda s: True)
+    monkeypatch.setattr("src.services.telegram_service.send_ephemeral_secret", lambda *a, **k: False)
 
     result = tools_mod.handle_network_control({"action": "wifi_get_password", "ssid": "HomeNet"})
 

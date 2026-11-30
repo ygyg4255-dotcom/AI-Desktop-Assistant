@@ -1,6 +1,8 @@
 """Enhanced SQLite database for AI Desktop Assistant."""
+import functools
 import sqlite3
 import json
+import threading
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime
@@ -45,6 +47,8 @@ class Database:
     def __init__(self, db_path: Path):
         self.db_path = db_path
         self._connection: Optional[sqlite3.Connection] = None
+        # One shared connection (check_same_thread=False) is used from HUD, voice and Telegram threads.
+        self._lock = threading.RLock()
 
     def initialize(self) -> None:
         """Initialize database connection and create tables."""
@@ -398,3 +402,18 @@ class Database:
         if self._connection:
             self._connection.close()
             self._connection = None
+
+
+def _locked(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
+
+
+# Serialize every method (cursor + commit pair) on the shared connection; RLock lets methods call each other.
+for _name, _fn in list(vars(Database).items()):
+    if callable(_fn) and not _name.startswith("__"):
+        setattr(Database, _name, _locked(_fn))
+

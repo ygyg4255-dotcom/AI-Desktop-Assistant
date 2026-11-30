@@ -67,27 +67,46 @@ def test_send_rejects_header_injection_and_bad_address(svc):
     assert "\r\nBcc:" not in raw
 
 
-def test_token_refresh(tmp_path, monkeypatch):
-    token = tmp_path / "t.json"
-    token.write_text("{}")
-    monkeypatch.setattr(gmail_service, "TOKEN_FILE", token)
+@pytest.fixture(autouse=True)
+def _no_real_legacy_dir(tmp_path, monkeypatch):
+    """Migration must never touch the developer's real <repo>/data."""
+    monkeypatch.setattr(gmail_service, "LEGACY_DATA_DIR", tmp_path / "no-legacy")
+
+
+def test_token_refresh_reads_and_rewrites_sealed_token(monkeypatch):
+    token = gmail_service.token_file()
+    token.parent.mkdir(parents=True, exist_ok=True)
+    token.write_text("{}")  # legacy plaintext token is still readable
     creds = MagicMock(valid=False, expired=True, refresh_token="r")
     creds.to_json.return_value = '{"refreshed": true}'
     fake = MagicMock()
-    fake.Credentials.from_authorized_user_file.return_value = creds
+    fake.Credentials.from_authorized_user_info.return_value = creds
     monkeypatch.setitem(__import__("sys").modules, "google.oauth2.credentials", fake)
     monkeypatch.setitem(__import__("sys").modules, "google.auth.transport.requests", MagicMock())
     assert gmail_service._credentials() is creds
     creds.refresh.assert_called_once()
-    assert token.read_text() == '{"refreshed": true}'
+    raw = token.read_text()
+    assert raw.startswith("dpapi:") and "refreshed" not in raw
+    assert gmail_service._unseal(raw) == '{"refreshed": true}'
 
 
-def test_status_reports_files(tmp_path, monkeypatch):
-    monkeypatch.setattr(gmail_service, "CREDENTIALS_FILE", tmp_path / "c.json")
-    monkeypatch.setattr(gmail_service, "TOKEN_FILE", tmp_path / "t.json")
+def test_status_reports_files():
     assert gmail_service.status() == {"credentials_present": False, "authorized": False}
-    (tmp_path / "c.json").write_text("{}")
+    gmail_service.credentials_file().write_text("{}")
     assert gmail_service.status()["credentials_present"] is True
+
+
+def test_legacy_files_migrate_out_of_repo(tmp_path, monkeypatch):
+    legacy = tmp_path / "repo-data"
+    legacy.mkdir()
+    (legacy / "gmail_credentials.json").write_text('{"c": 1}')
+    (legacy / "gmail_token.json").write_text('{"secret": "tok"}')
+    monkeypatch.setattr(gmail_service, "LEGACY_DATA_DIR", legacy)
+    assert gmail_service.status() == {"credentials_present": True, "authorized": True}
+    assert list(legacy.iterdir()) == []
+    assert gmail_service.credentials_file().read_text() == '{"c": 1}'
+    raw = gmail_service.token_file().read_text()
+    assert "tok" not in raw and gmail_service._unseal(raw) == '{"secret": "tok"}'
 
 
 # --- approval policy ---------------------------------------------------------------

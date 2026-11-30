@@ -710,6 +710,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._steps: List[AgentStep] = []
         self._pending_permission: Optional[PermissionRequest] = None
         self._cancel_flag = False
+        # Voice, HUD, Telegram and approval-resume all share _messages/_steps/_origin/_tool_failures/
+        # _turn_tainted, so one turn runs at a time; the rest wait here (not an unbounded fan-out of threads).
+        self._run_lock = threading.RLock()
         # Worst-case Steam add-to-cart: search + open + 5 inspects + 4 scrolls + click + reply.
         try:
             self._max_iterations = max(10, int(get_config_value("MAX_AGENT_STEPS", default=20)))
@@ -1178,9 +1181,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         are passed to it as they arrive (tool turns and the permission gate are unchanged).
         """
         future: Future = Future()
-        self._cancel_flag = False
         self._state = AgentState.THINKING
-        self._steps = []
 
         def _worker():
             reminder_timer: Optional[threading.Timer] = None
@@ -1207,13 +1208,16 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 reminder_timer.daemon = True
                 reminder_timer.start()
 
-                response = self._process_sync(
-                    user_message,
-                    on_step=on_step,
-                    on_permission=on_permission,
-                    origin=origin,
-                    on_sentence=on_sentence,
-                )
+                with self._run_lock:  # queued behind any running turn; per-turn reset happens only once we own the state
+                    self._cancel_flag = False
+                    self._steps = []
+                    response = self._process_sync(
+                        user_message,
+                        on_step=on_step,
+                        on_permission=on_permission,
+                        origin=origin,
+                        on_sentence=on_sentence,
+                    )
                 if not future.done():
                     future.set_result(response)
                 if on_complete:
@@ -1240,7 +1244,12 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         thread.start()
         return future
 
-    def _process_sync(
+    def _process_sync(self, *args, **kwargs) -> AgentResponse:
+        """Serialized entry point: only one turn may touch the shared per-turn state at a time."""
+        with self._run_lock:
+            return self._process_unlocked(*args, **kwargs)
+
+    def _process_unlocked(
         self,
         user_message: str,
         on_step: Optional[Callable[[AgentStep], None]] = None,

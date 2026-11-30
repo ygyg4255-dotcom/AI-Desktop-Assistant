@@ -78,3 +78,33 @@ def test_approved_step_resumes_remaining_steps(make_agent):
     # the resumed turn was told what already ran, so it does not repeat step 1
     resumed = ex._ai_client.make_tool_request.call_args_list[2].args[0]["messages"][-1]["content"]
     assert "app_close ok" in str(resumed)
+
+
+def test_concurrent_requests_are_serialized(make_agent):
+    """Voice + Telegram firing together must not interleave or overwrite each other's per-turn state."""
+    import threading
+    import time
+
+    ex = make_agent()
+    active, peak, seen = [0], [0], {}
+    lock = threading.Lock()
+
+    def model(*args, **kwargs):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        origin = ex._origin
+        time.sleep(0.15)  # long enough for the other request to start if nothing serialized them
+        seen[origin] = ex._origin  # a racing turn would have overwritten _origin by now
+        with lock:
+            active[0] -= 1
+        return _text(f"reply for {origin}")
+
+    ex._ai_client.make_tool_request.side_effect = model
+    f1 = ex.process("first", origin="voice")
+    f2 = ex.process("second", origin="telegram")
+    r1, r2 = f1.result(timeout=10), f2.result(timeout=10)
+
+    assert peak[0] == 1
+    assert seen == {"voice": "voice", "telegram": "telegram"}
+    assert "voice" in r1.content and "telegram" in r2.content

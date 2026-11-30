@@ -1,5 +1,6 @@
 """All file tools resolve 'desktop' to the real (OneDrive) Desktop."""
 import pytest
+from pathlib import Path
 
 from src.agent.working_state import WorkingState
 
@@ -58,3 +59,16 @@ def test_system_prompt_has_no_double_confirmation():
     from pathlib import Path
     text = (Path(__file__).parent.parent / "prompts" / "system_prompt.txt").read_text(encoding="utf-8")
     assert "PIN prompt is the confirmation" in text
+
+
+def test_file_search_respects_depth_and_time_limits(tmp_path, monkeypatch):
+    deep = tmp_path.joinpath(*"abcdefghij")  # 10 levels
+    deep.mkdir(parents=True)
+    (deep / "needle_deep.txt").write_text("x")
+    (tmp_path / "needle_top.txt").write_text("x")
+    res = tools.handle_file_search({"query": "needle", "directory": str(tmp_path)})
+    assert [Path(f).name for f in res.output["files"]] == ["needle_top.txt"]
+
+    monkeypatch.setattr(tools, "FILE_SEARCH_TIMEOUT_S", -1)  # deadline already passed
+    res = tools.handle_file_search({"query": "zzz", "directory": str(tmp_path)})
+    assert res.success and "note" in res.output
