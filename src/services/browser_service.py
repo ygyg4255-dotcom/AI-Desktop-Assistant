@@ -40,6 +40,13 @@ def find_brave() -> Optional[str]:
     return next((c for c in cands if c and os.path.isfile(c)), None)
 
 
+_GOTO_TIMEOUT_MS = 15000
+
+
+def _is_index(q: str) -> bool:
+    return re.fullmatch(r"-?\d+", q) is not None
+
+
 class BrowserError(Exception):
     """User-facing failure (message is safe to show)."""
 
@@ -225,11 +232,12 @@ class BrowserService:
         q = str(query if query is not None else "").strip()
         if not q:
             return {"error": "Give a tab index, title or URL fragment"}
-        if q.isdigit():
+        if _is_index(q):
             i = int(q)
-            if i < len(pages):
+            if 0 <= i < len(pages):
                 return {"page": pages[i], "index": i}
-            return {"error": f"No tab with index {i} ({len(pages)} open)"}
+            return {"error": f"No tab with index {i} ({len(pages)} open, valid indexes 0-{len(pages) - 1})"
+                    if pages else f"No tab with index {i}: the browser has no open tabs"}
         hits = _hits(pages, q)
         if len(hits) == 1:
             return {"page": hits[0][1], "index": hits[0][0]}
@@ -248,8 +256,16 @@ class BrowserService:
         r = self._match(self._pages(), query)
         if "page" not in r:
             return {"ok": False, **r}
-        r["page"].bring_to_front()
-        return {"ok": True, "tab": self._info(r["index"], r["page"])}
+        page = r["page"]
+        page.bring_to_front()
+        if page.is_closed() or page not in self._pages():  # verify against the real tab list
+            return {"ok": False, "error": "The tab closed before it could be activated"}
+        try:
+            visible = page.evaluate("document.visibilityState") == "visible"
+        except Exception as e:  # e.g. chrome:// pages refuse evaluation
+            logger.debug("visibility probe failed: %s", e)
+            visible = None
+        return {"ok": True, "tab": self._info(r["index"], page), "visible": visible}
 
     def _close_tab(self, query, close_all=False):
         pages = self._pages()
@@ -279,7 +295,7 @@ class BrowserService:
         live = self._pages()  # verify against the real tab list
         failed += [{**info, "error": "tab still open after close"} for info, p in closed if p in live]
         closed = [info for info, p in closed if p not in live]
-        remaining = [] if q.isdigit() else [self._info(i, p) for i, p in _hits(live, q)]
+        remaining = [] if _is_index(q) else [self._info(i, p) for i, p in _hits(live, q)]
         logger.info("close_tab q=%r close_all=%s closed=%d failed=%d gone=%d remaining=%d",
                     q, close_all, len(closed), len(failed), len(gone), len(remaining))
         out = {"ok": not failed, "closed": closed, "closed_count": len(closed), "failed": failed,
@@ -340,10 +356,19 @@ class BrowserService:
             if not pages:
                 raise BrowserError("No open tab to navigate")
             page = self._active(pages)
+        warning = None
         if url != "about:blank":
-            page.goto(url)
+            try:
+                page.goto(url, timeout=_GOTO_TIMEOUT_MS, wait_until="domcontentloaded")
+            except Exception as e:
+                if type(e).__name__ != "TimeoutError":
+                    raise
+                warning = f"The page was still loading after {_GOTO_TIMEOUT_MS // 1000}s; the tab is open"
         page.bring_to_front()
-        return {"ok": True, "url": page.url, "title": page.title()}
+        out = {"ok": True, "url": page.url, "title": page.title()}
+        if warning:
+            out["warning"] = warning
+        return out
 
     @staticmethod
     def _active(pages: list):
@@ -362,7 +387,7 @@ class BrowserService:
             raise BrowserError("No open tab to read")
         page = self._resolve(query)["page"] if query not in (None, "") else self._active(pages)
         max_chars = max(1, min(int(max_chars or 4000), 20000))
-        text = page.inner_text("body")
+        text = page.inner_text("body", timeout=10000)
         truncated = len(text) > max_chars
         return {"ok": True, "title": page.title(), "url": page.url, "truncated": truncated,
                 "text": f"{UNTRUSTED_OPEN}\n{text[:max_chars]}\n{UNTRUSTED_CLOSE}"}

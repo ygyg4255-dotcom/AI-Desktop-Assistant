@@ -355,6 +355,9 @@ def handle_file_write(params: Dict[str, Any], approved: bool = False) -> ToolRes
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(content)
+        bad = _verify_file(path, len(content.encode("utf-8")))
+        if bad:
+            return ToolResult(success=False, output=None, error=f"Write not verified: {bad}")
         return ToolResult(
             success=True,
             output={
@@ -386,12 +389,24 @@ def handle_file_delete(params: Dict[str, Any], approved: bool = False) -> ToolRe
 
     try:
         _recycle(path)
+        if path.exists():
+            return ToolResult(success=False, output=None, error=f"Delete not verified: {path} still exists")
         return ToolResult(
             success=True,
             output={"deleted": str(path), "message": "Moved to Recycle Bin (restorable with file_restore)"}
         )
     except Exception as e:
         return ToolResult(success=False, output=None, error=str(e))
+
+
+def _verify_file(path: Path, expect_size: int) -> Optional[str]:
+    """None when ``path`` is a file of ``expect_size`` bytes (non-empty if expected so), else the problem."""
+    if not path.is_file():
+        return f"{path} does not exist"
+    size = path.stat().st_size
+    if size != expect_size or (expect_size and not size):
+        return f"{path} has {size} bytes, expected {expect_size}"
+    return None
 
 
 def _recycle(path: Path) -> None:
@@ -481,6 +496,9 @@ def handle_file_copy(params: Dict[str, Any], approved: bool = False) -> ToolResu
         else:
             shutil.copytree(src, dst, dirs_exist_ok=True)
 
+        bad = _verify_file(dst, src.stat().st_size) if src.is_file() else (None if dst.is_dir() else "destination folder missing")
+        if bad:
+            return ToolResult(success=False, output=None, error=f"Copy not verified: {bad}")
         return ToolResult(
             success=True,
             output={"source": str(src), "destination": str(dst), "message": "Copied successfully"}
@@ -515,6 +533,11 @@ def handle_file_move(params: Dict[str, Any], approved: bool = False) -> ToolResu
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dst))
+        final = dst / src.name if dst.is_dir() else dst  # shutil.move drops into an existing folder
+        if not final.exists():
+            return ToolResult(success=False, output=None, error=f"Move not verified: {final} does not exist")
+        if src.exists() and src.resolve() != final.resolve():
+            return ToolResult(success=False, output=None, error=f"Move not verified: {src} still exists")
         return ToolResult(
             success=True,
             output={"source": str(src), "destination": str(dst), "message": "Moved successfully"}
@@ -836,10 +859,17 @@ def handle_app_close(params: Dict[str, Any], approved: bool = False) -> ToolResu
         if closed_count == 0:
             return ToolResult(success=False, output=None,
                               error=f"No running process found for {target}; nothing was closed")
-        return ToolResult(
-            success=True,
-            output={"closed": target, "count": closed_count, "message": f"Terminated {closed_count} process(es)"}
-        )
+        deadline = time.monotonic() + _CLOSE_GRACE  # verify: terminate is async, poll only while something lives
+        while time.monotonic() < deadline and any(_alive(p) for p in procs):
+            time.sleep(0.05)
+        left = sum(1 for p in procs if _alive(p))
+        if left >= closed_count:
+            return ToolResult(success=False, output=None,
+                              error=f"{target} is still running after close/terminate; it was not closed")
+        closed_count -= left
+        msg = f"Terminated {closed_count} process(es)" + (f"; {left} still running" if left else "")
+        return ToolResult(success=True, output={"closed": target, "count": closed_count,
+                                                "still_running": left, "message": msg})
     except Exception as e:
         return ToolResult(success=False, output=None, error=str(e))
 
@@ -1040,18 +1070,25 @@ def handle_window_control(params: Dict[str, Any]) -> ToolResult:
         if action == "focus":
             user32.ShowWindow(hwnd, SW_RESTORE)
             user32.SetForegroundWindow(hwnd)
+            if user32.GetForegroundWindow() != hwnd:  # Windows' foreground lock can refuse
+                return ToolResult(success=False, output=None,
+                                  error="Windows refused to bring the window to the foreground (focus not verified)")
             return ToolResult(
                 success=True,
                 output={"action": "focus", "hwnd": hwnd, "message": "Window brought to foreground"}
             )
         elif action == "minimize":
             user32.ShowWindow(hwnd, SW_MINIMIZE)
+            if not user32.IsIconic(hwnd):
+                return ToolResult(success=False, output=None, error="Window did not minimize (not verified)")
             return ToolResult(
                 success=True,
                 output={"action": "minimize", "hwnd": hwnd, "message": "Window minimized"}
             )
         elif action == "maximize":
             user32.ShowWindow(hwnd, SW_MAXIMIZE)
+            if not user32.IsZoomed(hwnd):
+                return ToolResult(success=False, output=None, error="Window did not maximize (not verified)")
             return ToolResult(
                 success=True,
                 output={"action": "maximize", "hwnd": hwnd, "message": "Window maximized"}
@@ -2646,14 +2683,16 @@ def handle_gmail_send_email(params: Dict[str, Any], approved: bool = False) -> T
 
 def _browser_call(fn) -> ToolResult:
     """Run a BrowserService (Brave CDP) call."""
-    from src.services.browser_service import BrowserError, get_browser_service
+    from src.services.browser_service import LAUNCH_HINT, BrowserError, get_browser_service
     try:
         out = fn(get_browser_service())
     except BrowserError as e:
         return _tool_error(str(e))
     except Exception as e:
         logger.debug("browser tool failed: %s", e)
-        return _tool_error(f"Browser error: {e}")
+        first = (str(e).strip().splitlines() or [type(e).__name__])[0][:200]
+        return _tool_error(f"The browser session is unavailable or the tab closed mid-action ({first}). "
+                           f"Retry once; if it persists: {LAUNCH_HINT}")
     if isinstance(out, dict) and out.get("ok") is False:  # ambiguous / no match: nothing was changed
         return ToolResult(success=False, output=out, error=out.get("error"))
     return ToolResult(success=True, output=out)

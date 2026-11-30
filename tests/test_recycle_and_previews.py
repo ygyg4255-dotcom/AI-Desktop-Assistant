@@ -44,11 +44,11 @@ def test_hud_view_has_summary_and_technical_details():
 def test_file_delete_uses_recycle_bin(tmp_path):
     f = tmp_path / "a.txt"
     f.write_text("x")
-    with mock.patch.object(tools, "_recycle") as rec:
+    with mock.patch.object(tools, "_recycle", side_effect=lambda p: p.rename(tmp_path / "bin.txt")) as rec:
         res = tools.handle_file_delete({"path": str(f)}, approved=True)
     rec.assert_called_once()
     assert res.success and "Recycle Bin" in res.output["message"]
-    assert f.exists()  # the mocked Shell call did not touch the file; no permanent delete happened
+    assert (tmp_path / "bin.txt").exists()  # moved aside, not permanently deleted
 
 
 def test_file_delete_reports_shell_failure(tmp_path):

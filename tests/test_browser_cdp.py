@@ -12,6 +12,7 @@ def _page(title, url, text="hello"):
     p.title.return_value, p.url = title, url
     p.inner_text.return_value = text
     p.evaluate.return_value = "hidden"
+    p.is_closed.return_value = False
     return p
 
 
@@ -37,7 +38,7 @@ def env():
 
 def _new(ctx):
     p = _page("", "about:blank")
-    p.goto.side_effect = lambda u: setattr(p, "url", u)
+    p.goto.side_effect = lambda u, **kw: setattr(p, "url", u)
     ctx.pages.append(p)
     return p
 
@@ -150,7 +151,7 @@ def test_open_url_same_tab(env):
     svc, pages, *_ = env
     pages[2].evaluate.return_value = "visible"
     svc.open_url("http://x.org", new_tab=False)
-    pages[2].goto.assert_called_once_with("http://x.org")
+    assert pages[2].goto.call_args.args == ("http://x.org",)
 
 
 @pytest.mark.parametrize("bad", ["javascript:alert(1)", "file:///C:/x", "ftp://x", "data:text/html,hi"])

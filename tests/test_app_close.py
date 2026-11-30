@@ -15,14 +15,16 @@ def _no_grace(monkeypatch):
 
 
 def _proc(name, log, alive=True):
-    return SimpleNamespace(pid=1, info={"pid": 1, "name": name}, terminate=lambda: log.append(name),
-                           is_running=lambda: alive)
+    st = {"alive": alive}
+    return SimpleNamespace(pid=1, info={"pid": 1, "name": name},
+                           terminate=lambda: (log.append(name), st.update(alive=False)),
+                           is_running=lambda: st["alive"])
 
 
 def test_graceful_wm_close_before_force_kill(monkeypatch):
     order, state = [], {"alive": True}
     p = SimpleNamespace(pid=7, info={"pid": 7, "name": "brave.exe"}, is_running=lambda: state["alive"],
-                        terminate=lambda: order.append("terminate"))
+                        terminate=lambda: (order.append("terminate"), state.update(alive=False)))
     monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: [p])
     monkeypatch.setattr("src.agent.tools._post_wm_close", lambda pids: order.append(("wm_close", set(pids))))
     monkeypatch.setattr("src.agent.tools._CLOSE_GRACE", 0.2)
