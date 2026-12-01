@@ -1017,13 +1017,94 @@ def _battery_info(psutil) -> Dict[str, Any]:
         remaining = "unknown"
     else:
         remaining = f"{secs // 3600}h {secs % 3600 // 60}m"
-    return {
+    out = {
         "present": True,
         "percent": round(b.percent),
         "power_plugged": b.power_plugged,
         "state": "charging / plugged in" if b.power_plugged else "discharging (on battery)",
         "time_remaining": remaining,
     }
+    out.update(_battery_hw())
+    return out
+
+
+_BATT_HW_CACHE: Dict[str, Any] = {"t": 0.0, "v": {}}
+
+
+def _read_battery_report() -> str:
+    """Run `powercfg /batteryreport /xml` (no admin) and return the XML text."""
+    import subprocess
+    import tempfile
+    exe = shutil.which("powercfg")
+    if platform.system() != "Windows" or not exe:
+        return ""
+    fd, path = tempfile.mkstemp(suffix=".xml")
+    os.close(fd)
+    try:
+        subprocess.run([exe, "/batteryreport", "/xml", "/output", path],
+                       capture_output=True, timeout=15, check=False)
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    finally:
+        try:
+            os.remove(path)
+        except OSError as e:
+            logger.debug("battery report cleanup failed: %s", e)
+
+
+def _parse_battery_report(xml_text: str) -> Dict[str, Any]:
+    """Parse powercfg XML into per-battery specs plus an aggregate summary."""
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(xml_text)
+    batteries = []
+    for el in root.iter():
+        if el.tag.split("}")[-1] != "Battery":
+            continue
+        f = {c.tag.split("}")[-1]: (c.text or "").strip() for c in el}
+        try:
+            design, full = int(f["DesignCapacity"]), int(f["FullChargeCapacity"])
+        except (KeyError, ValueError):
+            continue
+        if design <= 0:
+            continue
+        health = round(full / design * 100, 1)
+        b = {"design_capacity_mwh": design, "full_charge_capacity_mwh": full,
+             "health_percent": health, "wear_percent": round(100 - health, 1)}
+        if f.get("CycleCount", "").isdigit():
+            b["cycle_count"] = int(f["CycleCount"])
+        for key, src in (("manufacturer", "Manufacturer"), ("name", "Id"), ("chemistry", "Chemistry")):
+            if f.get(src):
+                b[key] = f[src]
+        batteries.append(b)
+    if not batteries:
+        return {}
+    design = sum(b["design_capacity_mwh"] for b in batteries)
+    full = sum(b["full_charge_capacity_mwh"] for b in batteries)
+    health = round(full / design * 100, 1)
+    out = {"design_capacity_mwh": design, "full_charge_capacity_mwh": full,
+           "health_percent": health, "wear_percent": round(100 - health, 1),
+           "battery_count": len(batteries), "batteries": batteries}
+    cycles = [b["cycle_count"] for b in batteries if "cycle_count" in b]
+    if cycles:
+        out["cycle_count"] = max(cycles)
+    for k in ("manufacturer", "name", "chemistry"):
+        if k in batteries[0]:
+            out[k] = batteries[0][k]
+    return out
+
+
+def _battery_hw() -> Dict[str, Any]:
+    """Cached (60 s) hardware health specs; {} whenever unavailable."""
+    now = time.monotonic()
+    if _BATT_HW_CACHE["v"] and now - _BATT_HW_CACHE["t"] < 60:
+        return _BATT_HW_CACHE["v"]
+    try:
+        v = _parse_battery_report(_read_battery_report() or "<x/>")
+    except Exception as e:
+        logger.debug("battery hardware report failed: %s", e)
+        v = {}
+    _BATT_HW_CACHE.update(t=now, v=v)
+    return v
 
 
 def handle_window_control(params: Dict[str, Any]) -> ToolResult:
@@ -4796,7 +4877,7 @@ def create_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="system_info",
-        description="Get system information: CPU, RAM, OS, disk, and BATTERY (charge percent, charging/plugged in or on battery, time remaining). Use this for any battery, charge or power-status question; never terminal_execute.",
+        description="Get system information: CPU, RAM, OS, disk, and BATTERY (charge percent, charging/plugged in or on battery, time remaining, plus health %, design/full-charge capacity in mWh, wear %, cycle count, chemistry, per-battery details). Use this for any battery, charge, health or power-status question; never terminal_execute.",
         category=ToolCategory.SYSTEM,
         parameters=[],
         handler=handle_system_info,
