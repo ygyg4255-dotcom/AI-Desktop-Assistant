@@ -44,7 +44,7 @@ def test_hud_view_has_summary_and_technical_details():
 def test_file_delete_uses_recycle_bin(tmp_path):
     f = tmp_path / "a.txt"
     f.write_text("x")
-    with mock.patch.object(tools, "_recycle", side_effect=lambda p: p.rename(tmp_path / "bin.txt")) as rec:
+    with mock.patch.object(tools.files, "_recycle", side_effect=lambda p: p.rename(tmp_path / "bin.txt")) as rec:
         res = tools.handle_file_delete({"path": str(f)}, approved=True)
     rec.assert_called_once()
     assert res.success and "Recycle Bin" in res.output["message"]
@@ -54,7 +54,7 @@ def test_file_delete_uses_recycle_bin(tmp_path):
 def test_file_delete_reports_shell_failure(tmp_path):
     f = tmp_path / "a.txt"
     f.write_text("x")
-    with mock.patch.object(tools, "_recycle", side_effect=OSError("boom")):
+    with mock.patch.object(tools.files, "_recycle", side_effect=OSError("boom")):
         res = tools.handle_file_delete({"path": str(f)}, approved=True)
     assert not res.success and "boom" in res.error
 
@@ -62,15 +62,15 @@ def test_file_delete_reports_shell_failure(tmp_path):
 def test_file_restore_ok_not_found_and_invalid():
     ok = SimpleNamespace(returncode=0, stdout="C:\\Users\\me\\Desktop\\a.txt\n", stderr="")
     missing = SimpleNamespace(returncode=3, stdout="", stderr="")
-    with mock.patch.object(tools.platform, "system", return_value="Windows"), \
-         mock.patch.object(tools.shutil, "which", return_value="powershell"), \
-         mock.patch.object(tools.subprocess, "run", return_value=ok) as run:
+    with mock.patch.object(tools.files.platform, "system", return_value="Windows"), \
+         mock.patch.object(tools.files.shutil, "which", return_value="powershell"), \
+         mock.patch.object(tools.files.subprocess, "run", return_value=ok) as run:
         res = tools.handle_file_restore({"name": "a.txt"})
         assert res.success and res.output["restored"].endswith("a.txt")
         assert run.call_args.kwargs["env"]["ALTRON_RESTORE"] == "a.txt"  # name never enters the script text
-    with mock.patch.object(tools.platform, "system", return_value="Windows"), \
-         mock.patch.object(tools.shutil, "which", return_value="powershell"), \
-         mock.patch.object(tools.subprocess, "run", return_value=missing):
+    with mock.patch.object(tools.files.platform, "system", return_value="Windows"), \
+         mock.patch.object(tools.files.shutil, "which", return_value="powershell"), \
+         mock.patch.object(tools.files.subprocess, "run", return_value=missing):
         res = tools.handle_file_restore({"name": "ghost.txt"})
         assert not res.success and "not found" in res.error
     assert not tools.handle_file_restore({"name": "*"}).success

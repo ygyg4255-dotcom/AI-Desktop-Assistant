@@ -10,8 +10,8 @@ from src.agent.tools import handle_app_close
 
 @pytest.fixture(autouse=True)
 def _no_grace(monkeypatch):
-    monkeypatch.setattr("src.agent.tools._CLOSE_GRACE", 0)
-    monkeypatch.setattr("src.agent.tools._post_wm_close", lambda pids: None)
+    monkeypatch.setattr("src.agent.tools.apps._CLOSE_GRACE", 0)
+    monkeypatch.setattr("src.agent.tools.apps._post_wm_close", lambda pids: None)
 
 
 def _proc(name, log, alive=True):
@@ -26,8 +26,8 @@ def test_graceful_wm_close_before_force_kill(monkeypatch):
     p = SimpleNamespace(pid=7, info={"pid": 7, "name": "brave.exe"}, is_running=lambda: state["alive"],
                         terminate=lambda: (order.append("terminate"), state.update(alive=False)))
     monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: [p])
-    monkeypatch.setattr("src.agent.tools._post_wm_close", lambda pids: order.append(("wm_close", set(pids))))
-    monkeypatch.setattr("src.agent.tools._CLOSE_GRACE", 0.2)
+    monkeypatch.setattr("src.agent.tools.apps._post_wm_close", lambda pids: order.append(("wm_close", set(pids))))
+    monkeypatch.setattr("src.agent.tools.apps._CLOSE_GRACE", 0.2)
     handle_app_close({"app_name": "brave"})
     assert order == [("wm_close", {7}), "terminate"]  # stubborn process is killed only after WM_CLOSE
 

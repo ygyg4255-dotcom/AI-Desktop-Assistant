@@ -141,7 +141,7 @@ def test_media_control_surfaces_platform_error(monkeypatch):
 
 def test_play_music_youtube_delegates_to_youtube_play(monkeypatch):
     calls = []
-    monkeypatch.setattr(tools_mod, "handle_youtube_play",
+    monkeypatch.setattr(tools_mod.media, "handle_youtube_play",
                         lambda params: calls.append(params) or tools_mod.ToolResult(True, {"ok": 1}))
     tools_mod.handle_play_music({"query": "lofi beats"})
     assert calls == [{"query": "lofi beats"}]
@@ -149,7 +149,7 @@ def test_play_music_youtube_delegates_to_youtube_play(monkeypatch):
 
 def test_play_music_spotify_uses_app_uri(monkeypatch):
     started = []
-    monkeypatch.setattr(tools_mod.os, "startfile", started.append, raising=False)
+    monkeypatch.setattr(tools_mod.media.os, "startfile", started.append, raising=False)
     result = tools_mod.handle_play_music({"query": "daft punk", "service": "spotify"})
     assert result.success and started == ["spotify:search:daft%20punk"]
 
@@ -158,8 +158,8 @@ def test_play_music_spotify_falls_back_to_web_player(monkeypatch):
     def no_app(uri):
         raise OSError("no handler")
     opened = []
-    monkeypatch.setattr(tools_mod.os, "startfile", no_app, raising=False)
-    monkeypatch.setattr(tools_mod, "_open_url_cdp_first", lambda url: opened.append(url) or "os")
+    monkeypatch.setattr(tools_mod.media.os, "startfile", no_app, raising=False)
+    monkeypatch.setattr(tools_mod.media, "_open_url_cdp_first", lambda url: opened.append(url) or "os")
     assert tools_mod.handle_play_music({"query": "x y", "service": "spotify"}).success
     assert opened == ["https://open.spotify.com/search/x%20y"]
 
@@ -328,9 +328,9 @@ def power_calls(monkeypatch):
     def fake_sleep():
         calls["sleep"] += 1
 
-    monkeypatch.setattr(tools_mod, "_run_system_command", fake_system)
-    monkeypatch.setattr(tools_mod, "_lock_workstation", fake_lock)
-    monkeypatch.setattr(tools_mod, "_start_sleep", fake_sleep)
+    monkeypatch.setattr(tools_mod.system, "_run_system_command", fake_system)
+    monkeypatch.setattr(tools_mod.system, "_lock_workstation", fake_lock)
+    monkeypatch.setattr(tools_mod.system, "_start_sleep", fake_sleep)
     return calls
 
 
@@ -362,14 +362,14 @@ def test_power_rejects_bad_input(power_calls):
 
 
 def test_power_reports_failed_shutdown(monkeypatch):
-    monkeypatch.setattr(tools_mod, "_run_system_command", lambda argv: subprocess.CompletedProcess(
+    monkeypatch.setattr(tools_mod.system, "_run_system_command", lambda argv: subprocess.CompletedProcess(
         argv, 1, stdout="", stderr="A shutdown is not scheduled."))
     result = tools_mod.handle_power_control({"action": "cancel_shutdown"})
     assert result.success is False and "not scheduled" in result.error
 
 
 def test_power_lock_failure_is_reported(monkeypatch):
-    monkeypatch.setattr(tools_mod, "_lock_workstation", lambda: False)
+    monkeypatch.setattr(tools_mod.system, "_lock_workstation", lambda: False)
     assert tools_mod.handle_power_control({"action": "lock"}).success is False
 
 
@@ -440,7 +440,7 @@ def test_note_handlers_round_trip():
 ])
 def test_open_url_rejects_unsafe_or_malformed(url, monkeypatch):
     opened = []
-    monkeypatch.setattr(tools_mod.webbrowser, "open", lambda *a, **k: opened.append(a) or True)
+    monkeypatch.setattr(tools_mod.web.webbrowser, "open", lambda *a, **k: opened.append(a) or True)
     assert tools_mod.handle_open_url({"url": url}).success is False
     assert opened == []
 
@@ -470,7 +470,7 @@ def test_youtube_play_routes_through_cdp_first(monkeypatch):
     import src.services.browser_service as bs
     svc, opened = MagicMock(), []
     monkeypatch.setattr(bs, "get_browser_service", lambda: svc)
-    monkeypatch.setattr(tools_mod.webbrowser, "open", lambda *a, **k: opened.append(a) or True)
+    monkeypatch.setattr(tools_mod.web.webbrowser, "open", lambda *a, **k: opened.append(a) or True)
     assert tools_mod._open_url_cdp_first("https://www.youtube.com/watch?v=abcdefghijk") == "cdp"
     svc.open_url.assert_called_once_with("https://www.youtube.com/watch?v=abcdefghijk", True)
     assert opened == []
@@ -482,7 +482,7 @@ def test_youtube_play_falls_back_to_os_browser_on_cdp_failure(monkeypatch):
     svc, opened = MagicMock(), []
     svc.open_url.side_effect = bs.BrowserError("no cdp")
     monkeypatch.setattr(bs, "get_browser_service", lambda: svc)
-    monkeypatch.setattr(tools_mod.webbrowser, "open", lambda *a, **k: opened.append(a) or True)
+    monkeypatch.setattr(tools_mod.web.webbrowser, "open", lambda *a, **k: opened.append(a) or True)
     assert tools_mod._open_url_cdp_first("https://example.com") == "os"
     assert opened == [("https://example.com",)]
 
@@ -495,14 +495,14 @@ def test_handle_youtube_play_uses_cdp_helper(monkeypatch):
         def __exit__(self, *a): return False
         def read(self): return b'/watch?v=abcdefghijk'
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: R())
-    monkeypatch.setattr(tools_mod, "_open_url_cdp_first", lambda u: calls.append(u) or "cdp")
+    monkeypatch.setattr(tools_mod.media, "_open_url_cdp_first", lambda u: calls.append(u) or "cdp")
     assert tools_mod.handle_youtube_play({"query": "lofi"}).success
     assert calls == ["https://www.youtube.com/watch?v=abcdefghijk"]
 
 
 def test_spotify_web_fallback_uses_cdp_helper(monkeypatch):
     calls = []
-    monkeypatch.setattr(tools_mod.os, "startfile", lambda u: (_ for _ in ()).throw(OSError("x")), raising=False)
-    monkeypatch.setattr(tools_mod, "_open_url_cdp_first", lambda u: calls.append(u) or "cdp")
+    monkeypatch.setattr(tools_mod.media.os, "startfile", lambda u: (_ for _ in ()).throw(OSError("x")), raising=False)
+    monkeypatch.setattr(tools_mod.media, "_open_url_cdp_first", lambda u: calls.append(u) or "cdp")
     assert tools_mod.handle_play_music({"query": "x y", "service": "spotify"}).success
     assert calls == ["https://open.spotify.com/search/x%20y"]

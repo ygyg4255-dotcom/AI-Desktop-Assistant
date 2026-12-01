@@ -173,7 +173,7 @@ def test_camera_corrupt_frame_is_structured_error(cv2, monkeypatch):
 
 def test_camera_start_tool_reports_busy(cv2):
     svc = CameraService()
-    with mock.patch.object(T, "get_camera_service", return_value=svc):
+    with mock.patch.object(T.media, "get_camera_service", return_value=svc):
         r = T.handle_camera_start({})
     assert not r.success and "in use" in r.error
 
@@ -181,8 +181,8 @@ def test_camera_start_tool_reports_busy(cv2):
 # ---- Search
 @pytest.mark.parametrize("msg", ["rate-limiting", "timed out", "failed"])
 def test_web_search_errors_are_structured(msg):
-    err = T.web_search_service.WebSearchError(f"search {msg}")
-    with mock.patch.object(T.web_search_service, "search", side_effect=err):
+    err = T.web.web_search_service.WebSearchError(f"search {msg}")
+    with mock.patch.object(T.web.web_search_service, "search", side_effect=err):
         r = T.handle_web_search({"query": "cats"})
     assert not r.success and msg in r.error
 

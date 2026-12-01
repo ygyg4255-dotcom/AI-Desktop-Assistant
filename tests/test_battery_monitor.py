@@ -76,7 +76,7 @@ def test_invalid_percent(mon, pct):
 def test_tool_is_safe_and_works(monkeypatch):
     assert "battery_alert" in PermissionGate.SAFE_TOOLS
     m = bm.BatteryMonitor(poll_seconds=3600)
-    monkeypatch.setattr(T, "get_battery_monitor", lambda: m)
+    monkeypatch.setattr(T.system, "get_battery_monitor", lambda: m)
     try:
         with _set(batt(50, False)):
             r = T.handle_battery_alert({"action": "set", "percent": 80})

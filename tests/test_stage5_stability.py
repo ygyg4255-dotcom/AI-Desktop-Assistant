@@ -309,9 +309,9 @@ def test_internet_outage_everywhere_while_local_tools_keep_working(tmp_path, mon
             self.dead = True
     proc = FakeProc()
     monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: [proc])
-    monkeypatch.setattr(tools, "_post_wm_close", lambda pids: None)
-    monkeypatch.setattr(tools, "_alive", lambda p: not p.dead)
-    monkeypatch.setattr(tools, "_CLOSE_GRACE", 0.1)
+    monkeypatch.setattr(tools.apps, "_post_wm_close", lambda pids: None)
+    monkeypatch.setattr(tools.apps, "_alive", lambda p: not p.dead)
+    monkeypatch.setattr(tools.apps, "_CLOSE_GRACE", 0.1)
 
     ex = AgentExecutor(ai_client=MagicMock(), database=None, approvals=ApprovalManager(dispatch=lambda fn: fn()),
                        memory=ConversationMemory(memory_file=tmp_path / "memory.json"))

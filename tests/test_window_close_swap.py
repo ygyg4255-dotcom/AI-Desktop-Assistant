@@ -21,7 +21,7 @@ def fake_win(monkeypatch):
     monkeypatch.setitem(sys.modules, "win32gui", gui)
     monkeypatch.setitem(sys.modules, "win32con", types.SimpleNamespace(WM_CLOSE=0x10))
     wins = []
-    monkeypatch.setattr(tools, "_visible_windows", lambda: list(wins))
+    monkeypatch.setattr(tools.desktop, "_visible_windows", lambda: list(wins))
     return types.SimpleNamespace(posted=posted, moved=moved, rects=rects, wins=wins)
 
 

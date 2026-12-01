@@ -335,7 +335,7 @@ def test_explicit_password_replaces_the_vault_entry(monkeypatch):
 def test_get_password_handler_keeps_password_out_of_the_tool_result(monkeypatch):
     from src.services import secret_reveal
     monkeypatch.setattr(network_service, "_run", FakeNetsh({"HomeNet": PROFILE_WITH_KEY.replace("Wi-Fi-HomeNet", "HomeNet")}))
-    monkeypatch.setattr(tools_mod, "_copy_secret_to_clipboard", lambda s: True)
+    monkeypatch.setattr(tools_mod.system, "_copy_secret_to_clipboard", lambda s: True)
     monkeypatch.setattr("src.services.telegram_service.send_ephemeral_secret", lambda *a, **k: False)
 
     result = tools_mod.handle_network_control({"action": "wifi_get_password", "ssid": "HomeNet"})
@@ -381,7 +381,7 @@ def test_get_password_handler_sends_telegram_but_result_and_logs_stay_clean(monk
     from src.services import secret_reveal, telegram_service as ts
     sent = []
     monkeypatch.setattr(network_service, "_run", FakeNetsh({"HomeNet": PROFILE_WITH_KEY.replace("Wi-Fi-HomeNet", "HomeNet")}))
-    monkeypatch.setattr(tools_mod, "_copy_secret_to_clipboard", lambda s: True)
+    monkeypatch.setattr(tools_mod.system, "_copy_secret_to_clipboard", lambda s: True)
     monkeypatch.setattr(ts, "send_ephemeral_secret", lambda text, ttl_seconds=60: sent.append((text, ttl_seconds)) or True)
 
     with caplog.at_level(logging.DEBUG):

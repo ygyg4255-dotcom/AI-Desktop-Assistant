@@ -217,7 +217,7 @@ def test_handlers_gate_and_registered():
     with patch("src.services.browser_service.get_browser_service", return_value=svc):
         r = T.handle_browser_close_tab({"query": "x"})  # no approved kwarg: runs without PIN
     assert r.success and not r.requires_permission
-    src = Path(T.__file__).read_text(encoding="utf-8")
+    src = Path(T.registry.__file__).read_text(encoding="utf-8")
     assert all(f'"{n}"' in src for n in ("browser_list_tabs", "browser_read_page", "browser_open_url",
                                          "browser_switch_tab", "browser_close_tab"))
 

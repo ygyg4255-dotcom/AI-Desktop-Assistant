@@ -9,9 +9,9 @@ from src.agent import tools
 
 @pytest.fixture
 def windows(monkeypatch):
-    monkeypatch.setattr(tools.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(tools.apps.platform, "system", lambda: "Windows")
     started = []
-    monkeypatch.setattr(tools.os, "startfile", lambda t: started.append(t), raising=False)
+    monkeypatch.setattr(tools.apps.os, "startfile", lambda t: started.append(t), raising=False)
     return started
 
 
@@ -39,18 +39,18 @@ def test_unknown_app_resolved_via_start_apps(monkeypatch, windows):
         else:
             raise OSError("not found")
 
-    monkeypatch.setattr(tools.os, "startfile", fail_then_ok, raising=False)
-    monkeypatch.setattr(tools.shutil, "which", lambda n: None)
-    monkeypatch.setattr(tools, "_lookup_start_app", lambda n: "Contoso.App_abc!App")
+    monkeypatch.setattr(tools.apps.os, "startfile", fail_then_ok, raising=False)
+    monkeypatch.setattr(tools.apps.shutil, "which", lambda n: None)
+    monkeypatch.setattr(tools.apps, "_lookup_start_app", lambda n: "Contoso.App_abc!App")
     res = tools.handle_app_open({"app_name": "contoso"})
     assert res.success
     assert windows == ["shell:AppsFolder\\Contoso.App_abc!App"]
 
 
 def test_unknown_app_fails_cleanly(monkeypatch, windows):
-    monkeypatch.setattr(tools.os, "startfile", MagicMock(side_effect=OSError("nope")), raising=False)
-    monkeypatch.setattr(tools.shutil, "which", lambda n: None)
-    monkeypatch.setattr(tools, "_lookup_start_app", lambda n: None)
+    monkeypatch.setattr(tools.apps.os, "startfile", MagicMock(side_effect=OSError("nope")), raising=False)
+    monkeypatch.setattr(tools.apps.shutil, "which", lambda n: None)
+    monkeypatch.setattr(tools.apps, "_lookup_start_app", lambda n: None)
     res = tools.handle_app_open({"app_name": "nosuchapp"})
     assert not res.success
     assert "not found" in res.error.lower()
@@ -58,9 +58,9 @@ def test_unknown_app_fails_cleanly(monkeypatch, windows):
 
 def test_lookup_start_app_matches_name(monkeypatch):
     out = '[{"Name":"WhatsApp","AppID":"5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"}]'
-    monkeypatch.setattr(tools.shutil, "which", lambda n: "powershell.exe")
+    monkeypatch.setattr(tools.apps.shutil, "which", lambda n: "powershell.exe")
     monkeypatch.setattr(
-        tools.subprocess, "run",
+        tools.apps.subprocess, "run",
         lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=out, stderr=""),
     )
     assert tools._lookup_start_app("whatsapp") == "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"
@@ -68,9 +68,9 @@ def test_lookup_start_app_matches_name(monkeypatch):
 
 def test_lookup_rejects_unsafe_appid(monkeypatch):
     out = '[{"Name":"Evil","AppID":"x & calc"}]'
-    monkeypatch.setattr(tools.shutil, "which", lambda n: "powershell.exe")
+    monkeypatch.setattr(tools.apps.shutil, "which", lambda n: "powershell.exe")
     monkeypatch.setattr(
-        tools.subprocess, "run",
+        tools.apps.subprocess, "run",
         lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=out, stderr=""),
     )
     assert tools._lookup_start_app("evil") is None

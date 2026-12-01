@@ -12,7 +12,8 @@ def od_desktop(tmp_path, monkeypatch):
     d = tmp_path / "OneDrive" / "Desktop"
     d.mkdir(parents=True)
     (d / "report.txt").write_text("x")
-    monkeypatch.setattr(tools, "get_desktop_dir", lambda: d)
+    monkeypatch.setattr(tools.files, "get_desktop_dir", lambda: d)
+    monkeypatch.setattr(tools.comms, "get_desktop_dir", lambda: d)
     return d
 
 
@@ -69,6 +70,6 @@ def test_file_search_respects_depth_and_time_limits(tmp_path, monkeypatch):
     res = tools.handle_file_search({"query": "needle", "directory": str(tmp_path)})
     assert [Path(f).name for f in res.output["files"]] == ["needle_top.txt"]
 
-    monkeypatch.setattr(tools, "FILE_SEARCH_TIMEOUT_S", -1)  # deadline already passed
+    monkeypatch.setattr(tools.files, "FILE_SEARCH_TIMEOUT_S", -1)  # deadline already passed
     res = tools.handle_file_search({"query": "zzz", "directory": str(tmp_path)})
     assert res.success and "note" in res.output

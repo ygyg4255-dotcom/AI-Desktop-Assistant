@@ -634,7 +634,7 @@ _KNOWN_APPS = {"chrome", "firefox", "brave", "msedge", "edge", "word", "excel", 
 
 def _is_known_app(name: str) -> bool:
     """True only for names the app_open tool can resolve; anything else (him, Clipboard, 'x in vscode') goes to the LLM."""
-    from src.agent.tools import APP_NAME_ALIASES, APP_URI_MAP  # lazy: tools imports heavy modules
+    from src.agent.tools.apps import APP_NAME_ALIASES, APP_URI_MAP  # lazy: tools imports heavy modules
     n = name.strip().lower()
     return n in _KNOWN_APPS or n in APP_NAME_ALIASES or n in APP_URI_MAP or bool(shutil.which(n))
 
@@ -707,7 +707,7 @@ def _r_note_read(m, ar):
 
 
 def _r_recall(m, ar):
-    from src.agent import memory_store
+    import src.agent.memory_store as memory_store
     q = (_g(m, "q") or "").strip()
     found = [x for x in memory_store.get_store().search(q, k=5, max_chars=900) if x["kind"] != "outcome"]
     if not found:
@@ -718,7 +718,7 @@ def _r_recall(m, ar):
 
 
 def _r_forget_topic(m, ar):
-    from src.agent import memory_store
+    import src.agent.memory_store as memory_store
     q = (_g(m, "q") or "").strip()
     n = memory_store.get_store().delete_matching(q)
     msg = (f"تم حذف {n} من الذكريات." if ar else f"Forgot {n} memor{'y' if n == 1 else 'ies'}.") if n else (

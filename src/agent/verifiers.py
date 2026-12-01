@@ -8,7 +8,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
-from src.agent.tools import APP_URI_MAP, ToolResult, resolve_user_path
+from src.agent.tools.apps import APP_URI_MAP
+from src.agent.tools.base import ToolResult
+from src.agent.tools.files import resolve_user_path
 from src.config.log import get_logger
 
 logger = get_logger(__name__)

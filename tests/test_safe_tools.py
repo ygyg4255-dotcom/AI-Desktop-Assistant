@@ -61,10 +61,10 @@ def test_file_copy_runs_when_approved(tmp_path):
 
 
 def test_telegram_file_requires_approval_and_sends_nothing(monkeypatch):
-    monkeypatch.setattr(tools_mod, "_telegram_credentials", lambda: ("t", "c"))
+    monkeypatch.setattr(tools_mod.comms, "_telegram_credentials", lambda: ("t", "c"))
     send_doc, send_msg = MagicMock(return_value=True), MagicMock(return_value=True)
-    monkeypatch.setattr(tools_mod, "send_telegram_document", send_doc)
-    monkeypatch.setattr(tools_mod, "send_telegram_message", send_msg)
+    monkeypatch.setattr(tools_mod.comms, "send_telegram_document", send_doc)
+    monkeypatch.setattr(tools_mod.comms, "send_telegram_message", send_msg)
 
     result = handle_send_to_telegram({"file_path": r"C:\secret.txt"})
     assert result.requires_permission is True
@@ -75,9 +75,9 @@ def test_telegram_file_requires_approval_and_sends_nothing(monkeypatch):
 
 
 def test_telegram_text_only_still_auto_runs(monkeypatch):
-    monkeypatch.setattr(tools_mod, "_telegram_credentials", lambda: ("t", "c"))
+    monkeypatch.setattr(tools_mod.comms, "_telegram_credentials", lambda: ("t", "c"))
     send_msg = MagicMock(return_value=True)
-    monkeypatch.setattr(tools_mod, "send_telegram_message", send_msg)
+    monkeypatch.setattr(tools_mod.comms, "send_telegram_message", send_msg)
 
     result = handle_send_to_telegram({"message": "hello"})
     assert result.success and not result.requires_permission
@@ -178,8 +178,8 @@ def test_file_read_denylisted_runs_when_approved(tmp_path):
 @pytest.fixture
 def startfile(monkeypatch):
     mock = MagicMock()
-    monkeypatch.setattr(tools_mod.os, "startfile", mock, raising=False)
-    monkeypatch.setattr(tools_mod.subprocess, "Popen", MagicMock())
+    monkeypatch.setattr(tools_mod.files.os, "startfile", mock, raising=False)
+    monkeypatch.setattr(tools_mod.files.subprocess, "Popen", MagicMock())
     monkeypatch.delitem(VERIFIERS, "app_open")  # nothing really launches here, so the process check would fail
     return mock
 
@@ -359,7 +359,7 @@ def fake_dns(monkeypatch):
         fam = socket.AF_INET6 if ":" in addr else socket.AF_INET
         return [(fam, socket.SOCK_STREAM, 6, "", (addr, port))]
 
-    monkeypatch.setattr(tools_mod.socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(tools_mod.web.socket, "getaddrinfo", getaddrinfo)
     return table
 
 
@@ -382,7 +382,7 @@ def test_web_fetch_rejects_non_http_schemes(url):
 def test_web_fetch_rejects_non_public_addresses(fake_dns, monkeypatch, ip):
     fake_dns["internal.example"] = ip
     opener = MagicMock()
-    monkeypatch.setattr(tools_mod, "_build_public_opener", opener)
+    monkeypatch.setattr(tools_mod.web, "_build_public_opener", opener)
     for url in ("http://internal.example/", "https://internal.example/x"):
         result = handle_web_fetch({"url": url})
         assert result.success is False and "non-public" in result.error, (ip, url)
@@ -404,7 +404,7 @@ def test_ip_is_public_accepts_public_addresses(ip):
 
 
 def test_web_fetch_rejects_host_with_any_private_record(monkeypatch):
-    monkeypatch.setattr(tools_mod.socket, "getaddrinfo", lambda h, p, *a, **k: [
+    monkeypatch.setattr(tools_mod.web.socket, "getaddrinfo", lambda h, p, *a, **k: [
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", p)),
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.1", p)),
     ])
@@ -432,7 +432,7 @@ def test_web_fetch_redirect_error_surfaces_as_tool_error(fake_dns, monkeypatch):
     fake_dns["public.example"] = "93.184.216.34"
     opener = MagicMock()
     opener.open.side_effect = ValueError("Blocked: 'internal.example' resolves to a non-public address (10.0.0.5)")
-    monkeypatch.setattr(tools_mod, "_build_public_opener", lambda: opener)
+    monkeypatch.setattr(tools_mod.web, "_build_public_opener", lambda: opener)
     result = handle_web_fetch({"url": "http://public.example/"})
     assert result.success is False and "non-public" in result.error
 
@@ -467,7 +467,7 @@ def test_web_fetch_caps_response_size(fake_dns, monkeypatch):
     resp = _FakeResponse(body)
     opener = MagicMock()
     opener.open.return_value = resp
-    monkeypatch.setattr(tools_mod, "_build_public_opener", lambda: opener)
+    monkeypatch.setattr(tools_mod.web, "_build_public_opener", lambda: opener)
 
     result = handle_web_fetch({"url": "http://big.example/", "max_chars": 10**9})
 
@@ -480,7 +480,7 @@ def test_web_fetch_public_url_still_works(fake_dns, monkeypatch):
     fake_dns["ok.example"] = "93.184.216.34"
     opener = MagicMock()
     opener.open.return_value = _FakeResponse(b"<html><body><p>hello world</p></body></html>")
-    monkeypatch.setattr(tools_mod, "_build_public_opener", lambda: opener)
+    monkeypatch.setattr(tools_mod.web, "_build_public_opener", lambda: opener)
     result = handle_web_fetch({"url": "ok.example/page"})  # no scheme -> https
     assert result.success and "hello world" in result.output["text"]
     assert result.output["url"] == "https://ok.example/page"

@@ -7,7 +7,7 @@ import pytest
 
 from src.agent import tools as tools_mod
 from src.agent.executor import TAINT_EXEMPT_TOOLS, AgentExecutor
-from src.agent.permissions import PermissionGate, needs_approval_terminal_command
+from src.agent.permissions import PermissionGate, needs_approval_app_open, needs_approval_terminal_command
 
 
 @pytest.fixture
@@ -67,8 +67,8 @@ def test_terminal_routine_commands_do_not_ask(ex, command):
 def test_gui_tools_and_system_info_run_without_prompt(ex, monkeypatch):
     pg = MagicMock()
     pg.size.return_value = (1920, 1080)
-    monkeypatch.setattr(tools_mod, "_load_pyautogui", lambda: pg)
-    monkeypatch.setattr(tools_mod, "_foreground_window_title", lambda: "Notepad")
+    monkeypatch.setattr(tools_mod.desktop, "_load_pyautogui", lambda: pg)
+    monkeypatch.setattr(tools_mod.desktop, "_foreground_window_title", lambda: "Notepad")
     cb = MagicMock()
     for name, args in [("gui_type", {"text": "hi"}), ("gui_hotkey", {"keys": ["ctrl", "c"]}),
                        ("gui_click", {"x": 1, "y": 1}), ("system_info", {})]:
@@ -90,7 +90,7 @@ def test_creating_a_new_file_runs_but_overwriting_asks(ex, tmp_path):
 
 
 def test_plain_app_open_does_not_ask():
-    assert not tools_mod.needs_approval_app_open("notepad")
+    assert not needs_approval_app_open("notepad")
 
 
 # ---- c) invariants kept ----------------------------------------------------------------

@@ -77,12 +77,12 @@ def test_errors():
 
 def test_handler_wires_mocks_and_stops_before_checkout(monkeypatch):
     clicks, scrolls = [], []
-    monkeypatch.setattr(tools_mod, "_public_get_text", lambda url: '{"items":[{"id":1,"name":"G"}]}')
-    monkeypatch.setattr(tools_mod, "_steam_open_uri", lambda uri: None)
-    monkeypatch.setattr(tools_mod, "_steam_scroll_down", lambda: scrolls.append(1))
-    monkeypatch.setattr(tools_mod, "_steam_click", lambda x, y: clicks.append((x, y)))
+    monkeypatch.setattr(tools_mod.apps, "_public_get_text", lambda url: '{"items":[{"id":1,"name":"G"}]}')
+    monkeypatch.setattr(tools_mod.apps, "_steam_open_uri", lambda uri: None)
+    monkeypatch.setattr(tools_mod.apps, "_steam_scroll_down", lambda: scrolls.append(1))
+    monkeypatch.setattr(tools_mod.apps, "_steam_click", lambda x, y: clicks.append((x, y)))
     seq = iter([None, {"label": "Checkout", "x": 9, "y": 9}, BTN])
-    monkeypatch.setattr(tools_mod, "_steam_locate_add_to_cart", lambda: next(seq))
+    monkeypatch.setattr(tools_mod.apps, "_steam_locate_add_to_cart", lambda: next(seq))
     monkeypatch.setattr("time.sleep", lambda s: None)
     res = tools_mod.handle_steam_add_to_cart({"name_or_appid": "G"})
     assert res.success and clicks == [(400, 500)] and len(scrolls) == 2

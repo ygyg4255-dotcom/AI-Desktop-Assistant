@@ -63,7 +63,7 @@ def test_every_registered_tool_is_in_exactly_one_tier(monkeypatch, tmp_path):
 
 def test_whatsapp_send_needs_approval_before_any_side_effect(monkeypatch):
     from src.agent import tools
-    monkeypatch.setattr(tools.os, "startfile", lambda *a: pytest.fail("WhatsApp launched"), raising=False)
+    monkeypatch.setattr(tools.comms.os, "startfile", lambda *a: pytest.fail("WhatsApp launched"), raising=False)
     res = tools.handle_whatsapp_send({"recipient": "0612345678", "message": "hi"})
     assert res.requires_permission and not res.success
 

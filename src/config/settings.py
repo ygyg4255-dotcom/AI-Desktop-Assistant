@@ -370,7 +370,7 @@ class Settings:
         self.voice_fx = "none" if str(
             cfg("ALTRON_VOICE_FX", default="ultron") or "ultron"
         ).strip().lower() in ("none", "off", "false", "0", "no") else "ultron"
-        # Legacy readers (src/agent/tools.py) still look at os.environ.
+        # Legacy readers (src/agent/tools/) still look at os.environ.
         if self.telegram_bot_token:
             os.environ["TELEGRAM_BOT_TOKEN"] = self.telegram_bot_token
         if self.telegram_chat_id:

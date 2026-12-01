@@ -69,8 +69,8 @@ def test_capture_tool_returns_compressed_image_block_outside_output(fake_screen)
 
 def test_capture_tool_still_sends_to_telegram(fake_screen, monkeypatch):
     sent = MagicMock()
-    monkeypatch.setattr(tools_mod, "send_telegram_photo_async", sent)
-    monkeypatch.setattr(tools_mod, "_telegram_credentials", lambda: ("tok", "123"))
+    monkeypatch.setattr(tools_mod.media, "send_telegram_photo_async", sent)
+    monkeypatch.setattr(tools_mod.media, "_telegram_credentials", lambda: ("tok", "123"))
 
     result = tools_mod.handle_capture_and_inspect_screen({"send_to_telegram": True})
 
@@ -174,7 +174,7 @@ def pg(monkeypatch):
     mock.PAUSE = 0
     mock.size.return_value = (1920, 1080)
     monkeypatch.setitem(__import__("sys").modules, "pyautogui", mock)
-    monkeypatch.setattr(tools_mod, "_foreground_window_title", lambda: "Untitled - Notepad")
+    monkeypatch.setattr(tools_mod.desktop, "_foreground_window_title", lambda: "Untitled - Notepad")
     return mock
 
 
@@ -292,13 +292,13 @@ def test_click_outside_screen_is_rejected(pg):
 
 def test_gui_type_refuses_credential_windows_and_secrets(pg, monkeypatch):
     reg = create_default_registry()
-    monkeypatch.setattr(tools_mod, "_foreground_window_title", lambda: "Sign in to your account - Edge")
+    monkeypatch.setattr(tools_mod.desktop, "_foreground_window_title", lambda: "Sign in to your account - Edge")
     for approved in (False, True):  # refused before it even asks
         result = reg.get("gui_type").run({"text": "hunter2"}, approved=approved)
         assert not result.success and not result.requires_permission and "sign-in" in result.error
     pg.write.assert_not_called()
 
-    monkeypatch.setattr(tools_mod, "_foreground_window_title", lambda: "Notepad")
+    monkeypatch.setattr(tools_mod.desktop, "_foreground_window_title", lambda: "Notepad")
     result = reg.get("gui_type").run({"text": "key is sk-ant-api03-abcdefghijklmnopqrstuvwxyz"}, approved=True)
     assert not result.success and "secret" in result.error
     pg.write.assert_not_called()

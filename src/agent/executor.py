@@ -13,7 +13,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from concurrent.futures import Future
 
-from src.agent.tools import ToolRegistry, ToolResult, create_default_registry, strip_internal_keys
+from src.agent.tools.base import ToolResult, strip_internal_keys
+from src.agent.tools.registry import ToolRegistry, create_default_registry
 from src.agent.working_state import WorkingState
 from src.agent.tool_router import PARALLEL_SAFE, ToolRouter
 from src.agent.permissions import PermissionGate, PermissionLevel
@@ -29,7 +30,7 @@ from src.agent.approvals import (
 from src.agent.history import HISTORY_FILENAME, PersistentHistory
 from src.agent.vision import CAMERA_PLACEHOLDER, SCREENSHOT_PLACEHOLDER, strip_image_data
 from src.agent.memory import ConversationMemory
-from src.agent import memory_store
+import src.agent.memory_store as memory_store
 from src.services import scheduler
 from src.agent.verifiers import verify_result
 from src.agent.tool_prompts import strip_action_tag, tag_reply, tool_result_prompt

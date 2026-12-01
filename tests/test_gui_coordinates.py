@@ -104,7 +104,7 @@ def test_capture_reports_sizes_and_records_the_shown_image(fake_screen, pg):
 
 def test_capture_without_an_image_clears_the_record(fake_screen, monkeypatch):
     geo.record_screenshot((1280, 720))
-    monkeypatch.setattr("src.agent.tools.compress_image_file", MagicMock(side_effect=OSError("boom")))
+    monkeypatch.setattr("src.agent.tools.media.compress_image_file", MagicMock(side_effect=OSError("boom")))
 
     result = tools_mod.handle_capture_and_inspect_screen({"send_to_telegram": False})
 

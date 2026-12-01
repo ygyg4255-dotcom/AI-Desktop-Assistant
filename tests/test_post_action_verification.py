@@ -12,8 +12,8 @@ from tests.test_browser_cdp import env  # noqa: F401  (fixture)
 
 @pytest.fixture(autouse=True)
 def _home(tmp_path, monkeypatch):
-    monkeypatch.setattr(T, "resolve_user_path", lambda p: tmp_path / p)
-    monkeypatch.setattr(T, "_CLOSE_GRACE", 0)
+    monkeypatch.setattr(T.files, "resolve_user_path", lambda p: tmp_path / p)
+    monkeypatch.setattr(T.apps, "_CLOSE_GRACE", 0)
     return tmp_path
 
 
@@ -24,7 +24,7 @@ def test_write_verified(tmp_path):
 
 
 def test_write_unverified_fails(monkeypatch):
-    monkeypatch.setattr(T, "_verify_file", lambda p, n: "gone")
+    monkeypatch.setattr(T.files, "_verify_file", lambda p, n: "gone")
     r = T.handle_file_write({"path": "a.txt", "content": "hi"}, approved=True)
     assert not r.success and "not verified" in r.error
 
@@ -52,14 +52,14 @@ def test_move_into_existing_folder_verified(tmp_path):
 
 def test_copy_missing_destination_fails(tmp_path, monkeypatch):
     (tmp_path / "s.txt").write_text("data")
-    monkeypatch.setattr(T.shutil, "copy2", lambda a, b: None)  # silently does nothing
+    monkeypatch.setattr(T.files.shutil, "copy2", lambda a, b: None)  # silently does nothing
     r = T.handle_file_copy({"source": "s.txt", "destination": "c.txt"}, approved=True)
     assert not r.success and "not verified" in r.error
 
 
 def test_move_silent_noop_fails(tmp_path, monkeypatch):
     (tmp_path / "s.txt").write_text("d")
-    monkeypatch.setattr(T.shutil, "move", lambda a, b: None)
+    monkeypatch.setattr(T.files.shutil, "move", lambda a, b: None)
     r = T.handle_file_move({"source": "s.txt", "destination": "m.txt"}, approved=True)
     assert not r.success and "not verified" in r.error
 
@@ -67,10 +67,10 @@ def test_move_silent_noop_fails(tmp_path, monkeypatch):
 def test_delete_verified_and_unverified(tmp_path, monkeypatch):
     f = tmp_path / "d.txt"
     f.write_text("x")
-    monkeypatch.setattr(T, "_recycle", lambda p: p.unlink())
+    monkeypatch.setattr(T.files, "_recycle", lambda p: p.unlink())
     assert T.handle_file_delete({"path": "d.txt"}, approved=True).success
     f.write_text("x")
-    monkeypatch.setattr(T, "_recycle", lambda p: None)  # claims success, file remains
+    monkeypatch.setattr(T.files, "_recycle", lambda p: None)  # claims success, file remains
     r = T.handle_file_delete({"path": "d.txt"}, approved=True)
     assert not r.success and "still exists" in r.error
 
@@ -79,7 +79,7 @@ def test_delete_verified_and_unverified(tmp_path, monkeypatch):
 def test_app_close_survivor_is_failure(monkeypatch):
     p = SimpleNamespace(pid=1, info={"pid": 1, "name": "brave.exe"}, terminate=lambda: None, is_running=lambda: True)
     monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: [p])
-    monkeypatch.setattr(T, "_post_wm_close", lambda pids: None)
+    monkeypatch.setattr(T.apps, "_post_wm_close", lambda pids: None)
     r = T.handle_app_close({"app_name": "brave"})
     assert not r.success and "still running" in r.error
 

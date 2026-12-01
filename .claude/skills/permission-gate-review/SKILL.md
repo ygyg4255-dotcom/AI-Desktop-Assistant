@@ -6,7 +6,7 @@ user-invocable: false
 
 # Permission gate rules (audit S3, S4, S5a)
 
-Source of truth: `src/agent/permissions.py`, `src/agent/tools.py` (`Tool.run`),
+Source of truth: `src/agent/permissions.py`, `src/agent/tools/base.py` (`Tool.run`), `src/agent/tools/registry.py` (tiers per tool),
 `src/agent/executor.py`, `src/agent/approvals.py`. Tests: `tests/test_permission_bypass.py`,
 `tests/test_safe_tools.py`, `tests/test_approvals.py`.
 

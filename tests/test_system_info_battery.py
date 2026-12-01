@@ -14,7 +14,7 @@ Batt = namedtuple("Batt", "percent secsleft power_plugged")
 @pytest.fixture(autouse=True)
 def _no_real_powercfg():
     tools._BATT_HW_CACHE.update(t=0.0, v={})
-    with patch.object(tools, "_read_battery_report", return_value=""):
+    with patch.object(tools.system, "_read_battery_report", return_value=""):
         yield
     tools._BATT_HW_CACHE.update(t=0.0, v={})
 
@@ -29,7 +29,7 @@ def _xml(*batts):
 
 
 def _run_hw(xml):
-    with patch.object(tools, "_read_battery_report", return_value=xml):
+    with patch.object(tools.system, "_read_battery_report", return_value=xml):
         return _run(Batt(80.0, 3600, False))
 
 
@@ -56,7 +56,7 @@ def test_extended_failure_degrades(xml):
 
 
 def test_report_exception_degrades():
-    with patch.object(tools, "_read_battery_report", side_effect=OSError("boom")):
+    with patch.object(tools.system, "_read_battery_report", side_effect=OSError("boom")):
         assert _run(Batt(80.0, 3600, False))["percent"] == 80
 
 

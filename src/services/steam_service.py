@@ -1,6 +1,6 @@
 """Steam helpers: local library scan, steam:// URI building and public store search.
 
-The HTTP fetch is injected by the caller (``tools.py`` passes the SSRF-checked public opener),
+The HTTP fetch is injected by the caller (``src/agent/tools/apps.py`` passes the SSRF-checked public opener),
 so this module has no network access of its own. The only host it ever builds URLs for is
 ``store.steampowered.com``. Launching URIs is done by the tool layer, not here.
 """

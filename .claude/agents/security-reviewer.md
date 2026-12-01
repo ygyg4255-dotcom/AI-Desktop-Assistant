@@ -18,7 +18,7 @@ repeating it.
    model-supplied `_`-prefixed keys or `approved` values, direct `registry.execute` calls that
    skip `_execute_tool`, tools missing from the tier lists, blanket "allow" on conditional
    tools, approvals reused across different arguments, approval from the voice channel.
-   Reference: `src/agent/permissions.py`, `src/agent/tools.py`, `src/agent/approvals.py`.
+   Reference: `src/agent/permissions.py`, `src/agent/tools/` (`base.py`, `registry.py`), `src/agent/approvals.py`.
 3. **SSRF.** `web_fetch` and any other outbound request: non-http(s) schemes, private,
    loopback, link-local or metadata addresses, DNS rebinding, redirects not re-validated,
    missing size and time limits.

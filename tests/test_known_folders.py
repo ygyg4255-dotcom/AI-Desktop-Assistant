@@ -13,8 +13,9 @@ def home(tmp_path, monkeypatch):
     """Fake home where only Documents is redirected to OneDrive (Downloads stays local)."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(paths, "_shell_known_folder", lambda name: None)  # exercise the fallback chain
-    monkeypatch.setattr(tools, "get_desktop_dir", lambda: tmp_path / "Desktop")
-    monkeypatch.setattr(tools, "_recycle", lambda p: p.unlink())  # never touch the real Recycle Bin
+    monkeypatch.setattr(tools.files, "get_desktop_dir", lambda: tmp_path / "Desktop")
+    monkeypatch.setattr(tools.comms, "get_desktop_dir", lambda: tmp_path / "Desktop")
+    monkeypatch.setattr(tools.files, "_recycle", lambda p: p.unlink())  # never touch the real Recycle Bin
     (tmp_path / "OneDrive" / "Documents").mkdir(parents=True)
     (tmp_path / "Downloads").mkdir()
     return tmp_path

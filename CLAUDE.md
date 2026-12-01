@@ -19,17 +19,29 @@ recorded speech (STT only) to Groq Whisper.
 - `ui_server.py`: Flask HUD server on `127.0.0.1:5000` (falls back to 5001), serving `ui/`
   and the JSON API (`/status`, `/config`, `/test_config`, `/command`, `/clear_logs`,
   `/approvals`, `/approve`, `/reveal`). Flask is required: there is no `http.server` fallback.
-- `src/agent/`: `executor.py` (agent loop), `tools.py` (tool registry and handlers),
+- `src/agent/`: `executor.py` (agent loop), `tools/` (tool package, see below),
   `permissions.py` (tiers), `approvals.py` (out-of-band approvals), `memory.py`
   (conversation memory), `history.py` (reference-only cross-session history),
   `control_intents.py` (strict whole-utterance shutdown / mute / forget commands). Key points:
   `approvals.py` also holds `describe_action()` (plain-language previews used by HUD and Telegram,
   no raw args in Telegram) and the optional PIN flow (`pin_required`, `verify_pin_and_approve`,
-  rate limit and lockout). `tools.py` has `file_list` (SAFE), Recycle Bin `file_delete`
-  (`SHFileOperationW`), `file_restore` (SAFE), one shared Desktop resolver (OneDrive-aware) for
-  all file tools, and `power_control` (shutdown/restart gated via `needs_approval_power_control`).
+  rate limit and lockout). `files.py` has `file_list` (SAFE), Recycle Bin `file_delete`
+  (`SHFileOperationW`), `file_restore` (SAFE) and one shared Desktop resolver (OneDrive-aware) for
+  all file tools; `system.py` has `power_control` (shutdown/restart gated via `needs_approval_power_control`).
   `executor.py` runs compound requests to completion (local-intent bypass disabled for them) and
   resumes the remaining steps after an approval (resume-completion callback wired in `main.py`).
+- `src/agent/tools/` (was `tools.py`): `base.py` (`Tool`, `ToolResult`, `ToolCategory`, `ToolParameter`,
+  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`,
+  `create_default_registry()`: every tool, schema and tier), and domain modules: `files.py` (file tools,
+  terminal, `code_edit`), `apps.py` (app open/close, Claude Code, Steam), `system.py` (system info, battery,
+  power, network/Wi-Fi, `remember`), `desktop.py` (windows, GUI automation, clipboard), `web.py` (SSRF-safe
+  fetch, search, browser CDP tabs), `media.py` (YouTube, media keys, screen capture, camera), `comms.py`
+  (Telegram, Gmail, WhatsApp), `productivity.py` (reminders, scheduler, to-dos, notes), `artcraft.py`.
+  `__init__.py` re-exports every name, so `from src.agent.tools import X` still works, but it refuses
+  assignment: **tests must patch the submodule that uses a name** (`monkeypatch.setattr(tools.system,
+  "_run_system_command", ...)`). A patch on the package would silently miss and run the real command.
+  Import cycles are gone: no `src/agent/` module imports the `src.agent` package itself, and
+  `productivity.py` imports `ToolRegistry` only under `TYPE_CHECKING`.
 - `src/services/`: `ai_client.py` (Claude Messages API), `voice_service.py`
   (`SpeechRecognitionListener`, queue-based `TTSManager`), `groq_stt.py` (optional Groq
   Whisper with local faster-whisper fallback), `sentence_chunker.py` (streamed text ->
@@ -111,7 +123,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **1526 passed** (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **1532 passed** (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

@@ -251,7 +251,7 @@ def test_before_after_without_history_raises(fake_cv2):
 @pytest.fixture
 def tool_service(fake_cv2, monkeypatch):
     svc = CameraService(**FAST)
-    monkeypatch.setattr(tools_module, "get_camera_service", lambda: svc)
+    monkeypatch.setattr(tools_module.media, "get_camera_service", lambda: svc)
     yield svc
     svc.stop()
 

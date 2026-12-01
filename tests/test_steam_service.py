@@ -121,9 +121,9 @@ def test_search_store_rejects_bad_input():
 @pytest.fixture
 def launched(monkeypatch):
     started = []
-    monkeypatch.setattr(tools.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(tools.os, "startfile", lambda t: started.append(t), raising=False)
-    monkeypatch.setattr(tools, "_public_get_text", lambda url: SEARCH_JSON)
+    monkeypatch.setattr(tools.apps.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(tools.apps.os, "startfile", lambda t: started.append(t), raising=False)
+    monkeypatch.setattr(tools.apps, "_public_get_text", lambda url: SEARCH_JSON)
     return started
 
 
@@ -155,7 +155,7 @@ def test_open_store_page_tool(launched):
 def test_search_tool_network_error(monkeypatch):
     def boom(url):
         raise OSError("down")
-    monkeypatch.setattr(tools, "_public_get_text", boom)
+    monkeypatch.setattr(tools.apps, "_public_get_text", boom)
     res = tools.handle_steam_search_store({"query": "portal"})
     assert not res.success
 
