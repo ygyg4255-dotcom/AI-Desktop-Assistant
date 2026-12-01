@@ -1,0 +1,66 @@
+# Changelog
+
+All notable changes to Altron. The version lives in one place: `src/config/version.py`.
+
+## [1.0.0] - 2026-12-01
+
+First stable release. It rolls up the stability work in Stages 1 to 5 and the P1 security fixes.
+
+### Security (fail-closed)
+- **Tool tiers:** `whatsapp_send` is dangerous and needs approval on every call. Read-only and
+  display tools (`clipboard_manager`, `capture_and_inspect_screen`, `whatsapp_read`, window and icon
+  placement) are classified explicitly instead of falling through.
+- **One permission gate everywhere:** the text and JSON tool fallbacks go through the same gate as
+  native tool calls.
+- **Untrusted-content gate:** after email, a web page or a browser tab is read in a turn, most tools
+  ask again. Read-only tools that are exempt stay exempt.
+- **Telegram owner check:** a message counts only if both the chat ID and the sender ID match.
+  Channel posts are ignored. A negative (group) chat ID needs `TELEGRAM_OWNER_USER_ID`, or polling
+  refuses to start.
+- **Approval PIN fails closed:** a broken PIN check never approves. The PIN iteration count is capped
+  at 10,000,000.
+- **Redaction:** inline credentials are removed from memory, SQLite tool I/O and logs.
+- **Ephemeral Wi-Fi reveal:** a Wi-Fi password goes to the owner's private Telegram chat for 60
+  seconds, then is deleted. It never reaches the model, TTS or history.
+
+### Memory and prompt-injection defense
+- Memory supersede and relevance filtering, so stale facts stop being repeated.
+- Tool output and fetched content are wrapped as untrusted data.
+
+### Reliability and recovery
+- Agent turns are serialized. SQLite access is locked, and every connection is closed.
+- Failure recovery and per-step outcome reporting in the executor.
+- **Post-action verification** for file, app and window tools, so "done" means the change was seen.
+- **Windows Known Folders:** Desktop, Documents, Downloads, Pictures, Music and Videos resolve to one
+  real folder for every file tool, including OneDrive-redirected ones.
+- **AI provider outages:** connection errors, timeouts, 429/5xx responses, bad keys and malformed
+  replies end the turn with a clear English or Arabic message. The turn lock is released and the HUD
+  returns to idle. Transient errors are retried with a shared policy.
+- **SQLite:** 10-second busy timeout, an integrity check at startup, and a corrupt database is moved
+  aside to `assistant.db.corrupt-<timestamp>` before a fresh one is created.
+- A crashing tool fails its own step, not the whole turn.
+- Gmail re-auth hints. Telegram `update_id` de-duplication with backoff. Camera frame errors reported.
+
+### HUD, status and diagnostics
+- HUD phase and channel are shown for every turn. Approval metadata includes the plain-language
+  preview.
+- Service health (AI, camera, Gmail, Telegram) is shown live.
+- First-run diagnostics are bilingual (English and Arabic) and never print secrets.
+- The version is logged at startup (`Starting Altron 1.0.0`) and returned by `/status`.
+
+### Packaging
+- `build_exe.py` builds a PyInstaller onedir bundle with the HUD assets and the system prompt. The
+  build writes a `VERSION` file beside the exe.
+- `tests/test_release_packaging.py` checks version consistency, that no secret or personal file is in
+  the build, and that the HUD and prompt assets are bundled.
+
+### Known limitations
+- A raw-code fallback path can still move a window without the permission gate. This is not yet fixed.
+- Telegram command text is logged at INFO level.
+- Live services (Telegram polling, Gmail) were tested under simulated outages, not against the live
+  services.
+
+## Earlier history
+Development before 1.0.0 is in the git history (`git log`), from the first Flask HUD and voice
+prototype through the multi-provider `ModelRouter`, the Gmail, Steam and Artcraft integrations, and
+the staged security audit.

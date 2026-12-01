@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 
 from src.config.log import get_logger
 from src.config.paths import get_runtime_dir
+from src.config.version import __version__
 
 logger = get_logger(__name__)
 
@@ -287,7 +288,7 @@ class Settings:
     """Application settings loaded from configuration."""
 
     app_name: str = "Altron"
-    app_version: str = "0.2.0"
+    app_version: str = __version__
     app_author: str = "Altron"
 
     # Paths

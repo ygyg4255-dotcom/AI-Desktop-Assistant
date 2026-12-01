@@ -20,6 +20,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.config import Settings
 from src.config.log import get_logger, setup_logging
 from src.config.settings import get_config_value
+from src.config.version import __version__
 from src.storage.db import Database
 from src.services.ai_client import AIClient
 from src.services.model_router import ModelRouter
@@ -176,7 +177,7 @@ def main() -> None:
     from src.agent.screen_geometry import ensure_dpi_aware
     ensure_dpi_aware()
     log_path = setup_logging()
-    logger.info("Starting Altron (log file: %s)", log_path)
+    logger.info("Starting Altron %s (log file: %s)", __version__, log_path)
 
     # Initialize shared HUD status
     init_hud_status()

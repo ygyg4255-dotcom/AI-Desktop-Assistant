@@ -6,6 +6,8 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6.svg)](https://www.microsoft.com/windows)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
+**Version 1.0.0** · [Changelog](CHANGELOG.md)
+
 ---
 
 ## English
@@ -143,6 +145,8 @@ Altron runs tools on your desktop, so its HUD, configuration and tools are harde
 | S7 | No `shell=True`. Executables are resolved and launched with argument lists. |
 | S8 | Runtime files live in `~/.ai-desktop-assistant/`, not in the project folder. |
 
+**How the layers fit together.** Every tool call passes the tier check first. Safe tools run on their own. Conditional tools check the specific input, for example a sensitive path. Dangerous tools always need an approval, which the owner gives in the HUD or in Telegram, with the PIN if one is set. After Altron reads untrusted content (email, a web page, a browser tab), it asks again before most actions, so text on a page cannot quietly trigger a tool. Telegram messages count only when both the chat ID and the sender ID match the owner. A broken check always denies, never approves.
+
 ---
 
 ### ⚠️ Mandatory Telegram Bot Setup
@@ -231,7 +235,33 @@ The HUD opens in your browser at `http://127.0.0.1:5000`, and the console prints
 pip install pytest
 pytest -p no:cacheprovider
 ```
-`pytest.ini` limits collection to `tests/` and `test_agent.py` and disables the pytest cache, so nothing is written into the synced project folder. Tests use a temporary `ALTRON_DATA_DIR` and never touch your real `.env` or the network. The suite has 1,200+ automated tests, verified on every push by GitHub Actions CI. The root `test_app.py`, `test_chat_ui.py`, `test_step3_final.py` and `test_ui_integration.py` are manual GUI scripts for the legacy UI, not part of the suite.
+`pytest.ini` limits collection to `tests/` and `test_agent.py` and disables the pytest cache, so nothing is written into the synced project folder. Tests use a temporary `ALTRON_DATA_DIR` and never touch your real `.env` or the network. The suite has 1,420 automated tests, verified on every push by GitHub Actions CI. The root `test_app.py`, `test_chat_ui.py`, `test_step3_final.py` and `test_ui_integration.py` are manual GUI scripts for the legacy UI, not part of the suite.
+
+#### 9. Build a Windows Release (optional)
+```bash
+python build_exe.py
+```
+This builds `dist\AIDesktopAssistant\AIDesktopAssistant.exe` (onedir). The bundle includes the HUD assets, the system prompt, and a `VERSION` file. It never includes `.env`, databases, logs, Gmail or Wi-Fi vault files, or any other personal data. Put your `.env` next to the exe, or in the runtime directory, and run it from there. After a build, `pytest tests/test_release_packaging.py` checks the version, the bundled assets and that no secrets are in the output. Use `python build_exe.py --onefile` for a single file.
+
+---
+
+### Troubleshooting
+
+| Symptom | What to do |
+|---|---|
+| The HUD does not open | Check that nothing else uses ports 5000 and 5001, then open `http://127.0.0.1:5000` yourself. |
+| "I can't reach the AI provider" | Check your internet connection. Local tools (files, apps, notes, system info) still work. The HUD services panel shows the AI status. |
+| "The AI provider is busy" (HTTP 429) | Wait a minute and try again. Altron retries automatically a few times first. |
+| "The API key was rejected" (HTTP 401) | Update the key in the HUD settings or in `.env`. Altron never writes the key to logs. |
+| Telegram does not respond | Check `TELEGRAM_CHAT_ID`. For a group chat (a negative ID), also set `TELEGRAM_OWNER_USER_ID`. Altron refuses to poll without it, and the log says so. |
+| The database is damaged | Altron moves the file to `assistant.db.corrupt-<timestamp>` and starts a fresh one. Your old data stays in that renamed file. |
+| "database is locked" | Altron waits up to 10 seconds for the lock. Close any other program that has the file open. |
+| File tools show a different Documents or Desktop folder | Altron follows Windows Known Folders, including OneDrive redirection. Check where Windows points Documents in its folder properties. |
+| No voice output or a different voice | Install Piper and the voice files (see *Local voice*). Without them Altron falls back to edge-tts. |
+| Approval is refused after wrong PINs | Too many wrong PIN tries lock approvals for a while. Wait for the lockout to end, then try again. |
+| You need more detail in the log | Set `ALTRON_LOG_LEVEL=DEBUG` and restart. The log is at `%USERPROFILE%\.ai-desktop-assistant\altron.log`. |
+
+The version is in the first log line (`Starting Altron 1.0.0`) and in the `version` field of `/status`.
 
 ---
 

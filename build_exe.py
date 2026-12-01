@@ -16,10 +16,14 @@ from pathlib import Path
 
 import PyInstaller.__main__
 
+from src.config.version import __version__
+
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("build_exe")
 
 APP_NAME = "AIDesktopAssistant"
+# Written next to the exe so the release check can verify the built version.
+VERSION_FILE_NAME = "VERSION"
 
 # Modules PyInstaller's static analysis can miss (lazy, driver-style or
 # platform-specific imports).
@@ -96,7 +100,7 @@ def build() -> bool:
             return False
 
     log.info("=" * 60)
-    log.info("Building %s with PyInstaller", APP_NAME)
+    log.info("Building %s %s with PyInstaller", APP_NAME, __version__)
     log.info("Mode: %s", "single file (--onefile)" if onefile else "directory bundle (--onedir)")
     log.info("Entry point: %s", entry_point)
     log.info("=" * 60)
@@ -111,6 +115,8 @@ def build() -> bool:
         f"--workpath={build_dir}",
         f"--specpath={build_dir}",
         f"--paths={root_dir}",
+        # build_hooks/: fixes the webrtcvad-wheels metadata name the contributed hook does not expect
+        f"--additional-hooks-dir={root_dir / 'build_hooks'}",
         # ui_server.py serves <bundle>/ui next to its own module file
         f"--add-data={ui_dir};ui",
         # executor.py loads <bundle>/prompts/system_prompt.txt; without it the persona and rules vanish
@@ -142,6 +148,7 @@ def build() -> bool:
     if not exe_path.exists():
         log.error("[FAIL] Executable not found at %s", exe_path)
         return False
+    (exe_path.parent / VERSION_FILE_NAME).write_text(__version__ + "\n", encoding="utf-8")
     log.info("[SUCCESS] Executable built: %s (%.2f MB)",
              exe_path, exe_path.stat().st_size / (1024 * 1024))
     log.info("=" * 60)
