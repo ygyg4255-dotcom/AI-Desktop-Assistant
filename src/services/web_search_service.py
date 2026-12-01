@@ -1,70 +1,48 @@
-"""Lightweight web search: query DuckDuckGo's HTML endpoint and parse the top results.
+"""Headless web search through the ``ddgs`` package (plain HTTP, never opens a browser).
 
-The HTTP fetch is injected by the caller (``tools.py`` passes the SSRF-checked public opener),
-so this module has no network access of its own and is easy to test offline.
+Only api-less DuckDuckGo endpoints are used; results are normalised to title/url/snippet.
 """
-import html
-import re
-from typing import Callable, List
-from urllib.parse import parse_qs, quote_plus, urlparse
+from typing import List
+from urllib.parse import urlparse
 
-SEARCH_ENDPOINT = "https://html.duckduckgo.com/html/?q={query}"
 MAX_RESULTS_LIMIT = 8
 MAX_QUERY_CHARS = 200
-_RESULT_LINK = re.compile(
-    r'<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.S | re.I)
-_RESULT_SNIPPET = re.compile(r'class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>', re.S | re.I)
 
 
 class WebSearchError(ValueError):
-    """The query is invalid or the search page could not be used."""
+    """The query is invalid or the search could not be completed (message is user-safe)."""
 
 
-def _plain_text(fragment: str) -> str:
-    text = re.sub(r"<[^>]+>", " ", fragment)
-    return re.sub(r"\s+", " ", html.unescape(text)).strip()
-
-
-def _resolve_link(href: str) -> str:
-    """Turn DuckDuckGo's redirect links (//duckduckgo.com/l/?uddg=...) into the target URL."""
-    href = html.unescape(href).strip()
-    if href.startswith("//"):
-        href = "https:" + href
-    parsed = urlparse(href)
-    if parsed.netloc.endswith("duckduckgo.com") and parsed.path.startswith("/l/"):
-        target = parse_qs(parsed.query).get("uddg", [""])[0]
-        href = target or href
-    parsed = urlparse(href)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return ""
-    return href
-
-
-def parse_results(page: str, limit: int) -> List[dict]:
-    snippets = [_plain_text(m.group(1)) for m in _RESULT_SNIPPET.finditer(page)]
-    results: List[dict] = []
-    seen = set()
-    for index, match in enumerate(_RESULT_LINK.finditer(page)):
-        url = _resolve_link(match.group(1))
-        if not url or url in seen:
-            continue
-        seen.add(url)
-        results.append({
-            "title": _plain_text(match.group(2))[:200],
-            "url": url,
-            "snippet": snippets[index][:400] if index < len(snippets) else "",
-        })
-        if len(results) >= limit:
-            break
-    return results
-
-
-def search(query: str, fetch: Callable[[str], str], limit: int = 5) -> List[dict]:
+def search(query: str, limit: int = 5) -> List[dict]:
     """Return up to ``limit`` results as dicts with title, url and snippet."""
+    from ddgs import DDGS
+    from ddgs.exceptions import DDGSException, RatelimitException, TimeoutException
+
     text = str(query or "").strip()
     if not text:
         raise WebSearchError("A search query is required.")
     if len(text) > MAX_QUERY_CHARS or any(ord(ch) < 32 for ch in text):
         raise WebSearchError("That search query is too long or contains control characters.")
     limit = max(1, min(int(limit), MAX_RESULTS_LIMIT))
-    return parse_results(fetch(SEARCH_ENDPOINT.format(query=quote_plus(text))), limit)
+    try:
+        raw = DDGS(timeout=15).text(text, max_results=limit) or []
+    except RatelimitException:
+        raise WebSearchError("The search engine is rate-limiting requests. Wait a minute and try again.")
+    except TimeoutException:
+        raise WebSearchError("The web search timed out. Try again.")
+    except DDGSException as err:
+        # ddgs raises this for "No results found" as well as for network failures.
+        if "no results" in str(err).lower():
+            return []
+        raise WebSearchError("The web search request failed. Check the internet connection and try again.")
+    except OSError:
+        raise WebSearchError("The web search request failed. Check the internet connection and try again.")
+    results: List[dict] = []
+    for item in raw:
+        url = str(item.get("href") or item.get("url") or "")
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            continue
+        results.append({"title": str(item.get("title", ""))[:200], "url": url,
+                        "snippet": str(item.get("body") or item.get("snippet") or "")[:400]})
+    return results[:limit]

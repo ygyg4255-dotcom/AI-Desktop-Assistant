@@ -295,6 +295,8 @@ def test_internet_outage_everywhere_while_local_tools_keep_working(tmp_path, mon
     monkeypatch.setattr(socket, "getaddrinfo", no_dns)
     monkeypatch.setattr(requests, "post", requests_down)
     monkeypatch.setattr(requests, "get", requests_down)
+    import ddgs  # ddgs uses its own HTTP client, so the patches above do not reach it
+    monkeypatch.setattr(ddgs, "DDGS", lambda *a, **k: (_ for _ in ()).throw(ddgs.exceptions.DDGSException("network is unreachable")))
     monkeypatch.setattr(gmail_service, "get_gmail_service", lambda: DownGmail())
 
     # -- local-tool fixtures: a fake running notepad for app_close

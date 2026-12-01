@@ -31,3 +31,4 @@ google-auth-oauthlib>=1.2.0
 
 # Browser CDP
 playwright>=1.40.0
+ddgs>=9.0.0

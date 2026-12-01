@@ -33,6 +33,7 @@ class PermissionGate:
         "usage_summary",
         "load_tool_pack",
         "system_info",
+        "battery_alert",  # only schedules a notification to the owner
         "browser_open",
         # Closing apps/windows: the owner asked for no approval/PIN (handlers verify the result).
         "app_close",

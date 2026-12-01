@@ -34,7 +34,7 @@ recorded speech (STT only) to Groq Whisper.
   (`TelegramRemoteListener`, `TelegramApprovalBridge`, send helpers; in PIN mode the owner's next
   message is consumed as the PIN reply, never logged or echoed, and deleted from the chat), `hud_status.py`
   (in-memory HUD state, flushed atomically to `status.json`), `signals.py` (Qt-free
-  `CallbackSignal`), `service_health.py` (HUD `phase`/`approval`/`services` payload: AI, camera, Gmail, Telegram), plus desktop icon and OmniRoute helpers.
+  `CallbackSignal`), `service_health.py` (HUD `phase`/`approval`/`services` payload: AI, camera, Gmail, Telegram), `battery_monitor.py` (one-shot `battery_alert` tool: below/above thresholds, daemon thread polls psutil every 45 s only while an alert exists, notifies via Telegram + HUD toast; started lazily, stopped in `main.py` shutdown), `web_search_service.py` (`web_search` tool via the `ddgs` package over plain HTTP, no browser; its results mark the turn untrusted), plus desktop icon and OmniRoute helpers.
 - `src/security/`: `pin.py` (PBKDF2 approval PIN hash/verify; `python -m src.security.pin`).
 - `src/config/`: `version.py` (`__version__ = "1.0.0"`, the only place the release version is set; read by settings, the startup log, `/status` and `build_exe.py`), `health.py` (bilingual en/ar startup diagnostics, `check_config`; never returns secrets), `settings.py` (configuration), `paths.py` (runtime dir, `get_known_folder()`: the one OneDrive-aware resolver for Desktop/Documents/Downloads/Pictures/Music/Videos, used by every file tool via `tools.resolve_user_path`), `log.py`
   (logging).
@@ -114,7 +114,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **1479 passed** (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **1489 passed** (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

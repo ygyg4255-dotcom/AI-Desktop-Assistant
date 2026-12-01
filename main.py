@@ -34,6 +34,7 @@ from src.agent.approvals import (
     CHANNEL_VOICE,
 )
 from src.config.health import check_config, lang_from_setting
+from src.services.battery_monitor import get_battery_monitor
 from src.services.hud_status import init_hud_status, push_hud_toast, update_hud_status
 from src.services.voice_service import (
     TTSManager,
@@ -241,6 +242,9 @@ def main() -> None:
         on_notify=lambda title, text: (push_hud_toast(text), send_telegram_message_async(f"⏰ {text}")),
         run_action=lambda name, args, approved: run_scheduled_action(executor.registry, name, args, approved))
     scheduler.start()  # silent: HUD toast + optional Telegram only, never TTS
+
+    battery_monitor = get_battery_monitor()  # its polling thread starts only when an alert is set
+    battery_monitor.notify = lambda text: (push_hud_toast(text), send_telegram_message_async(text))
 
     camera_service = get_camera_service()
     shutdown_event = threading.Event()
@@ -571,6 +575,7 @@ def main() -> None:
         approvals.stop()
     except Exception as err:
         logger.warning("Executor/approvals did not stop cleanly: %s", err)
+    battery_monitor.stop()
     try:
         scheduler.stop()
     except Exception as err:

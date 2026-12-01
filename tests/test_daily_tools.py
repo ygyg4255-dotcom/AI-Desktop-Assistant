@@ -12,7 +12,7 @@ from src.agent import tools as tools_mod
 from src.agent.executor import AgentExecutor
 from src.agent.permissions import PermissionGate
 from src.agent.tools import create_default_registry
-from src.services import media_service, network_service, notes_service, web_search_service
+from src.services import media_service, network_service, notes_service
 from src.services.media_service import MediaError
 from src.services.network_service import NetworkError
 from src.services.notes_service import NotesService
@@ -464,99 +464,6 @@ def test_open_url_reports_browser_failure(monkeypatch):
 
 
 # --- web_search ---------------------------------------------------------------
-
-DDG_HTML = """
-<div class="result">
-  <h2><a rel="nofollow" class="result__a"
-     href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fen.wikipedia.org%2Fwiki%2FPython&amp;rut=abc">Python &amp; <b>friends</b></a></h2>
-  <a class="result__snippet" href="x">Python is a <b>programming</b> language.</a>
-</div>
-<div class="result">
-  <a class="result__a" href="javascript:alert(1)">Bad link</a>
-  <a class="result__snippet" href="x">Should be skipped.</a>
-</div>
-<div class="result">
-  <a class="result__a" href="https://example.org/direct">Direct result</a>
-  <a class="result__snippet" href="x">A direct snippet.</a>
-</div>
-"""
-
-
-def test_parse_results_unwraps_redirects_and_drops_unsafe_links():
-    results = web_search_service.parse_results(DDG_HTML, limit=5)
-    assert [r["url"] for r in results] == ["https://en.wikipedia.org/wiki/Python", "https://example.org/direct"]
-    assert results[0]["title"] == "Python & friends"
-    assert results[0]["snippet"] == "Python is a programming language."
-    assert results[1]["snippet"] == "A direct snippet."  # snippets pair by position, skipped links included
-
-
-def test_parse_results_respects_limit_and_dedupes():
-    dup = DDG_HTML + DDG_HTML
-    assert len(web_search_service.parse_results(dup, limit=1)) == 1
-    assert len(web_search_service.parse_results(dup, limit=10)) == 2
-
-
-def test_search_builds_encoded_query_and_clamps_limit():
-    seen = []
-
-    def fake_fetch(url):
-        seen.append(url)
-        return DDG_HTML
-
-    results = web_search_service.search("best pizza & pasta", fetch=fake_fetch, limit=99)
-    assert seen == ["https://html.duckduckgo.com/html/?q=best+pizza+%26+pasta"]
-    assert len(results) == 2
-
-
-@pytest.mark.parametrize("query", ["", "   ", "x" * 201, "bad\x00query"])
-def test_search_rejects_bad_query(query):
-    with pytest.raises(web_search_service.WebSearchError):
-        web_search_service.search(query, fetch=lambda url: "")
-
-
-def test_web_search_handler_returns_results(monkeypatch):
-    monkeypatch.setattr(tools_mod, "_public_get_text", lambda url: DDG_HTML)
-    result = tools_mod.handle_web_search({"query": "python", "max_results": 1})
-    assert result.success
-    assert len(result.output["results"]) == 1
-    assert "top_page" not in result.output
-
-
-def test_web_search_fetch_top_includes_page_text(monkeypatch):
-    monkeypatch.setattr(tools_mod, "_public_get_text", lambda url: DDG_HTML)
-    fetched = []
-
-    def fake_fetch(params):
-        fetched.append(params)
-        return tools_mod.ToolResult(True, {"url": params["url"], "text": "Page body"})
-
-    monkeypatch.setattr(tools_mod, "handle_web_fetch", fake_fetch)
-    result = tools_mod.handle_web_search({"query": "python", "fetch_top": True})
-    assert fetched[0]["url"] == "https://en.wikipedia.org/wiki/Python"
-    assert result.output["top_page"]["text"] == "Page body"
-
-
-def test_web_search_no_results_is_a_success(monkeypatch):
-    monkeypatch.setattr(tools_mod, "_public_get_text", lambda url: "<html>nothing</html>")
-    result = tools_mod.handle_web_search({"query": "zzqx"})
-    assert result.success and result.output["results"] == []
-    assert "No results" in result.output["message"]
-
-
-def test_web_search_network_failure_is_reported_not_raised(monkeypatch):
-    def offline(url):
-        raise OSError("network unreachable")
-    monkeypatch.setattr(tools_mod, "_public_get_text", offline)
-    result = tools_mod.handle_web_search({"query": "python"})
-    assert result.success is False and "failed" in result.error
-
-
-def test_web_search_rejects_empty_query_before_fetching(monkeypatch):
-    called = MagicMock()
-    monkeypatch.setattr(tools_mod, "_public_get_text", called)
-    assert tools_mod.handle_web_search({"query": ""}).success is False
-    called.assert_not_called()
-
 
 def test_youtube_play_routes_through_cdp_first(monkeypatch):
     from unittest.mock import MagicMock

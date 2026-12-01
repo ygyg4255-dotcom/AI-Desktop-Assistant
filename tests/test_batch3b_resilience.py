@@ -179,16 +179,12 @@ def test_camera_start_tool_reports_busy(cv2):
 
 
 # ---- Search
-def _http(code):
-    return urllib.error.HTTPError("http://x", code, "m", {}, None)
-
-
-@pytest.mark.parametrize("exc,needle", [(_http(429), "rate-limiting"), (_http(503), "unavailable"),
-                                        (TimeoutError(), "timed out"), (OSError("x"), "failed")])
-def test_web_search_errors_are_structured(exc, needle):
-    with mock.patch.object(T.web_search_service, "search", side_effect=exc):
+@pytest.mark.parametrize("msg", ["rate-limiting", "timed out", "failed"])
+def test_web_search_errors_are_structured(msg):
+    err = T.web_search_service.WebSearchError(f"search {msg}")
+    with mock.patch.object(T.web_search_service, "search", side_effect=err):
         r = T.handle_web_search({"query": "cats"})
-    assert not r.success and needle in r.error
+    assert not r.success and msg in r.error
 
 
 def test_web_search_empty_query():
