@@ -12,6 +12,10 @@ recorded speech (STT only) to Groq Whisper.
 - `main.py`: orchestrator. It calls `setup_logging()`, then starts the HUD server, the voice
   listener and the Telegram listener on **plain `threading.Thread`s** and supervises them.
   It must not import PySide6.
+  When `DYNAMIC_ISLAND_ENABLED` is true (default), it also spawns `main.py --island <pid>` (frozen: `Altron.exe --island`):
+  `src/ui/dynamic_island.py`, a PySide6 top-center notch with reactive eyes, in its own process. It follows
+  Altron by polling `status.json` (phase, toast, last log), exits when the parent pid dies and is terminated on shutdown.
+  `src/ui/__init__.py` loads legacy exports lazily so this child stays light.
 - `ui_server.py`: Flask HUD server on `127.0.0.1:5000` (falls back to 5001), serving `ui/`
   and the JSON API (`/status`, `/config`, `/test_config`, `/command`, `/clear_logs`,
   `/approvals`, `/approve`, `/reveal`). Flask is required: there is no `http.server` fallback.
@@ -114,7 +118,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **1489 passed** (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **1519 passed** (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

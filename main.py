@@ -17,6 +17,13 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--island":
+    # Dynamic Island child process: Qt overlay only; skips the orchestrator imports below.
+    from src.ui.dynamic_island import run_island
+    sys.exit(run_island(int(sys.argv[2]) if len(sys.argv) > 2 else 0))
+
+import subprocess
+
 from src.config import Settings
 from src.config.log import get_logger, setup_logging
 from src.config.settings import get_config_value
@@ -120,6 +127,29 @@ def make_approval_listener(bridge_ref: list, notify_telegram=send_telegram_messa
 def telegram_tts_enabled() -> bool:
     """Speak Telegram-origin replies locally only when ALTRON_TELEGRAM_TTS is truthy (default off)."""
     return get_config_value("ALTRON_TELEGRAM_TTS", default="false").lower() in ("1", "true", "yes", "on")
+
+
+def start_dynamic_island():
+    """Spawn the top-center notch overlay as a child process (keeps this process Qt-free)."""
+    if get_config_value("DYNAMIC_ISLAND_ENABLED", default="true").lower() in ("0", "false", "no", "off"):
+        return None
+    script = [] if getattr(sys, "frozen", False) else [str(Path(__file__).resolve())]
+    try:
+        return subprocess.Popen([sys.executable, *script, "--island", str(os.getpid())],
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError as err:
+        logger.warning("Dynamic Island did not start: %s", err)
+        return None
+
+
+def stop_dynamic_island(proc) -> None:
+    if proc is None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
 
 
 def _run_guarded(label: str, fn, *args) -> None:
@@ -544,6 +574,7 @@ def main() -> None:
     # 4. Online Readiness Banner & Main Thread Supervision Loop
     # -------------------------------------------------------------
     update_hud_status(state="Idle")
+    island = start_dynamic_island()
     logger.info("Altron is online.")
 
     try:
@@ -592,6 +623,10 @@ def main() -> None:
         camera_service.stop()
     except Exception as err:
         logger.warning("Camera service did not stop cleanly: %s", err)
+    try:
+        stop_dynamic_island(island)
+    except Exception as err:
+        logger.warning("Dynamic Island did not stop cleanly: %s", err)
     # Flag Offline, let open HUD tabs see it and close, then free port 5000.
     stop_hud_server(grace=2.0)
     logger.info("All subsystems stopped.")

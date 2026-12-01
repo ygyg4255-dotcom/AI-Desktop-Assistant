@@ -63,6 +63,9 @@ HIDDEN_IMPORTS = [
     # Legacy QThread wrappers in voice/telegram services still import these at module level
     "PySide6.QtCore",
     "PySide6.QtGui",
+    # Dynamic Island overlay (child process: Altron.exe --island)
+    "PySide6.QtWidgets",
+    "src.ui.dynamic_island",
 ]
 
 # Packages that ship native libraries or data files without a PyInstaller hook.
