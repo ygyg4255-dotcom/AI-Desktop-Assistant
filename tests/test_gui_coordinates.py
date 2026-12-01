@@ -113,6 +113,27 @@ def test_capture_without_an_image_clears_the_record(fake_screen, monkeypatch):
     assert geo.last_screenshot_size() is None
 
 
+@pytest.mark.parametrize("scale,screen", [(1.25, (1536, 864)), (1.5, (1280, 720))])
+def test_dpi_scaled_capture_maps_and_bounds_check(fake_screen, pg, monkeypatch, scale, screen):
+    """Captured image (2560x1440 -> 1280x720) differs from the pyautogui screen at 125%/150% scaling."""
+    pg.size.return_value = screen
+    tools_mod.handle_capture_and_inspect_screen({"send_to_telegram": False})
+    reg = create_default_registry()
+
+    reg.get("gui_click").run({"x": 640, "y": 360})  # image centre -> screen centre
+    pg.click.assert_called_once_with(x=screen[0] // 2, y=screen[1] // 2, button="left", clicks=1)
+
+    pg.click.reset_mock()
+    bad = reg.get("gui_click").run({"x": 528, "y": 933})  # y beyond the 720-high image
+    assert not bad.success and "outside" in bad.error and "y 0-719" in bad.error
+    pg.click.assert_not_called()
+
+
+def test_capture_output_states_click_bounds(fake_screen, pg):
+    result = tools_mod.handle_capture_and_inspect_screen({"send_to_telegram": False})
+    assert "x 0-1279, y 0-719" in result.output["summary"]
+
+
 # ------------------------------------------------------------ DPI awareness
 
 class _FakeUser32:

@@ -2386,10 +2386,12 @@ def handle_capture_and_inspect_screen(params: Dict[str, Any]) -> ToolResult:
     screenshot_captured = False
     error_msg = ""
 
-    # Primary method: PIL.ImageGrab
+    # Primary method: PIL.ImageGrab. DPI awareness must be on BEFORE the grab so the image is in
+    # physical pixels, and only the primary screen is grabbed so it shares pyautogui's coordinate space.
+    geo.ensure_dpi_aware()
     try:
         from PIL import ImageGrab
-        img = ImageGrab.grab(all_screens=True)
+        img = ImageGrab.grab(all_screens=False)
         img.save(str(screenshot_path), format="PNG")
         screenshot_captured = True
     except Exception as e:
@@ -2462,6 +2464,9 @@ def handle_capture_and_inspect_screen(params: Dict[str, Any]) -> ToolResult:
     )
     if image:
         summary += " The screenshot image is attached for you to look at."
+        if image_size:
+            summary += (f" Click coordinates are pixels of that image: x 0-{image_size[0] - 1}, "
+                        f"y 0-{image_size[1] - 1} ({image_size[0]}x{image_size[1]}).")
 
     return ToolResult(
         success=True,
@@ -3217,8 +3222,11 @@ def handle_gui_click(params: Dict[str, Any]) -> ToolResult:
         width, height = pg.size()
         sx, sy = geo.map_to_screen(x, y, (width, height))
         if sx < 0 or sy < 0 or sx >= width or sy >= height:
+            img = geo.last_screenshot_size()
+            bounds = (f" Use coordinates inside the last screenshot: x 0-{img[0] - 1}, y 0-{img[1] - 1}."
+                      if img else "")
             return ToolResult(success=False, output=None,
-                              error=f"({x}, {y}) is outside the {width}x{height} screen.")
+                              error=f"({x}, {y}) is outside the {width}x{height} screen.{bounds}")
         pg.click(x=sx, y=sy, button=button, clicks=clicks)
         where = f"({sx}, {sy})" if (sx, sy) == (x, y) else f"({sx}, {sy}) (from screenshot point ({x}, {y}))"
         return ToolResult(success=True, output={"message": f"Clicked {button} x{clicks} at {where}."})
