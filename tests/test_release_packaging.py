@@ -85,3 +85,28 @@ def test_required_ui_and_prompt_assets_are_bundled():
     for name in ("index.html", "app.js", "style.css"):
         assert has(name, "ui"), name
     assert has("system_prompt.txt", "prompts")
+
+
+@built
+def test_hud_assets_are_at_the_path_ui_server_serves_from():
+    # Frozen ui_server resolves UI_DIR as <sys._MEIPASS>/ui, i.e. dist/<app>/_internal/ui.
+    for name in ("index.html", "app.js", "core.js", "style.css"):
+        assert (DIST / "_internal" / "ui" / name).is_file(), name
+
+
+@built
+def test_piper_espeak_data_is_bundled():
+    # Missing phontab makes espeak abort the process at TTS preload.
+    assert (DIST / "_internal" / "piper" / "espeak-ng-data" / "phontab").is_file()
+
+
+def test_ui_server_serves_from_meipass_when_frozen(monkeypatch, tmp_path):
+    import importlib
+    import sys
+    import ui_server
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    try:
+        assert importlib.reload(ui_server).UI_DIR == tmp_path / "ui"
+    finally:
+        monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+        importlib.reload(ui_server)

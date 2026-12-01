@@ -37,7 +37,8 @@ from src.services.hud_status import get_hud_status, clear_hud_logs, update_hud_s
 
 logger = get_logger("hud")
 
-BASE_DIR = Path(__file__).resolve().parent
+# Frozen: assets live under sys._MEIPASS (<bundle>/_internal), not necessarily beside this module.
+BASE_DIR = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).resolve().parent)
 UI_DIR = BASE_DIR / "ui"
 
 # Per-launch secret, delivered only inside the served index.html.

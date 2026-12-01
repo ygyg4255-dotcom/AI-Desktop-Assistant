@@ -70,7 +70,10 @@ HIDDEN_IMPORTS = [
 # data; --collect-all would also pull in ctranslate2.converters, which imports
 # torch/transformers and adds gigabytes the runtime never uses.
 COLLECT_ALL = ["faster_whisper"]
-COLLECT_BINARIES_AND_DATA = ["ctranslate2"]
+# piper: espeak-ng-data (phontab etc.) lives under piper/; without it the native
+# espeak init aborts the whole process. Its .pyd/.dll are found by PyInstaller's hook-less analysis
+# only when collected too.
+COLLECT_BINARIES_AND_DATA = ["ctranslate2", "piper"]
 
 # Never bundle these: test suites, dev-only build tooling, and heavy ML stacks
 # reachable only from optional code paths (model converters, the
