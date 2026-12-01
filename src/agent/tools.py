@@ -980,6 +980,8 @@ def handle_system_info(params: Dict[str, Any]) -> ToolResult:
             "disk_percent": psutil.disk_usage('C:\\' if platform.system() == 'Windows' else '/').percent
         }
 
+        info["battery"] = _battery_info(psutil)
+
         return ToolResult(
             success=True,
             output=info
@@ -990,6 +992,33 @@ def handle_system_info(params: Dict[str, Any]) -> ToolResult:
             output=None,
             error=str(e)
         )
+
+
+def _battery_info(psutil) -> Dict[str, Any]:
+    """Battery summary; {"present": False} on desktops or when unreadable."""
+    try:
+        b = psutil.sensors_battery()
+    except Exception as e:  # some platforms raise instead of returning None
+        logger.debug("sensors_battery failed: %s", e)
+        b = None
+    if b is None:
+        return {"present": False}
+    secs = b.secsleft
+    if b.power_plugged:
+        remaining = "unlimited (plugged in)"
+    elif secs == psutil.POWER_TIME_UNLIMITED:
+        remaining = "unlimited"
+    elif secs == psutil.POWER_TIME_UNKNOWN or secs is None or secs < 0:
+        remaining = "unknown"
+    else:
+        remaining = f"{secs // 3600}h {secs % 3600 // 60}m"
+    return {
+        "present": True,
+        "percent": round(b.percent),
+        "power_plugged": b.power_plugged,
+        "state": "charging / plugged in" if b.power_plugged else "discharging (on battery)",
+        "time_remaining": remaining,
+    }
 
 
 def handle_window_control(params: Dict[str, Any]) -> ToolResult:
