@@ -745,10 +745,3 @@ def polling_state() -> str:
     lst = _ACTIVE
     return "polling" if lst is not None and lst._is_running and not lst._failures else "offline"
 
-
-def __getattr__(name):
-    # Legacy Qt wrapper lives in qt_workers so importing this module never loads PySide6.
-    if name == "TelegramRemoteWorker":
-        from src.services import qt_workers
-        return getattr(qt_workers, name)
-    raise AttributeError(name)

@@ -113,7 +113,7 @@ Altron looks for the models in that folder automatically. To use other files, se
 | `src/security/` | Approval PIN hashing and verification (`pin.py`; `python -m src.security.pin` generates a hash). |
 | `tests/` | pytest suite (see *Run the Tests*). |
 | `src/config/` | Settings (single config precedence), runtime paths, central logging. |
-| `src/app.py`, `src/ui/` | **Legacy, deprecated** PySide6 capsule UI. These are kept so old imports still work. They are no longer the supported way to run Altron. |
+| `src/ui/` | `dynamic_island.py`: the PySide6 top-center notch, run as a child process of `main.py`. |
 
 **Configuration precedence** (the same everywhere): explicit argument > `.env` > process environment > built-in default.
 
@@ -228,14 +228,12 @@ python main.py
 ```
 The HUD opens in your browser at `http://127.0.0.1:5000`, and the console prints `Altron is online.` Press `Ctrl+C` to stop.
 
-> `python -m src.app` (the PySide6 capsule UI) is deprecated and no longer maintained.
-
 #### 8. Run the Tests
 ```bash
 pip install pytest
 pytest -p no:cacheprovider
 ```
-`pytest.ini` limits collection to `tests/` and `test_agent.py` and disables the pytest cache, so nothing is written into the synced project folder. Tests use a temporary `ALTRON_DATA_DIR` and never touch your real `.env` or the network. The suite has 1,420 automated tests, verified on every push by GitHub Actions CI. The root `test_app.py`, `test_chat_ui.py`, `test_step3_final.py` and `test_ui_integration.py` are manual GUI scripts for the legacy UI, not part of the suite.
+`pytest.ini` limits collection to `tests/` and `test_agent.py` and disables the pytest cache, so nothing is written into the synced project folder. Tests use a temporary `ALTRON_DATA_DIR` and never touch your real `.env` or the network. The suite has 1,526 automated tests, verified on every push by GitHub Actions CI.
 
 #### 9. Build a Windows Release (optional)
 ```bash
@@ -354,7 +352,7 @@ copy .env.example .env
 ```bash
 python main.py
 ```
-تُفتح لوحة HUD في المتصفح على العنوان `http://127.0.0.1:5000`. (واجهة PySide6 القديمة `python -m src.app` لم تعد مدعومة.)
+تُفتح لوحة HUD في المتصفح على العنوان `http://127.0.0.1:5000`.
 
 #### 8. تشغيل الاختبارات
 ```bash

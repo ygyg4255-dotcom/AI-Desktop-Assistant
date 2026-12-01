@@ -239,5 +239,3 @@ def test_island_module_keeps_orchestrator_qt_free():
     from pathlib import Path
     src = Path(main.__file__).read_text(encoding="utf-8")
     assert "--island" in src and "from src.ui.dynamic_island import run_island" in src
-    import src.ui as ui_pkg
-    assert "ChatWindow" in ui_pkg.__all__  # legacy exports still resolvable lazily

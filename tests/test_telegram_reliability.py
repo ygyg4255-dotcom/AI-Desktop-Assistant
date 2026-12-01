@@ -34,7 +34,7 @@ def test_offset_file_has_no_token(data_dir):
 
 def test_worker_resumes_from_persisted_offset():
     tg.save_update_offset(TOKEN, 100)
-    w = tg.TelegramRemoteWorker(bot_token=TOKEN, allowed_chat_id="1")
+    w = tg.TelegramRemoteListener(bot_token=TOKEN, allowed_chat_id="1")
     assert w._offset == 100
 
 

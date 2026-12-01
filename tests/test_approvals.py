@@ -7,7 +7,6 @@ import threading
 from unittest.mock import MagicMock
 
 import pytest
-from PySide6.QtCore import Qt
 
 import ui_server
 from src.agent import executor as executor_mod
@@ -19,7 +18,7 @@ from src.agent.executor import AgentExecutor
 from src.agent.memory import ConversationMemory
 from src.agent.tools import Tool, ToolCategory, ToolParameter, ToolResult
 from src.services import telegram_service
-from src.services.telegram_service import TelegramApprovalBridge, TelegramRemoteWorker
+from src.services.telegram_service import TelegramApprovalBridge, TelegramRemoteListener
 
 CHAT_ID = "1111"
 OWNER_ID = "1111"
@@ -502,7 +501,7 @@ def test_listener_keeps_processing_while_request_pending(agent, danger, monkeypa
     agent.approvals.add_listener(lambda ev, r: bridge.send_request(r) if ev == "created" else
                                  (bridge.on_resolved(r) if ev == "resolved" else None))
 
-    worker = TelegramRemoteWorker(bot_token="test-token", allowed_chat_id=CHAT_ID,
+    worker = TelegramRemoteListener(bot_token="test-token", allowed_chat_id=CHAT_ID,
                                   callback_handler=bridge.handle_callback_query)
     replies, pending_seen = [], []
 
@@ -510,8 +509,8 @@ def test_listener_keeps_processing_while_request_pending(agent, danger, monkeypa
         pending_seen.append(len(agent.approvals.list_pending()))
         replies.append(agent._process_sync(text, origin="telegram").content)
 
-    # main.py connects with DirectConnection: the slot runs on the listener thread.
-    worker.remote_command_received.connect(on_command, Qt.ConnectionType.DirectConnection)
+    # As in main.py: CallbackSignal slots run on the listener thread.
+    worker.remote_command_received.connect(on_command)
 
     msg = lambda uid, text: {"update_id": uid, "message": {"chat": {"id": int(CHAT_ID)}, "from": {"id": int(CHAT_ID)}, "text": text}}
     polls = {"n": 0}

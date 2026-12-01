@@ -1145,10 +1145,3 @@ class SpeechRecognitionListener:
         finally:
             self.finished_listening.emit()
 
-
-def __getattr__(name):
-    # Legacy Qt wrapper lives in qt_workers so importing this module never loads PySide6.
-    if name == "SpeechRecognitionWorker":
-        from src.services import qt_workers
-        return getattr(qt_workers, name)
-    raise AttributeError(name)

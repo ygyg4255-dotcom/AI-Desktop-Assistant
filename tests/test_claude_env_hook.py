@@ -21,7 +21,7 @@ def test_blocks_env_variants():
 
 
 def test_allows_example_and_normal_files():
-    for p in (".env.example", "src/app.py", "README.md", "environment.py"):
+    for p in (".env.example", "main.py", "README.md", "environment.py"):
         assert _run(p).returncode == 0, p
 
 

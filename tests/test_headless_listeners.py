@@ -46,10 +46,6 @@ def test_listeners_are_not_qt_objects():
     from PySide6.QtCore import QObject
     assert not issubclass(tg.TelegramRemoteListener, QObject)
     assert not issubclass(vs.SpeechRecognitionListener, QObject)
-    # Legacy wrappers stay QThreads for the deprecated src/ui/.
-    from PySide6.QtCore import QThread
-    assert issubclass(tg.TelegramRemoteWorker, QThread)
-    assert issubclass(vs.SpeechRecognitionWorker, QThread)
 
 
 def test_callback_signal_is_per_instance_and_isolates_slot_errors():

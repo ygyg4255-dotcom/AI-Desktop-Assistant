@@ -377,7 +377,7 @@ class Settings:
             os.environ["TELEGRAM_CHAT_ID"] = self.telegram_chat_id
 
     # Read-only compatibility aliases for callers outside this module
-    # (main.py, src/app.py, settings_window.py). Writes are ignored.
+    # (main.py, ui_server.py). Writes are ignored.
     @property
     def ai_provider(self) -> str:
         return "anthropic"
