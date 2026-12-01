@@ -46,6 +46,8 @@ class PermissionGate:
         # for looking through the webcam; the handlers still validate their input.
         "gui_click",
         "gui_scroll",
+        "gui_type",    # handlers still refuse secrets/credential windows; the untrusted-content
+        "gui_hotkey",  # gate asks for them after email/web text was read in the turn
         "capture_camera",
         "camera_start",  # turning the camera on/off is the user's explicit request;
         "camera_stop",   # frames stay in RAM and never go to Claude unless asked
@@ -128,29 +130,27 @@ class PermissionGate:
         "remember",  # secret-looking text asks (memory_store.looks_secret)
         "schedule_task",  # kind=action that needs approval (shutdown, DANGEROUS tools) asks at scheduling time
         "power_control",  # shutdown/restart ask (needs_approval_power_control); lock/sleep/cancel run
+        # PIN policy: only power, file move/delete and uninstall always ask. These run directly
+        # unless the call is destructive (overwrite, sensitive/launchable target, or a terminal
+        # command that shuts down, moves/deletes files or uninstalls software).
+        "terminal_execute",  # needs_approval_terminal_command
+        "file_write",        # needs_approval_file_write: overwriting asks, creating does not
+        "file_copy",         # needs_approval_file_copy: overwriting asks
     }
 
     # Tools that require explicit permission
     DANGEROUS_TOOLS = {
-        "file_write",
         "file_delete",
         "file_move",
-        "file_copy",
-        "terminal_execute",
         "code_edit",
-        # GUI automation that types: every call is approved individually (see GUI_TOOLS)
-        "gui_type",
-        "gui_hotkey",
         # Gmail send: every call is approved individually (+PIN).
         "gmail_send_email",
         # Sends a message to a third party; every call is approved.
         "whatsapp_send",
     }
 
-    # Keyboard automation. Always DANGEROUS, and a blanket "allow" (session or
-    # remembered) is refused so each keystroke batch needs its own approval.
-    # (gui_click / gui_scroll are SAFE: see SAFE_TOOLS.)
-    GUI_TOOLS = {"gui_type", "gui_hotkey", "gmail_send_email"}
+    # A blanket "allow" (session or remembered) is refused for these.
+    GUI_TOOLS = {"gmail_send_email"}
 
     def __init__(self):
         self._session_rules: dict[str, PermissionLevel] = {}
@@ -291,6 +291,36 @@ def needs_approval_file_open(path: str) -> bool:
 def needs_approval_power_control(action: str) -> bool:
     """Shutdown and restart always need approval (PIN when set); lock, sleep and cancel do not."""
     return str(action or "").strip().lower() in ("shutdown", "restart")
+
+
+def needs_approval_file_write(path: str, exists: bool) -> bool:
+    """Creating a plain new file runs; overwriting, sensitive paths and launchable types ask."""
+    return exists or is_sensitive_path(path) or _has_risky_extension(path)
+
+
+def needs_approval_file_copy(src: str, dst: str, dst_exists: bool) -> bool:
+    return dst_exists or is_sensitive_path(src) or is_sensitive_path(dst) or _has_risky_extension(dst)
+
+
+# The three PIN categories, as seen in a shell command line. Matched over the whole string so
+# wrappers (powershell -c "...", cmd /c ...) are covered too.
+# shortcut: a denylist cannot see through every obfuscation; encoded/dynamic commands ask
+# outright, and the untrusted-content gate still covers prompt injection. Upgrade: parse the AST.
+_TERMINAL_ASK = re.compile(
+    r"\b(?:shutdown(?:\.exe)?|restart-computer|stop-computer|reboot|poweroff|win32shutdown"  # power
+    r"|rm|rmdir|rd|del|erase|ri|remove-item|unlink|delete|rmtree"                            # delete
+    r"|mv|move|mi|move-item|ren|rename|rni|rename-item|movefile|moveto"                      # move
+    r"|uninstall|uninstall-\w+|remove-appxpackage|remove-appxprovisionedpackage"              # uninstall
+    r"|(?:enc|encodedcommand|iex|invoke-expression|frombase64string))\b"                     # unclassifiable
+    r"|\bmsiexec\b[^\n]*\s/(?:x|uninstall)\b|\b(?:apt|apt-get|dnf|yum|brew)\s+(?:remove|purge)\b"
+    r"|::(?:delete|move)\b|\bsystemctl\s+(?:reboot|poweroff|halt)\b|\binit\s+[06]\b",
+    re.IGNORECASE,
+)
+
+
+def needs_approval_terminal_command(command: str) -> bool:
+    """True if the command shuts down/restarts, moves/deletes files, uninstalls software, or can't be classified."""
+    return not str(command or "").strip() or bool(_TERMINAL_ASK.search(str(command)))
 
 
 _PLAIN_APP_NAME = re.compile(r"^\w[\w .+\-()]{0,63}$")

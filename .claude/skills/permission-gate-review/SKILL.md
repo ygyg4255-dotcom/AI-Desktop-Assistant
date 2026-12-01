@@ -25,8 +25,8 @@ Source of truth: `src/agent/permissions.py`, `src/agent/tools.py` (`Tool.run`),
   handler decides per call via `needs_approval_*` (sensitive paths such as `.ssh`, `.aws`,
   browser profiles, key files, `memory.json`/`status.json`; launchable or scriptable file
   types; non-plain app names). A blanket "allow" (session or remembered) is refused for these.
-- `DANGEROUS_TOOLS` (`file_write`, `file_delete`, `file_move`, `file_copy`,
-  `terminal_execute`, `app_close`, `code_edit`, ...): always require approval.
+- `DANGEROUS_TOOLS` (`file_delete`, `file_move`, `code_edit`, `gmail_send_email`, `whatsapp_send`): always require approval.
+- PIN policy: only power actions, file move/delete and uninstall always ask. `terminal_execute`, `file_write` and `file_copy` are CONDITIONAL (`needs_approval_terminal_command` etc.); `gui_type`/`gui_hotkey` are SAFE. The untrusted-content gate still covers them.
 - `web_fetch` is safe to auto-run only because SSRF rules are enforced unconditionally in
   its handler: http(s) only, public addresses only, re-validated on every redirect, 2 MB cap.
 

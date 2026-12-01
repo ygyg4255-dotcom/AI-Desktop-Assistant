@@ -41,8 +41,11 @@ from src.agent.permissions import (
     needs_approval_app_open,
     needs_approval_claude_code,
     needs_approval_file_open,
+    needs_approval_file_copy,
     needs_approval_file_read,
+    needs_approval_file_write,
     needs_approval_power_control,
+    needs_approval_terminal_command,
     needs_approval_telegram_send_file,
 )
 
@@ -357,7 +360,7 @@ def handle_file_write(params: Dict[str, Any], approved: bool = False) -> ToolRes
     path = resolve_user_path(file_path)
     exists = path.exists()
 
-    if not approved:
+    if not approved and needs_approval_file_write(str(path), exists):
         return ToolResult(
             success=False,
             output=None,
@@ -485,7 +488,9 @@ def handle_file_copy(params: Dict[str, Any], approved: bool = False) -> ToolResu
     if not src_str or not dst_str:
         return ToolResult(success=False, output=None, error="Both 'source' and 'destination' are required")
 
-    if not approved:
+    _s, _d = resolve_user_path(src_str), resolve_user_path(dst_str)
+    _target = _d / _s.name if _d.is_dir() else _d  # where the copy would land
+    if not approved and needs_approval_file_copy(str(_s), str(_target), _target.exists()):
         return ToolResult(
             success=False,
             output=None,
@@ -601,7 +606,7 @@ def handle_terminal_command(params: Dict[str, Any], approved: bool = False) -> T
     command = params.get("command", "")
     shell = params.get("shell", "powershell").lower()
 
-    if not approved:
+    if not approved and needs_approval_terminal_command(command):
         return ToolResult(
             success=False,
             output=None,
@@ -2650,7 +2655,8 @@ def _schedule_gate(name: str, args: Dict[str, Any]) -> tuple:
         return "action_name must be a real tool (not a scheduler tool).", False
     if name == "power_control":
         return None, needs_approval_power_control(str(args.get("action", "")))
-    if name in gate.DANGEROUS_TOOLS:
+    # Unattended at fire time, so these always ask when scheduled (they auto-run only when the user is present).
+    if name in gate.DANGEROUS_TOOLS or name in ("terminal_execute", "file_write", "file_copy", "gui_type", "gui_hotkey"):
         return None, True
     if name in gate.SAFE_TOOLS:
         return None, False
@@ -3213,13 +3219,6 @@ def handle_move_application_window(params: Dict[str, Any]) -> ToolResult:
     return _with_foreground(_move_application_window(params))
 
 
-def _gui_needs_approval(tool_name: str, message: str) -> ToolResult:
-    return ToolResult(
-        success=False, output=None, requires_permission=True,
-        is_dangerous=True, permission_message=message,
-    )
-
-
 def _run_gui(action) -> ToolResult:
     """Run ``action(pyautogui)`` and map pyautogui errors (incl. the fail-safe) to a ToolResult."""
     try:
@@ -3263,7 +3262,7 @@ def handle_gui_click(params: Dict[str, Any]) -> ToolResult:
     return _run_gui(_do)
 
 
-def handle_gui_type(params: Dict[str, Any], approved: bool = False) -> ToolResult:
+def handle_gui_type(params: Dict[str, Any]) -> ToolResult:
     text = params.get("text")
     press_enter = params.get("press_enter", False)
     if isinstance(press_enter, str):
@@ -3284,10 +3283,6 @@ def handle_gui_type(params: Dict[str, Any], approved: bool = False) -> ToolResul
                           error=f"Refusing to type: the focused window ('{title}') looks like a sign-in or password prompt. "
                                 "Ask the user to enter credentials themselves.")
 
-    if not approved:
-        return _gui_needs_approval("gui_type", f"Type {len(text)} characters: {text[:60]!r}"
-                                   + (" then press Enter" if press_enter else ""))
-
     def _do(pg):
         pg.write(text, interval=0.02)
         if press_enter:
@@ -3297,7 +3292,7 @@ def handle_gui_type(params: Dict[str, Any], approved: bool = False) -> ToolResul
     return _run_gui(_do)
 
 
-def handle_gui_hotkey(params: Dict[str, Any], approved: bool = False) -> ToolResult:
+def handle_gui_hotkey(params: Dict[str, Any]) -> ToolResult:
     keys = params.get("keys")
     if isinstance(keys, str):
         keys = [k for k in re.split(r"\+|\s+", keys) if k]
@@ -3309,9 +3304,6 @@ def handle_gui_hotkey(params: Dict[str, Any], approved: bool = False) -> ToolRes
     bad = [k for k in keys if not (k in _GUI_KEY_NAMES or (len(k) == 1 and k.isascii() and (k.isalnum() or k in _GUI_PUNCT)))]
     if bad:
         return ToolResult(success=False, output=None, error=f"Unsupported key(s): {', '.join(bad)}.")
-
-    if not approved:
-        return _gui_needs_approval("gui_hotkey", f"Press hotkey: {'+'.join(keys)}")
 
     def _do(pg):
         pg.hotkey(*keys)
@@ -4804,7 +4796,7 @@ def create_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="system_info",
-        description="Get system information (CPU, RAM, OS, Disk)",
+        description="Get system information: CPU, RAM, OS, disk, and BATTERY (charge percent, charging/plugged in or on battery, time remaining). Use this for any battery, charge or power-status question; never terminal_execute.",
         category=ToolCategory.SYSTEM,
         parameters=[],
         handler=handle_system_info,
@@ -4979,7 +4971,7 @@ def create_default_registry() -> ToolRegistry:
         requires_permission=False
     ))
 
-    # GUI automation: DANGEROUS (S4), approved per call; see GUI_TOOLS in permissions.py
+    # GUI automation: SAFE tier (the user's command is the authorization); handlers refuse secrets
     registry.register(Tool(
         name="gui_click",
         description="Click the mouse at screen pixel coordinates (use capture_and_inspect_screen first to find them). Runs immediately when the user asks.",
@@ -4995,26 +4987,24 @@ def create_default_registry() -> ToolRegistry:
     ))
     registry.register(Tool(
         name="gui_type",
-        description="Type ASCII text into the focused window, optionally pressing Enter. NEVER for passwords, credentials or secret fields. Requires user approval every time.",
+        description="Type ASCII text into the focused window, optionally pressing Enter. NEVER for passwords, credentials or secret fields. Runs immediately when the user asks.",
         category=ToolCategory.SYSTEM,
         parameters=[
             ToolParameter("text", "string", "Text to type (max 500 characters)"),
             ToolParameter("press_enter", "boolean", "Press Enter afterwards (default False)", required=False, default=False),
         ],
         handler=handle_gui_type,
-        requires_permission=True,
-        is_dangerous=True,
+        requires_permission=False,
     ))
     registry.register(Tool(
         name="gui_hotkey",
-        description='Press a keyboard shortcut, e.g. ["ctrl", "c"]. Requires user approval every time.',
+        description='Press a keyboard shortcut, e.g. ["ctrl", "c"]. Runs immediately when the user asks.',
         category=ToolCategory.SYSTEM,
         parameters=[
             ToolParameter("keys", "array", 'Keys pressed together, e.g. ["ctrl", "c"] (max 4)'),
         ],
         handler=handle_gui_hotkey,
-        requires_permission=True,
-        is_dangerous=True,
+        requires_permission=False,
     ))
     registry.register(Tool(
         name="gui_scroll",

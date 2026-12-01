@@ -81,7 +81,7 @@ def test_window_close_reports_still_open(fake_win):
 def test_hotkey_reports_foreground(fake_win, monkeypatch):
     pg = types.SimpleNamespace(hotkey=lambda *k: None)
     monkeypatch.setattr(tools, "_load_pyautogui", lambda: pg)
-    r = tools.handle_gui_hotkey({"keys": ["ctrl", "c"]}, approved=True)
+    r = tools.handle_gui_hotkey({"keys": ["ctrl", "c"]})
     assert r.output["foreground_window"] == "Foreground App"
 
 

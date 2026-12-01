@@ -89,6 +89,11 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   `permission-gate-review` skill. `telegram_send_file` and `claude_code_run` are CONDITIONAL
   (sensitive paths, or outside a Desktop project, ask). `app_close` / `window_close` stay SAFE: never
   add an approval, PIN or confirmation loop to closing apps.
+- **PIN policy (3 categories):** only (1) shutdown/restart, (2) file move/delete and (3) app/program uninstall always ask
+  (PIN when set). `gui_type`, `gui_hotkey`, `gui_click`, `system_info`, file read/create and app launch/close run directly.
+  `terminal_execute` / `file_write` / `file_copy` are CONDITIONAL: `needs_approval_terminal_command` asks for power, move/delete,
+  uninstall and unclassifiable (encoded / `iex`) commands; overwriting asks. `code_edit`, `gmail_send_email`, `whatsapp_send` stay
+  DANGEROUS. The untrusted-content (taint) gate is unchanged: after email/web text is read, non-exempt tools still ask.
 - **S5 approvals (PIN):** with `APPROVAL_PIN_HASH` set, approval needs the PIN (HUD `/config/pin`
   and `/approve`, or Telegram reply). Only the hash is stored; never log or echo the PIN.
 - **S5 approvals:** non-blocking `ApprovalManager`, resolved from the HUD (token) or a
@@ -109,7 +114,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **1438 passed** (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **1473 passed** (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

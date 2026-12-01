@@ -164,15 +164,15 @@ def test_permission_gate():
     print("    [OK] Safe tools identified correctly")
 
     print("\n[3.2] Testing dangerous tools...")
-    assert gate.is_dangerous("file_write") == True
+    assert gate.is_dangerous("file_move") == True
     assert gate.is_dangerous("file_delete") == True
-    assert gate.is_dangerous("terminal_execute") == True
+    assert gate.is_conditional("terminal_execute") == True  # PIN only for destructive commands
     assert gate.is_dangerous("app_close") == False
     print("    [OK] Dangerous tools identified correctly")
 
     print("\n[3.3] Testing permission requirements...")
-    assert gate.requires_permission("file_write") == True
-    assert gate.requires_permission("terminal_execute") == True
+    assert gate.requires_permission("file_move") == True
+    assert gate.requires_permission("terminal_execute") == False  # per-call check
     # Conditional tools are gated per call via needs_approval_*, not by tool name
     assert gate.requires_permission("file_read") == False
     from src.agent.permissions import needs_approval_file_read
@@ -181,9 +181,11 @@ def test_permission_gate():
 
     print("\n[3.4] Testing session permissions...")
     from src.agent.permissions import PermissionLevel
-    gate.set_session_permission("terminal_execute", PermissionLevel.ALLOW)
-    assert gate.get_permission_level("terminal_execute") == PermissionLevel.ALLOW
+    gate.set_session_permission("file_move", PermissionLevel.ALLOW)
+    assert gate.get_permission_level("file_move") == PermissionLevel.ALLOW
     gate.clear_session_permissions()
+    assert gate.get_permission_level("file_move") == PermissionLevel.ASK
+    gate.set_session_permission("terminal_execute", PermissionLevel.ALLOW)  # conditional: refused
     assert gate.get_permission_level("terminal_execute") == PermissionLevel.ASK
     print("    [OK] Session permissions work")
 

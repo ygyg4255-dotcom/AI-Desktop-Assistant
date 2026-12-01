@@ -17,7 +17,6 @@ from src.agent.permissions import PermissionGate, PermissionLevel
 from src.agent.tools import ToolResult, create_default_registry
 
 GUI_TOOLS = ("gui_click", "gui_type", "gui_hotkey", "gui_scroll")
-APPROVED_GUI = ("gui_type", "gui_hotkey")  # still S4-gated
 FREE_GUI = ("gui_click", "gui_scroll")  # the user's request is the authorization
 
 
@@ -213,49 +212,30 @@ def test_executor_runs_click_without_prompting(pg, tmp_path):
 
 
 @pytest.mark.parametrize("name, args", GUI_CALLS)
-def test_gui_tools_are_dangerous_and_registered_with_permission(name, args):
+def test_gui_type_and_hotkey_run_without_pin_prompt(pg, name, args, tmp_path):
+    """PIN policy: only power, file move/delete and uninstall ask; typing and hotkeys run directly."""
     gate = PermissionGate()
     tool = create_default_registry().get(name)
-    assert tool is not None and tool.requires_permission and tool.is_dangerous
-    assert gate.is_dangerous(name) and not gate.is_safe(name) and not gate.is_conditional(name)
-    assert gate.get_permission_level(name) == PermissionLevel.ASK
+    assert gate.is_safe(name) and not gate.is_dangerous(name) and not gate.is_conditional(name)
+    assert not tool.requires_permission and gate.get_permission_level(name) == PermissionLevel.ALLOW
 
-
-@pytest.mark.parametrize("name, args", GUI_CALLS)
-def test_gui_tools_ask_instead_of_acting_without_approval(pg, name, args):
-    result = create_default_registry().get(name).run(args)  # approved=False
-
-    assert result.requires_permission and result.is_dangerous and result.permission_message
-    assert pg.mock_calls == [] or all(c[0].startswith("size") for c in pg.mock_calls)
-    for fn in (pg.click, pg.write, pg.hotkey, pg.scroll, pg.press):
-        fn.assert_not_called()
-
-
-@pytest.mark.parametrize("name, args", GUI_CALLS)
-def test_model_cannot_forge_approval_for_gui_tools(pg, name, args):
-    forged = {**args, "approved": True, "_approved": True}
-    result = create_default_registry().get(name).run(forged)
-
-    assert result.requires_permission
-    for fn in (pg.click, pg.write, pg.hotkey, pg.scroll):
-        fn.assert_not_called()
-
-
-@pytest.mark.parametrize("name, args", GUI_CALLS)
-def test_blanket_allow_is_refused_for_gui_tools(name, args):
-    gate = PermissionGate()
-    gate.set_session_permission(name, PermissionLevel.ALLOW)
-    assert gate.get_permission_level(name) == PermissionLevel.ASK
-
-
-def test_executor_gates_gui_tool_through_permission_flow(pg, tmp_path):
     ex, _, _ = _executor(tmp_path)
     callback = MagicMock()
-    result = ex._execute_tool_with_permission("gui_type", {"text": "hi", "_approved": True}, callback)
+    result = ex._execute_tool_with_permission(name, {**args, "_approved": True}, callback)
+
+    assert result.success and not result.requires_permission
+    callback.assert_not_called()
+
+
+@pytest.mark.parametrize("name, args", GUI_CALLS)
+def test_untrusted_turn_still_gates_gui_type_and_hotkey(pg, name, args, tmp_path):
+    ex, _, _ = _executor(tmp_path)
+    ex._turn_untrusted = True  # email/web text was read this turn
+    result = ex._execute_tool_with_permission(name, args)
 
     assert result.requires_permission
-    callback.assert_called_once()
-    pg.write.assert_not_called()
+    for fn in (pg.write, pg.hotkey, pg.press):
+        fn.assert_not_called()
 
 
 def test_approved_calls_execute_with_failsafe_and_pause(pg):
@@ -465,12 +445,12 @@ def test_hotkey_punctuation_keys(pg, key):
     pg.hotkey.assert_called_once_with("ctrl", key)
 
 
-def test_hotkey_backtick_requests_approval_not_error(pg):
+def test_hotkey_backtick_runs_not_error(pg):
     # Regression: Telegram "open terminal in VS Code" looped because ctrl+` was rejected as
     # "Unsupported key(s)" before the approval gate, so no approval card was ever sent.
     r = create_default_registry().get("gui_hotkey").run({"keys": "ctrl+`"})
-    assert r.requires_permission and r.permission_message == "Press hotkey: ctrl+`"
-    pg.hotkey.assert_not_called()
+    assert r.success and not r.requires_permission
+    pg.hotkey.assert_called_once_with("ctrl", "`")
 
 
 def test_prompt_tells_model_to_call_gated_gui_tools_directly():
