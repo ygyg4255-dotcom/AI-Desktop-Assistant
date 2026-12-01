@@ -7,13 +7,12 @@ writes, so no thread in ``main.py`` ever touches Qt.
 import json
 import math
 import random
-import re
 import sys
 import time
 
 import psutil
 from PySide6.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QApplication, QWidget
 
 from src.config.log import get_logger
@@ -36,7 +35,7 @@ ANIMATED = {"listening", "thinking"}
 EYE_COLOR = {"executing": QColor(150, 210, 255), "alert": QColor(255, 185, 70), "error": QColor(255, 95, 95)}
 _PHASE_TO_STATE = {"listening": "listening", "thinking": "thinking", "executing_tool": "executing",
                    "awaiting_approval": "alert", "error": "error"}
-_ARABIC = re.compile(r"[؀-ۿ]")
+EYE_GAP = (11, 130)  # eye offset from center: compact, fully expanded
 
 
 def notch_rect(screen: QRect, size) -> QRect:
@@ -59,7 +58,6 @@ class DynamicIsland(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.state = "idle"
-        self.text = ""
         self.expanded = False
         self._hovered = False
         self._t0 = time.monotonic()
@@ -120,8 +118,8 @@ class DynamicIsland(QWidget):
         super().leaveEvent(event)
 
     # ---- state ----------------------------------------------------------------------------
-    def set_state(self, state: str, text: str = None, hold_ms: int = 0) -> None:
-        """Change the eyes; ``text`` expands the notch, ``hold_ms`` reverts to idle afterwards."""
+    def set_state(self, state: str, expand: bool = False, hold_ms: int = 0) -> None:
+        """Change the eyes; ``expand`` opens the notch, ``hold_ms`` reverts to idle afterwards."""
         if state not in STATES:
             state = "idle"
         self.state = state
@@ -130,9 +128,7 @@ class DynamicIsland(QWidget):
             hold_ms = DONE_MS
         if hold_ms:
             self._revert.start(hold_ms)
-        if text is not None:
-            self.text = " ".join(text.split())[:120]
-        if text or state == "executing":
+        if expand or state == "executing":
             self._collapse.stop()
             self.set_expanded(True)
         if state != "executing" and self.expanded:
@@ -185,24 +181,13 @@ class DynamicIsland(QWidget):
         p.setPen(QPen(QColor(255, 255, 255, 70), 1))
         p.drawPath(path)
 
-        rtl = bool(_ARABIC.search(self.text))
-        eyes_w = 44
-        if self.expanded:
-            ex = r.right() - 18 - eyes_w if rtl else r.left() + 18
-        else:
-            ex = r.center().x() - eyes_w / 2
-        self._paint_eyes(p, QPointF(ex + eyes_w / 2, r.center().y()))
-
-        if self.expanded and self.text and self.width() > COMPACT[0] + 60:
-            p.setPen(QColor(235, 235, 245))
-            p.setFont(QFont("Segoe UI", 10))
-            text_rect = QRectF(r.left() + 18, r.top(), r.width() - eyes_w - 50, r.height())
-            if not rtl:
-                text_rect.moveLeft(ex + eyes_w + 14)
-            p.setLayoutDirection(Qt.RightToLeft if rtl else Qt.LeftToRight)
-            align = (Qt.AlignRight if rtl else Qt.AlignLeft) | Qt.AlignVCenter
-            p.drawText(text_rect, align, p.fontMetrics().elidedText(self.text, Qt.ElideRight, int(text_rect.width())))
+        self._paint_eyes(p, r.center())
         p.end()
+
+    def eye_gap(self) -> float:
+        """Half the distance between the eyes; follows the window width, so it glides with the expand animation."""
+        k = (self.width() - COMPACT[0]) / (EXPANDED[0] - COMPACT[0])
+        return EYE_GAP[0] + max(0.0, min(1.0, k)) * (EYE_GAP[1] - EYE_GAP[0])
 
     def _paint_eyes(self, p: QPainter, center: QPointF) -> None:
         t = time.monotonic() - self._t0
@@ -220,7 +205,8 @@ class DynamicIsland(QWidget):
         if self.state == "idle" and time.monotonic() < self._blink_until:
             h = 2.0
 
-        for dx in (-11, 11):
+        gap = self.eye_gap()
+        for dx in (-gap, gap):
             c = center + QPointF(dx, 0) + offset
             halo = QRadialGradient(c, h * 1.4)
             halo.setColorAt(0, QColor(color.red(), color.green(), color.blue(), int(110 * glow)))
@@ -283,17 +269,16 @@ class StatusFollower:
         if toast.get("id", self._toast_id) != self._toast_id:
             self._toast_id = toast["id"]
             if self._started and toast.get("text"):  # battery / reminder alerts; none replayed at startup
-                self.island.set_state("alert", toast["text"], hold_ms=HOLD_MS)
+                self.island.set_state("alert", True, hold_ms=HOLD_MS)
         self._started = True
         phase = status.get("phase") or "idle"
         if phase != self._phase:
             self._phase = phase
             state = state_for_phase(phase, self.island.state)
-            text = last_log if state in ("executing", "alert", "error") else None
-            self.island.set_state(state, text, hold_ms=HOLD_MS if state == "error" else 0)
+            self.island.set_state(state, state in ("alert", "error"), hold_ms=HOLD_MS if state == "error" else 0)
         if last_log != self._last_log:
             if self._last_log is not None and last_log.startswith("Telegram: "):
-                self.island.set_state(self.island.state, last_log)
+                self.island.set_state(self.island.state, True)
             self._last_log = last_log
 
 

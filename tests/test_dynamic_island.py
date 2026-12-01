@@ -85,13 +85,13 @@ def test_done_and_error_revert_to_idle(island):
     assert island._revert.isActive() and island._revert.remainingTime() <= di.DONE_MS
     island._revert.timeout.emit()
     assert island.state == "idle"
-    island.set_state("error", "boom", hold_ms=di.HOLD_MS)
+    island.set_state("error", True, hold_ms=di.HOLD_MS)
     assert island._revert.isActive()
 
 
 def test_executing_expands_and_stays_open(island):
-    island.set_state("executing", "Opening Chrome")
-    assert island.expanded and island.text == "Opening Chrome"
+    island.set_state("executing")
+    assert island.expanded
     assert not island._collapse.isActive()
     island._auto_collapse()
     assert island.expanded  # never collapses mid-action
@@ -115,14 +115,31 @@ def test_hover_expands_and_auto_collapses(island):
     assert island._anim.endValue().y() == island._screen.geometry().y()
 
 
-def test_arabic_text_paints_rtl(island):
-    island.set_state("alert", "البطارية منخفضة")
-    island.repaint()
-    assert island.expanded
+def test_no_text_is_rendered(island, monkeypatch):
+    calls = []
+    monkeypatch.setattr(di.QPainter, "drawText", lambda *a, **k: calls.append(a))
+    assert not hasattr(island, "text")
+    for expanded in (False, True):
+        island.expanded = expanded
+        island.resize(*(di.EXPANDED if expanded else di.COMPACT))
+        island.repaint()
+    assert calls == []
+
+
+def test_eyes_split_symmetrically_and_rejoin(island):
+    island.resize(*di.COMPACT)
+    assert island.eye_gap() == di.EYE_GAP[0]
+    island.resize(*di.EXPANDED)
+    assert island.eye_gap() == di.EYE_GAP[1]
+    cx = island.width() / 2
+    left, right = cx - island.eye_gap(), cx + island.eye_gap()
+    assert left < cx < right and cx - left == right - cx and left > 0 and right < island.width()
+    island.resize(*di.COMPACT)
+    assert island.eye_gap() == di.EYE_GAP[0]  # collapsed: back together
 
 
 def test_close_stops_all_timers(island):
-    island.set_state("thinking", "x")
+    island.set_state("thinking", True)
     island.close()
     assert not any(t.isActive() for t in (island._frame, island._blink, island._collapse, island._revert))
 
@@ -136,24 +153,24 @@ def test_follower_drives_states_toasts_and_telegram(island, tmp_path):
     f = di.StatusFollower(island, path=status)
     _write(status, phase="idle", logs=[], toast={"id": 3, "text": "old toast"})
     f.poll()
-    assert island.state == "idle" and not island.text  # a toast present at startup is not replayed
+    assert island.state == "idle"  # a toast present at startup is not replayed
     f.apply({"phase": "thinking", "logs": ["User: hi"]})
     assert island.state == "thinking"
     f.apply({"phase": "executing_tool", "logs": ["User: open notepad"]})
-    assert island.state == "executing" and island.text == "User: open notepad"
+    assert island.state == "executing"
     f.apply({"phase": "idle", "logs": ["Altron: done"]})
     assert island.state == "done"
     f.apply({"phase": "idle", "logs": ["Altron: done"], "toast": {"id": 4, "text": "Battery at 15%"}})
-    assert island.state == "alert" and island.text == "Battery at 15%" and island._revert.isActive()
+    assert island.state == "alert" and island._revert.isActive()
     f.apply({"phase": "idle", "logs": ["Telegram: status?"], "toast": {"id": 4, "text": "Battery at 15%"}})
-    assert island.text == "Telegram: status?" and island.expanded
+    assert island.expanded
 
 
 def test_first_toast_after_toastless_start_is_shown(island, tmp_path):
     f = di.StatusFollower(island, path=tmp_path / "status.json")
     f.apply({"phase": "idle", "logs": []})  # fresh status.json has no toast key
     f.apply({"phase": "idle", "logs": [], "toast": {"id": 1, "text": "Battery at 90%"}})
-    assert island.state == "alert" and island.text == "Battery at 90%"
+    assert island.state == "alert"
 
 
 def test_follower_skips_unchanged_and_bad_files(island, tmp_path):
