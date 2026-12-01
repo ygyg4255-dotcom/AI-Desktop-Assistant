@@ -29,7 +29,7 @@ def test_telegram_shows_summary_not_raw_args():
     code = "Get-ChildItem C:\\secret | Remove-Item -Recurse"
     text = TelegramApprovalBridge.request_text(
         _req("terminal_execute", {"command": code, "summary": "Delete the temp folder"}))
-    assert "Delete the temp folder" in text and "terminal_execute" in text
+    assert "terminal_execute" not in text
     assert "Args:" not in text and "Remove-Item" not in text
 
 

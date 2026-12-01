@@ -237,10 +237,10 @@ def test_telegram_request_has_inline_keyboard_and_truncated_args(manager, bridge
     method, payload = bridge.api.calls[0]
     assert method == "sendMessage" and payload["chat_id"] == CHAT_ID
     buttons = payload["reply_markup"]["inline_keyboard"][0]
-    assert [b["text"] for b in buttons] == ["✅ Approve", "❌ Deny"]
+    assert [b["text"] for b in buttons] == ["موافقة", "رفض"]
     assert all(len(b["callback_data"].encode()) <= 64 for b in buttons)
     assert all(req.id in b["callback_data"] for b in buttons)
-    assert "file_write" in payload["text"] and len(payload["text"]) < 1000
+    assert "file_write" not in payload["text"] and len(payload["text"]) < 1000
 
 
 def test_telegram_approve_answers_and_edits(manager, bridge, runner):
@@ -248,7 +248,7 @@ def test_telegram_approve_answers_and_edits(manager, bridge, runner):
     assert bridge.handle_callback_query(callback(req, "a")) == APPROVED
     assert len(runner.calls) == 1
     assert "answerCallbackQuery" in bridge.api.methods()
-    assert bridge.api.last("editMessageText")["text"].endswith("✅ Approved")
+    assert bridge.api.last("editMessageText")["text"].endswith("تمت الموافقة")
     assert bridge.api.last("editMessageText")["message_id"] == 42
 
 
@@ -256,7 +256,7 @@ def test_telegram_deny_answers_and_edits(manager, bridge, runner):
     req = new_request(manager)
     assert bridge.handle_callback_query(callback(req, "d")) == DENIED
     assert runner.calls == []
-    assert bridge.api.last("editMessageText")["text"].endswith("❌ Denied")
+    assert bridge.api.last("editMessageText")["text"].endswith("تم الرفض")
 
 
 def test_telegram_expired_edits_message(manager, bridge, runner, clock):
@@ -264,15 +264,15 @@ def test_telegram_expired_edits_message(manager, bridge, runner, clock):
     clock.now += 500
     assert bridge.handle_callback_query(callback(req, "a")) == EXPIRED
     assert runner.calls == []
-    assert "Expired" in bridge.api.last("editMessageText")["text"]
-    assert bridge.api.last("answerCallbackQuery")["text"] == "This request has expired."
+    assert "انتهت المهلة" in bridge.api.last("editMessageText")["text"]
+    assert bridge.api.last("answerCallbackQuery")["text"] == "انتهت مهلة هذا الطلب."
 
 
 def test_telegram_wrong_chat_id_rejected(manager, bridge, runner):
     req = new_request(manager)
     assert bridge.handle_callback_query(callback(req, "a", chat_id="2222")) == "forbidden"
     assert req.status == PENDING and runner.calls == []
-    assert bridge.api.last("answerCallbackQuery")["text"] == "Not authorized."
+    assert bridge.api.last("answerCallbackQuery")["text"] == "غير مصرح لك."
 
 
 def test_telegram_wrong_user_id_rejected(manager, bridge, runner):
@@ -550,5 +550,5 @@ def test_listener_keeps_processing_while_request_pending(agent, danger, monkeypa
     assert pending_seen == [0, 1], "second command was processed while the request was pending"
     assert danger.runs == [{"path": "C:/t"}]
     answers = [p["text"] for m, p in api.calls if m == "answerCallbackQuery"]
-    assert answers == ["Not authorized.", "Approved — running now.", "This request was already handled."]
+    assert answers == ["غير مصرح لك.", "تمت الموافقة — جارٍ التنفيذ.", "تمت معالجة هذا الطلب مسبقاً."]
     assert worker._offset == 6

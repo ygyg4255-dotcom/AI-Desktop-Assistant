@@ -56,7 +56,7 @@ def test_broken_interceptor_drops_message_fail_closed(monkeypatch, tmp_path, cap
     with caplog.at_level("DEBUG"):
         assert _run_listener(monkeypatch, tmp_path, _updates("4821"), boom) == []
     assert "4821" not in caplog.text and "RuntimeError" in caplog.text
-    assert replies and "resend" in replies[0]
+    assert replies and "إعادة إرسالها" in replies[0]
 
 
 def test_post_pin_tool_result_is_sent_to_telegram():

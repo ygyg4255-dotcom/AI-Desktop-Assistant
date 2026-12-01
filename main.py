@@ -110,14 +110,14 @@ def make_approval_listener(bridge_ref: list, notify_telegram=send_telegram_messa
             res = req.result
             if res is not None and getattr(res, "success", False):
                 out = getattr(res, "output", None)
-                detail = (out.get("message") if isinstance(out, dict) else None) or "done"
-                text = f"✅ {req.tool_name}: {detail}"
+                detail = (out.get("message") if isinstance(out, dict) else None) or "تم بنجاح."
+                text = f"تم التنفيذ: {detail}"
                 if not (isinstance(out, dict) and out.get("message")) and out:
                     # Telegram caps messages at 4096 chars; the output is already redacted-at-source.
-                    text = f"✅ {req.tool_name}:\n{out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)}"[:4000]
+                    text = f"تم التنفيذ:\n{out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)}"[:4000]
             else:
-                err = getattr(res, "error", None) or req.meta.get("run_error") or "failed"
-                text = f"❌ {req.tool_name} failed: {err}"
+                err = getattr(res, "error", None) or req.meta.get("run_error") or "unknown"
+                text = f"تعذر تنفيذ الإجراء: {err}"
             update_hud_status(log_entry=f"Altron: {text}")
             if req.channel == CHANNEL_TELEGRAM and bridge is not None:
                 notify_telegram(text)

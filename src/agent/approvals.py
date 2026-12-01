@@ -150,6 +150,34 @@ def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") ->
     return fallback or f"Run {tool_name}"
 
 
+def describe_action_ar(tool_name: str, args: Dict[str, Any], fallback: str = "") -> str:
+    """Plain Arabic one-line description of a gated call (no tool names, no raw args)."""
+    a = args or {}
+    name, parent = _where(a.get("path") or a.get("source"))
+    loc = f" من {parent}" if parent else ""
+    dest_name, dest_parent = _where(a.get("destination"))
+    dest = dest_parent or dest_name
+    if tool_name == "file_delete":
+        return f"نقل {name}{loc} إلى سلة المحذوفات"
+    if tool_name == "file_write":
+        return f"الكتابة في الملف {name}{loc}"
+    if tool_name == "file_move":
+        return f"نقل {name}{loc} إلى {dest}"
+    if tool_name == "file_copy":
+        return f"نسخ {name}{loc} إلى {dest}"
+    if tool_name == "power_control":
+        return {"shutdown": "إيقاف تشغيل الجهاز", "restart": "إعادة تشغيل الجهاز", "sleep": "وضع الجهاز في السكون",
+                "lock": "قفل الجهاز", "cancel_shutdown": "إلغاء إيقاف التشغيل المجدول"
+                }.get(str(a.get("action")), "تغيير حالة طاقة الجهاز")
+    if tool_name == "gmail_send_email":
+        return f"إرسال بريد إلكتروني إلى {a.get('to', '؟')}"
+    if tool_name == "terminal_execute":
+        return "تنفيذ أمر على الجهاز"
+    if tool_name == "claude_code_run":
+        return "تنفيذ مهمة برمجية"
+    return fallback or "تنفيذ إجراء على الجهاز"
+
+
 @dataclass
 class ApprovalRequest:
     id: str

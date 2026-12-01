@@ -393,10 +393,21 @@ class TypingIndicator:
 
 CANCEL_WORDS = ("cancel", "إلغاء", "الغاء")
 
+
+def pin_prompt_ar(req) -> str:
+    from src.agent.approvals import describe_action_ar  # lazy: agent imports this module
+    secs = int(req.expires_at - req.created_at)
+    action = describe_action_ar(req.tool_name, req.args, req.summary)[:300]
+    return (
+        "مطلوب تأكيد بالرمز السري\n"
+        f"الإجراء: {action}\n"
+        f"أرسل الرمز السري للتنفيذ، أو \"إلغاء\" للرفض (صالح لمدة {secs} ثانية)."
+    )
+
 _STATUS_LABELS = {
-    "approved": "✅ Approved",
-    "denied": "❌ Denied",
-    "expired": "⌛ Expired (denied)",
+    "approved": "تمت الموافقة",
+    "denied": "تم الرفض",
+    "expired": "انتهت المهلة (تم الرفض)",
 }
 
 
@@ -428,30 +439,24 @@ class TelegramApprovalBridge:
     @staticmethod
     def request_text(req) -> str:
         # Plain-language summary only: raw args / code stay in the HUD's technical details.
-        return (
-            "🔐 Approval needed\n"
-            f"Tool: {req.tool_name}\n"
-            f"Action: {req.summary[:300]}\n"
-            f"Requested via: {req.channel}\n"
-            f"Expires in {int(req.expires_at - req.created_at)}s"
-        )
+        from src.agent.approvals import describe_action_ar  # lazy: agent imports this module
+        action = describe_action_ar(req.tool_name, req.args, req.summary)[:300]
+        secs = int(req.expires_at - req.created_at)
+        return f"مطلوب موافقتك\nالإجراء: {action}\nصالح لمدة {secs} ثانية."
 
     def send_request(self, req) -> None:
         text = self.request_text(req)
         h = req.args_hash[:16]
         if self._manager.pin_required:
             # PIN mode: no buttons. The owner's next message is the PIN (see handle_message).
-            text += (
-                "\n\n🔑 Reply with your PIN to execute, or send "
-                f"\"cancel\" / \"{CANCEL_WORDS[1]}\" to abort."
-            )
+            text = pin_prompt_ar(req)
             with self._lock:
                 self._pin_pending.append(req.id)
             markup = None
         else:
             markup = {"inline_keyboard": [[
-                {"text": "✅ Approve", "callback_data": f"ap:a:{req.id}:{h}"},
-                {"text": "❌ Deny", "callback_data": f"ap:d:{req.id}:{h}"},
+                {"text": "موافقة", "callback_data": f"ap:a:{req.id}:{h}"},
+                {"text": "رفض", "callback_data": f"ap:d:{req.id}:{h}"},
             ]]}
 
         def _send():
@@ -507,7 +512,7 @@ class TelegramApprovalBridge:
 
         if text.lower() in CANCEL_WORDS:
             self._manager.cancel(rid, "telegram")
-            self._say("❌ Cancelled.")
+            self._say("تم إلغاء الطلب.")
             return True
         try:
             res = self._manager.verify_pin_and_approve(rid, text, "telegram")
@@ -517,16 +522,16 @@ class TelegramApprovalBridge:
                 self._manager.cancel(rid, "telegram")
             except Exception as cancel_err:
                 logger.error("Cancelling the request failed: %s", type(cancel_err).__name__)
-            self._say("⚠️ Couldn't verify the PIN; the request was cancelled.")
+            self._say("تعذر التحقق من الرمز السري، تم إلغاء الطلب.")
             return True
         if res.outcome == "approved":
-            self._say("✅ PIN accepted — running now.")
+            self._say("تم قبول الرمز السري — جارٍ التنفيذ...")
         elif res.outcome == "wrong_pin":
-            self._say(f"⚠️ Wrong PIN. {res.attempts_left} attempt(s) left.")
+            self._say(f"الرمز السري غير صحيح. المحاولات المتبقية: {res.attempts_left}.")
         elif res.outcome == "locked":
-            self._say("🔒 Too many wrong PINs. The request was denied.")
+            self._say("تجاوزت عدد المحاولات المسموح بها. تم رفض الطلب.")
         else:
-            self._say("This request is no longer pending.")
+            self._say("هذا الطلب لم يعد قيد الانتظار.")
         return True
 
     def _answer(self, cq_id, text: str) -> None:
@@ -541,28 +546,28 @@ class TelegramApprovalBridge:
         user_id = str((cq.get("from") or {}).get("id", ""))
         if chat_id != self._chat_id or user_id != self._owner_user_id:
             logger.warning("Rejected approval callback from unauthorized chat/user")
-            self._answer(cq_id, "Not authorized.")
+            self._answer(cq_id, "غير مصرح لك.")
             return "forbidden"
 
         parts = str(cq.get("data", "")).split(":")
         if len(parts) != 4 or parts[0] != "ap" or parts[1] not in ("a", "d"):
-            self._answer(cq_id, "Unknown action.")
+            self._answer(cq_id, "إجراء غير معروف.")
             return "unknown"
         _, action, request_id, hash_prefix = parts
 
         result = self._manager.resolve(request_id, approve=(action == "a"), via="telegram",
                                        expected_hash=hash_prefix)
         replies = {
-            "approved": "Approved — running now.",
-            "denied": "Denied.",
-            "expired": "This request has expired.",
-            "already_used": "This request was already handled.",
-            "hash_mismatch": "Request did not match; denied.",
-            "forbidden_channel": "This request cannot be approved from Telegram.",
-            "pin_required": "A PIN is required: reply to the request message with it.",
-            "unknown": "Unknown or expired request.",
+            "approved": "تمت الموافقة — جارٍ التنفيذ.",
+            "denied": "تم الرفض.",
+            "expired": "انتهت مهلة هذا الطلب.",
+            "already_used": "تمت معالجة هذا الطلب مسبقاً.",
+            "hash_mismatch": "الطلب غير مطابق، تم الرفض.",
+            "forbidden_channel": "لا يمكن الموافقة على هذا الطلب من تيليجرام.",
+            "pin_required": "مطلوب الرمز السري: أرسله كرد على رسالة الطلب.",
+            "unknown": "طلب غير معروف أو منتهي.",
         }
-        self._answer(cq_id, replies.get(result.outcome, "Not processed."))
+        self._answer(cq_id, replies.get(result.outcome, "لم تتم المعالجة."))
         if result.outcome == "expired" and result.request is not None:
             self.on_resolved(result.request)  # make sure the message shows Expired
         return result.outcome
@@ -699,7 +704,7 @@ class TelegramRemoteListener:
                         except Exception as ic_err:
                             # Fail closed: the text may be a PIN, so it is never logged or run.
                             logger.error("Message interceptor error: %s", type(ic_err).__name__)
-                            send_telegram_message_async("⚠️ Couldn't process that message, please resend.",
+                            send_telegram_message_async("تعذرت معالجة الرسالة، يرجى إعادة إرسالها.",
                                                         token=self._token, chat_id=self._allowed_chat_id)
                             continue
 

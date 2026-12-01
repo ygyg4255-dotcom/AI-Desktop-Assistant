@@ -143,7 +143,7 @@ def test_telegram_pin_mode_has_no_buttons_and_pin_reply_runs_it():
     bridge.send_request(mgr.get(rid))
     method, payload = api.calls[0]
     assert method == "sendMessage" and "reply_markup" not in payload
-    assert "PIN" in payload["text"] and "cancel" in payload["text"] and "Args:" not in payload["text"]
+    assert "الرمز السري" in payload["text"] and "إلغاء" in payload["text"] and "Args:" not in payload["text"]
 
     assert bridge.handle_message(tg_msg(PIN)) is True
     assert runner.calls == [("terminal_run", {"cmd": "dir"})]
@@ -158,7 +158,7 @@ def test_telegram_wrong_pin_lockout_and_cancel_words():
     bridge.send_request(mgr.get(rid))
     for _ in range(3):
         assert bridge.handle_message(tg_msg(WRONG)) is True
-    assert mgr.get(rid).status == DENIED and "Too many" in api.sent_text()
+    assert mgr.get(rid).status == DENIED and "تجاوزت" in api.sent_text()
 
     for word in ("cancel", "إلغاء"):
         rid = mgr.create_request("t", {}, channel="telegram")

@@ -19,6 +19,7 @@ from src.agent.tool_router import PARALLEL_SAFE, ToolRouter
 from src.agent.permissions import PermissionGate, PermissionLevel
 from src.agent.approvals import (
     ApprovalManager,
+    describe_action_ar,
     CHANNEL_HUD,
     CHANNEL_LOCAL,
     CHANNEL_TELEGRAM,
@@ -1102,7 +1103,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
     @staticmethod
     def approval_wait_message(origin: str, tool_name: str, summary: str, arabic: bool = False,
-                              pin: bool = False) -> str:
+                              pin: bool = False, args: Optional[Dict[str, Any]] = None) -> str:
         """User-facing text for a pending approval; depends on where the request came from."""
         secs = int(DEFAULT_TTL)
         if pin and origin == CHANNEL_TELEGRAM:
@@ -1116,9 +1117,14 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             where_en, where_ar = "please approve it on screen in the HUD, not by voice", "يرجى الموافقة على الشاشة في الواجهة، وليس بالصوت"
         else:
             where_en, where_ar = "approve or deny it in the HUD approvals panel", "وافق أو ارفض من لوحة الموافقات في الواجهة"
+        if pin and origin == CHANNEL_TELEGRAM:
+            if arabic:
+                return (f"مطلوب تأكيد بالرمز السري\nالإجراء: {describe_action_ar(tool_name, args or {}, summary)}\n"
+                        f"أرسل الرمز السري للتنفيذ، أو \"إلغاء\" للرفض (صالح لمدة {secs} ثانية).")
+            return f"PIN required. Action: {summary}. Reply with your PIN, or send cancel (valid for {secs}s)."
         if arabic:
-            return f"🔐 بانتظار موافقتك على الشاشة لتنفيذ {tool_name}: {summary}. {where_ar} (تنتهي خلال {secs} ثانية)."
-        return f"🔐 Waiting for your approval on screen to run {tool_name}: {summary}. To continue, {where_en} (expires in {secs}s)."
+            return f"بانتظار موافقتك: {describe_action_ar(tool_name, args or {}, summary)}. {where_ar} (تنتهي خلال {secs} ثانية)."
+        return f"Waiting for your approval: {summary}. To continue, {where_en} (expires in {secs}s)."
 
     def _request_approval(self, tool_name: str, tool_input: Dict[str, Any], result: ToolResult,
                           user_message: str = "") -> str:
@@ -1132,8 +1138,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         arabic = any('؀' <= c <= 'ۿ' for c in (user_message or ""))
         self._pending_permission = None
         if self._approvals is None:
-            return (f"⚠️ يتطلب هذا الإجراء موافقة ولم يتم تنفيذه: {summary}" if arabic
-                    else f"⚠️ This action needs approval and was not run: {summary}")
+            return (f"يتطلب هذا الإجراء موافقة ولم يتم تنفيذه: {summary}" if arabic
+                    else f"This action needs approval and was not run: {summary}")
         rid = self._approvals.create_request(
             tool_name, strip_internal_keys(tool_input), channel=self._origin, summary=summary
         )
@@ -1142,7 +1148,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             req.meta["tainted"] = self._turn_tainted  # HUD warns when untrusted content may have steered this
         update_hud_status(phase="awaiting_approval", log_entry=f"Approval pending: {tool_name} — {summary}")
         return self.approval_wait_message(self._origin, tool_name, summary, arabic,
-                                          pin=self._approvals.pin_required)
+                                          pin=self._approvals.pin_required, args=strip_internal_keys(tool_input))
 
     def _approval_response(self, tool_name: str, tool_input: Dict[str, Any], result: ToolResult,
                            user_message: str, tools_used: List[str],
