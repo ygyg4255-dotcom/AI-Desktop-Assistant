@@ -127,6 +127,8 @@ def build() -> bool:
         f"--add-data={ui_dir};ui",
         # executor.py loads <bundle>/prompts/system_prompt.txt; without it the persona and rules vanish
         f"--add-data={root_dir / 'prompts'};prompts",
+        # dynamic_island.py loads <bundle>/assets/angry_eyes.*; missing -> vector eyes
+        f"--add-data={root_dir / 'assets'};assets",
         "--onefile" if onefile else "--onedir",
     ]
     args += [f"--hidden-import={name}" for name in HIDDEN_IMPORTS]

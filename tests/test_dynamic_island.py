@@ -101,18 +101,65 @@ def test_executing_expands_and_stays_open(island):
     assert not island.expanded
 
 
-def test_hover_expands_and_auto_collapses(island):
-    island._hovered = True
+def test_hover_does_not_expand_but_eyes_follow_cursor(island):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QEnterEvent, QMouseEvent
+    from PySide6.QtCore import Qt
+    pos = QPointF(140, 30)
+    island.enterEvent(QEnterEvent(pos, pos, pos))
+    assert not island.expanded and island._hovered
+    island.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, pos, pos, Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+    assert not island.expanded and island._look_target.x() > 0 and island._frame.isActive()
+    for _ in range(40):
+        island._tick()
+    assert island._look.x() > 1 and island._look.x() <= di.LOOK
+    island.leaveEvent(QEvent(QEvent.Leave))
+    for _ in range(40):
+        island._tick()
+    assert abs(island._look.x()) < 0.1 and not island._frame.isActive()
+
+
+def test_click_and_hover_keep_capsule_compact_while_eyes_track(island):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QEnterEvent, QMouseEvent
+    pos = QPointF(140, 30)
+    island.enterEvent(QEnterEvent(pos, pos, pos))
+    island.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, pos, pos, Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+    for button in (Qt.LeftButton, Qt.RightButton):
+        island.mousePressEvent(QMouseEvent(QEvent.MouseButtonPress, pos, pos, button, button, Qt.NoModifier))
+    assert not island.expanded and island.size().toTuple() == di.COMPACT
+    assert island._anim.state() == island._anim.State.Stopped and not island._collapse.isActive()
+    for _ in range(40):
+        island._tick()
+    assert island._look.x() > 1
+
+
+def test_auto_collapse_respects_hover(island):
     island.set_expanded(True)
-    assert island._anim.endValue().size().toTuple() == di.EXPANDED
+    island._hovered = True
     island._auto_collapse()
     assert island.expanded  # still hovered
     island._hovered = False
-    island._collapse.start(di.COLLAPSE_MS)
-    island._collapse.timeout.emit()
+    island._auto_collapse()
     assert not island.expanded
     assert island._anim.endValue().size().toTuple() == di.COMPACT
     assert island._anim.endValue().y() == island._screen.geometry().y()
+
+
+def test_collapse_repaints_every_step_and_ends_compact(island, monkeypatch):
+    island.set_expanded(True)
+    island._anim.stop()
+    island.setGeometry(island._target_rect())
+    updates = []
+    monkeypatch.setattr(island, "update", lambda *a: updates.append(1))
+    island.set_expanded(False)
+    island._anim.setCurrentTime(di.ANIM_MS // 2)
+    assert updates  # mid-collapse frame repainted: no stale shell
+    n = len(updates)
+    island._anim.setCurrentTime(di.ANIM_MS)
+    island._anim.stop()
+    assert len(updates) > n
+    assert island.geometry().size().toTuple() == di.COMPACT and island.eye_gap() == di.EYE_GAP[0]
 
 
 def test_no_text_is_rendered(island, monkeypatch):
