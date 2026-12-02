@@ -236,11 +236,34 @@ def test_wifi_ssid_validation():
         network_service.validate_ssid("bad\x01name")
 
 
-def test_wifi_toggle_targets_detected_adapter_with_fixed_argv(monkeypatch):
-    calls = []
-    monkeypatch.setattr(network_service, "_run", lambda argv: calls.append(argv) or NETSH_INTERFACES)
-    network_service.wifi_set_enabled(False)
-    assert calls[-1] == ["netsh", "interface", "set", "interface", "name=Wi-Fi", "admin=disabled"]
+def _radio(monkeypatch, payload):
+    scripts = []
+    monkeypatch.setattr(network_service, "_powershell", lambda script: scripts.append(script) or payload)
+    return scripts
+
+
+def test_radio_toggle_verified_success(monkeypatch):
+    scripts = _radio(monkeypatch, '{"found":true,"access":"Allowed","status":"Allowed","state":"Off","name":"Wi-Fi"}')
+    assert network_service.wifi_set_enabled(False) == "Wi-Fi"
+    assert "'WiFi'" in scripts[0] and "SetStateAsync('Off')" in scripts[0]
+
+
+def test_radio_toggle_denied_by_system(monkeypatch):
+    _radio(monkeypatch, '{"found":true,"access":"Allowed","status":"DeniedBySystem","state":"Off","name":"BT"}')
+    with pytest.raises(NetworkError, match="DeniedBySystem.*currently Off"):
+        network_service.bluetooth_set_enabled(True)
+
+
+def test_radio_toggle_state_unchanged_is_honest_failure(monkeypatch):
+    _radio(monkeypatch, '{"found":true,"access":"Allowed","status":"Allowed","state":"Off","name":"BT"}')
+    with pytest.raises(NetworkError, match="did not turn on; it is still Off"):
+        network_service.bluetooth_set_enabled(True)
+
+
+def test_radio_toggle_missing_radio(monkeypatch):
+    _radio(monkeypatch, '{"found":false}')
+    with pytest.raises(NetworkError, match="No Bluetooth radio"):
+        network_service.bluetooth_set_enabled(False)
 
 
 def test_run_never_uses_a_shell_and_maps_elevation_errors(monkeypatch):
@@ -280,11 +303,6 @@ def test_bluetooth_devices_handles_empty_and_single(monkeypatch):
     assert network_service.bluetooth_devices() == [{"name": "Headset", "id": "BTH\\1"}]
 
 
-def test_bluetooth_toggle_counts_adapters(monkeypatch):
-    monkeypatch.setattr(network_service, "_powershell", lambda script: "2")
-    assert network_service.bluetooth_set_enabled(True) == 2
-
-
 def test_network_handler_dispatch_and_errors(monkeypatch):
     monkeypatch.setattr(network_service, "wifi_status", lambda: {
         "adapter": "Wi-Fi", "state": "connected", "ssid": "HomeNet", "signal": "88%"})
@@ -297,8 +315,8 @@ def test_network_handler_dispatch_and_errors(monkeypatch):
     result = tools_mod.handle_network_control({"action": "bluetooth_off"})
     assert result.success is False and "administrator" in result.error
 
-    monkeypatch.setattr(network_service, "bluetooth_set_enabled", lambda enabled: 0)
-    assert tools_mod.handle_network_control({"action": "bluetooth_on"}).success is False
+    monkeypatch.setattr(network_service, "bluetooth_set_enabled", lambda enabled: "Intel BT")
+    assert tools_mod.handle_network_control({"action": "bluetooth_on"}).success is True
 
     assert tools_mod.handle_network_control({"action": "reboot_router"}).success is False
 

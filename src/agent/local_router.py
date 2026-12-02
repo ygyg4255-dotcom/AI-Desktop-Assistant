@@ -231,6 +231,28 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
             "confirmation": msg
         }
 
+    # 2b. Wi-Fi / Bluetooth on/off: whole-word match, <= 4 words, every word must be a known verb/filler
+    # (so questions, passwords, searches and multi-clause requests fall through to the LLM).
+    toggle_words = re.sub(r"(?:ال)?واي\s*فاي|wi[-\s]?fi", "wifi", norm_ar).split()
+    on_w = {"شغل", "افتح", "فعل", "on", "enable", "start"}
+    off_w = {"اطفئ", "اطفيء", "اطفي", "طفي", "اوقف", "افصل", "اغلق", "اقفل", "عطل", "off", "disable", "stop"}
+    targets = {"bluetooth": "bluetooth", "البلوتوث": "bluetooth", "بلوتوث": "bluetooth", "wifi": "wifi"}
+    found = {targets[w] for w in toggle_words if w in targets}
+    if (len(toggle_words) <= 4 and len(found) == 1 and
+            all(w in targets or w in on_w or w in off_w or w in {"turn", "switch", "the", "my", "please"} for w in toggle_words)):
+        want_on, want_off = bool(set(toggle_words) & on_w), bool(set(toggle_words) & off_w)
+        if want_on != want_off:
+            dev = found.pop()
+            state = "on" if want_on else "off"
+            name_ar = "البلوتوث" if dev == "bluetooth" else "الواي فاي"
+            name_en = "Bluetooth" if dev == "bluetooth" else "Wi-Fi"
+            return {
+                "tool_name": "network_control",
+                "tool_input": {"action": f"{dev}_{state}"},
+                "confirmation": (f"✅ تم {'تشغيل' if want_on else 'إيقاف'} {name_ar}." if is_arabic
+                                 else f"✅ {name_en} turned {state}."),
+            }
+
     # 3. Numeric Volume & Brightness Settings with Fuzzy Matching (e.g. "volum 33", "صوت 33", "brightness 50")
     if not ("youtube" in clean_p_norm or "يوتيوب" in clean_p_norm):
         m_num = re.search(r'(\d{1,3})', clean_p_norm)
@@ -238,10 +260,10 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
             val = max(0, min(100, int(m_num.group(1))))
 
             # Check for brightness first
-            is_bright = (
+            is_bright = len(tokens) <= 4 and (
                 any(t in {"brightness", "brightnes", "screen", "display"} for t in tokens) or
                 any(_fuzzy_token(t, "brightness", 0.75) for t in tokens) or
-                any(w in norm_ar for w in {"سطوع", "السطوع", "اضاءة", "الاضاءة", "اضاءه", "الاضاءه", "نور"})
+                bool(set(norm_ar.split()) & {"سطوع", "السطوع", "اضاءه", "الاضاءه", "نور"})
             )
             if is_bright:
                 msg = f"✅ تم ضبط السطوع على {val}%." if is_arabic else f"✅ Brightness set to {val}%."
@@ -327,7 +349,7 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
     is_bright_up = (
         clean_p_norm in bright_up_en or
         ("up" in tokens and any(t in {"brightness", "brightnes", "screen"} or _fuzzy_token(t, "brightness", 0.75) for t in tokens)) or
-        (("سطوع" in norm_ar or "اضاءة" in norm_ar or "اضاءه" in norm_ar) and any(w in norm_ar for w in {"ارفع", "علي", "رفع", "زود", "اعلى", "زياده", "زيادة"}))
+        (len(norm_ar.split()) <= 4 and bool(set(norm_ar.split()) & {"سطوع", "السطوع", "اضاءه", "الاضاءه"}) and any(w in norm_ar.split() for w in {"ارفع", "علي", "رفع", "زود", "اعلى", "زياده"}))
     )
     if is_bright_up:
         msg = "✅ تم رفع السطوع." if is_arabic else "✅ Brightness increased."
@@ -342,7 +364,7 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
     is_bright_down = (
         clean_p_norm in bright_down_en or
         ("down" in tokens and any(t in {"brightness", "brightnes", "screen"} or _fuzzy_token(t, "brightness", 0.75) for t in tokens)) or
-        (("سطوع" in norm_ar or "اضاءة" in norm_ar or "اضاءه" in norm_ar) and any(w in norm_ar for w in {"خفض", "اخفض", "وطي", "نزل", "قلل", "اقل"}))
+        (len(norm_ar.split()) <= 4 and bool(set(norm_ar.split()) & {"سطوع", "السطوع", "اضاءه", "الاضاءه"}) and any(w in norm_ar.split() for w in {"خفض", "اخفض", "وطي", "نزل", "قلل", "اقل"}))
     )
     if is_bright_down:
         msg = "✅ تم خفض السطوع." if is_arabic else "✅ Brightness decreased."
@@ -361,7 +383,9 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
         "capture the screen", "screen capture", "send screenshot"
     }
     negated = bool(re.search(r"\b(?:no|not|dont|don't|without|never)\b|(?:^|\s)(?:لا|ما|بدون|مو|مش)\s", clean_p_norm.lower()))
-    is_screen_cap = not negated and (
+    # Compound requests ("turn on bluetooth AND send a screenshot") must reach the LLM, not drop half.
+    compound = len(tokens) > 5 or bool(set(norm_ar.split()) & {"و", "ثم", "and", "then", "after", "بعدين"})
+    is_screen_cap = not negated and not compound and (
         clean_p_norm in screen_cap_en or
         ("screenshot" in clean_p_norm) or
         ("screen" in tokens and any(t in tokens for t in ("capture", "take", "grab"))) or

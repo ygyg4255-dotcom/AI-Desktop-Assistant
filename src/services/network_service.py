@@ -103,11 +103,49 @@ def wifi_status() -> dict:
     }
 
 
+# WinRT Radio API: works for standard users. Kind/state are fixed constants substituted below
+# (never user text). The state is re-read after SetStateAsync so we never claim a change that did not happen.
+_RADIO_SCRIPT = r"""
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+[void][Windows.Devices.Radios.Radio, Windows.System.Devices, ContentType=WindowsRuntime]
+function Await($op, $type) {
+  $m = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+  $t = $m.MakeGenericMethod($type).Invoke($null, @($op)); $t.Wait(-1) | Out-Null; $t.Result
+}
+$access = Await ([Windows.Devices.Radios.Radio]::RequestAccessAsync()) ([Windows.Devices.Radios.RadioAccessStatus])
+$radios = @(Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]]) | Where-Object { $_.Kind -eq '__KIND__' })
+if ($radios.Count -eq 0) { [pscustomobject]@{ found = $false } | ConvertTo-Json -Compress; exit 0 }
+$status = 'NotRequested'
+if ($access -eq 'Allowed') {
+  $status = [string](Await ($radios[0].SetStateAsync('__STATE__')) ([Windows.Devices.Radios.RadioAccessStatus]))
+} else { $status = [string]$access }
+$now = @(Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]]) | Where-Object { $_.Kind -eq '__KIND__' })[0]
+[pscustomobject]@{ found = $true; access = [string]$access; status = $status; state = [string]$now.State; name = [string]$now.Name } | ConvertTo-Json -Compress
+"""
+
+
+def radio_set_enabled(kind: str, enabled: bool) -> str:
+    """Set a Bluetooth/WiFi radio via WinRT; return the radio name. Raises NetworkError unless verified."""
+    if kind not in ("Bluetooth", "WiFi"):
+        raise NetworkError(f"Unsupported radio kind {kind!r}.")
+    want = "On" if enabled else "Off"
+    label = "Bluetooth" if kind == "Bluetooth" else "Wi-Fi"
+    raw = _powershell(_RADIO_SCRIPT.replace("__KIND__", kind).replace("__STATE__", want))
+    data = json.loads(raw or "{}")
+    if not data.get("found"):
+        raise NetworkError(f"No {label} radio was found on this PC.")
+    if data.get("status") != "Allowed":
+        raise NetworkError(f"Windows refused to turn {label} {want.lower()} ({data.get('status')}). "
+                           f"It is currently {data.get('state', 'unknown')}.")
+    if data.get("state") != want:
+        raise NetworkError(f"{label} did not turn {want.lower()}; it is still {data.get('state', 'unknown')} "
+                           "(check Flight mode, a hardware switch or the driver).")
+    return data.get("name") or label
+
+
 def wifi_set_enabled(enabled: bool) -> str:
-    adapter = wifi_status()["adapter"]
-    _run(["netsh", "interface", "set", "interface", f"name={adapter}",
-          "admin=enabled" if enabled else "admin=disabled"])
-    return adapter
+    """Switch the Wi-Fi radio (no admin needed) and verify the state actually changed."""
+    return radio_set_enabled("WiFi", enabled)
 
 
 def wifi_known_networks() -> List[str]:
@@ -368,12 +406,6 @@ def bluetooth_devices() -> List[dict]:
     return [{"name": d.get("FriendlyName", ""), "id": d.get("InstanceId", "")} for d in items]
 
 
-def bluetooth_set_enabled(enabled: bool) -> int:
-    verb = "Enable-PnpDevice" if enabled else "Disable-PnpDevice"
-    script = (f"$n = 0; {_BT_ADAPTERS} | ForEach-Object {{ {verb} -InstanceId $_.InstanceId "
-              "-Confirm:$false -ErrorAction Stop; $n++ }; $n")
-    raw = _powershell(script)
-    try:
-        return int(raw.strip() or 0)
-    except ValueError:
-        return 0
+def bluetooth_set_enabled(enabled: bool) -> str:
+    """Switch the Bluetooth radio (no admin needed) and verify the state actually changed."""
+    return radio_set_enabled("Bluetooth", enabled)

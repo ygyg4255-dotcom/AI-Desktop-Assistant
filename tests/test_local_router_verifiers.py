@@ -231,3 +231,53 @@ def test_arabic_audio_files_not_volume(text):
 ])
 def test_arabic_volume_commands_still_route(text, action):
     assert match_local_intent(text)["tool_input"] == {"action": action}
+
+
+@pytest.mark.parametrize("text,action,word", [
+    ("شغل البلوتوث", "bluetooth_on", "تشغيل"), ("افتح البلوتوث", "bluetooth_on", "تشغيل"),
+    ("اطفئ البلوتوث", "bluetooth_off", "إيقاف"), ("اوقف البلوتوث", "bluetooth_off", "إيقاف"),
+    ("طفي البلوتوث", "bluetooth_off", "إيقاف"), ("شغل الواي فاي", "wifi_on", "تشغيل"),
+    ("اطفئ الواي فاي", "wifi_off", "إيقاف"), ("اوقف الواي فاي", "wifi_off", "إيقاف"),
+    ("turn on bluetooth", "bluetooth_on", "Bluetooth turned on"), ("turn off bluetooth", "bluetooth_off", "Bluetooth turned off"),
+    ("bluetooth on", "bluetooth_on", "on"), ("bluetooth off", "bluetooth_off", "off"),
+    ("turn on wifi", "wifi_on", "Wi-Fi turned on"), ("turn off wifi", "wifi_off", "Wi-Fi turned off"),
+    ("wifi on", "wifi_on", "on"), ("wifi off", "wifi_off", "off"), ("turn off the wi-fi", "wifi_off", "off"),
+])
+def test_wifi_bluetooth_toggles_route(text, action, word):
+    intent = match_local_intent(text)
+    assert intent["tool_name"] == "network_control" and intent["tool_input"] == {"action": action}
+    assert word in intent["confirmation"]
+
+
+@pytest.mark.parametrize("text", [
+    "ابحث في بريدي عن رسالة فيها بلوتوث", "لماذا لا يعمل الواي فاي", "check my wifi password",
+    "why is my wifi not working", "turn on bluetooth and wifi", "شغل البلوتوث والواي فاي",
+    "wifi", "bluetooth devices", "what is bluetooth", "ابحث عن سطوع الشاشة ثم ارفع الصوت في الملف",
+    "display 5 items from my downloads folder",
+])
+def test_wifi_bluetooth_negatives_fall_through(text):
+    intent = match_local_intent(text)
+    assert not intent or intent["tool_name"] != "network_control"
+    assert not intent or intent.get("tool_input", {}).get("action", "").startswith(("set_brightness", "brightness")) is False
+
+
+@pytest.mark.parametrize("text,action", [
+    ("ارفع السطوع", "brightness_up"), ("خفض السطوع", "brightness_down"),
+    ("increase brightness", "brightness_up"), ("decrease brightness", "brightness_down"),
+    ("brightness 50", "set_brightness"), ("السطوع 50", "set_brightness"),
+])
+def test_brightness_short_commands_route(text, action):
+    assert match_local_intent(text)["tool_input"]["action"] == action
+
+
+@pytest.mark.parametrize("text", [
+    "قم بتشغيل البلوتوث و ارسل لقطة شاشة",
+    "turn on bluetooth and take a screenshot",
+    "take a screenshot then send it",
+])
+def test_compound_screenshot_requests_fall_through_to_llm(text):
+    assert match_local_intent(text) is None
+
+
+def test_plain_screenshot_still_routes():
+    assert match_local_intent("take a screenshot")["tool_name"] == "capture_and_inspect_screen"

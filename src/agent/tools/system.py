@@ -436,11 +436,9 @@ def handle_network_control(params: Dict[str, Any]) -> ToolResult:
             msg = f"{len(devices)} Bluetooth device(s) ready." if devices else "No Bluetooth devices found."
             return ToolResult(success=True, output={"devices": devices, "message": msg})
         if action in ("bluetooth_on", "bluetooth_off"):
-            count = network_service.bluetooth_set_enabled(action == "bluetooth_on")
+            adapter = network_service.bluetooth_set_enabled(action == "bluetooth_on")
             word = "enabled" if action == "bluetooth_on" else "disabled"
-            if count == 0:
-                return _tool_error("No Bluetooth adapter was found to change.")
-            return ToolResult(success=True, output={"adapters": count, "message": f"Bluetooth {word}."})
+            return ToolResult(success=True, output={"adapter": adapter, "message": f"Bluetooth {word}."})
     except network_service.NetworkError as err:
         return _tool_error(str(err))
     except (ValueError, json.JSONDecodeError) as err:

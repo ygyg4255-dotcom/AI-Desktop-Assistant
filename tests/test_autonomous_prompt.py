@@ -27,3 +27,13 @@ def test_executor_iteration_budget_fits_steam_flow():
     import re
     m = re.search(r"self\._max_iterations = (\d+)", src)
     assert m and int(m.group(1)) >= 10
+
+
+def test_verify_loop_rule_present_and_silent():
+    text = _text()
+    assert "VERIFY (CRITICAL)" in text
+    assert "same turn" in text
+    assert "send_to_telegram=false" in text
+    assert "Never ask \"want me to take a screenshot to check?\"" in text
+    assert "retry once" in text
+    assert "failure with the observed reason" in text
