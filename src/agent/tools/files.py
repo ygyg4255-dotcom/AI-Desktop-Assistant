@@ -453,6 +453,11 @@ def handle_code_edit(params: Dict[str, Any], approved: bool = False) -> ToolResu
         return ToolResult(success=False, output=None, error="Target old_string is required")
 
     path = resolve_user_path(path_str).resolve()
+    # Ask before reading: the found/not-found/count replies below would otherwise be an
+    # unapproved oracle on secret file contents (.env, keys).
+    if not approved and needs_approval_file_read(str(path)):
+        return ToolResult(success=False, output=None, requires_permission=True, is_dangerous=True,
+                          permission_message=f"Edit sensitive file: {path.name}")
     if not path.exists():
         return ToolResult(success=False, output=None, error=f"File not found: {path}")
     if not path.is_file():

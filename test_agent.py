@@ -11,6 +11,7 @@ from src.agent.tools import ToolCategory, create_default_registry
 from src.agent.permissions import PermissionGate
 from src.agent.executor import AgentExecutor, AgentState
 from src.config import Settings
+from src.config.paths import runtime_file
 
 
 def test_sqlite_storage():
@@ -20,7 +21,7 @@ def test_sqlite_storage():
     print("=" * 60)
 
     # Use test database
-    test_db_path = Path.home() / ".ai-desktop-assistant" / "test_agent.db"
+    test_db_path = runtime_file("test_agent.db")
     db = Database(test_db_path)
 
     print("\n[1.1] Initializing database...")
@@ -181,8 +182,10 @@ def test_permission_gate():
 
     print("\n[3.4] Testing session permissions...")
     from src.agent.permissions import PermissionLevel
-    gate.set_session_permission("file_move", PermissionLevel.ALLOW)
-    assert gate.get_permission_level("file_move") == PermissionLevel.ALLOW
+    gate.set_session_permission("file_move", PermissionLevel.ALLOW)  # dangerous: always asks
+    assert gate.get_permission_level("file_move") == PermissionLevel.ASK
+    gate.set_session_permission("file_move", PermissionLevel.DENY)  # blocking is still allowed
+    assert gate.get_permission_level("file_move") == PermissionLevel.DENY
     gate.clear_session_permissions()
     assert gate.get_permission_level("file_move") == PermissionLevel.ASK
     gate.set_session_permission("terminal_execute", PermissionLevel.ALLOW)  # conditional: refused
@@ -212,7 +215,7 @@ def test_agent_executor():
         timeout=60.0
     )
 
-    db_path = Path.home() / ".ai-desktop-assistant" / "test_agent.db"
+    db_path = runtime_file("test_agent.db")
     db = Database(db_path)
     db.initialize()
 

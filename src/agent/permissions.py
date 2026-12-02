@@ -150,9 +150,6 @@ class PermissionGate:
         "whatsapp_send",
     }
 
-    # A blanket "allow" (session or remembered) is refused for these.
-    GUI_TOOLS = {"gmail_send_email"}
-
     def __init__(self):
         self._session_rules: dict[str, PermissionLevel] = {}
 
@@ -184,8 +181,11 @@ class PermissionGate:
         return tool_name in self.CONDITIONAL_TOOLS
 
     def refuses_blanket_allow(self, tool_name: str) -> bool:
-        """True if a session/remembered "allow always" must never apply to this tool."""
-        return self.is_conditional(tool_name) or tool_name in self.GUI_TOOLS
+        """True if a session/remembered "allow always" must never apply to this tool.
+
+        Only SAFE tools may be blanket-allowed: DANGEROUS ones always ask (PIN policy), and the
+        taint gate skips them on that assumption, so an "allow" row would bypass both."""
+        return not self.is_safe(tool_name)
 
     def set_session_permission(self, tool_name: str, level: PermissionLevel) -> None:
         """Set permission level for the current session."""
@@ -312,16 +312,25 @@ _TERMINAL_ASK = re.compile(
     r"|rm|rmdir|rd|del|erase|ri|remove-item|unlink|delete|rmtree"                            # delete
     r"|mv|move|mi|move-item|ren|rename|rni|rename-item|movefile|moveto"                      # move
     r"|uninstall|uninstall-\w+|remove-appxpackage|remove-appxprovisionedpackage"              # uninstall
-    r"|(?:enc|encodedcommand|iex|invoke-expression|frombase64string))\b"                     # unclassifiable
+    r"|format-volume|clear-disk|remove-partition|diskpart|robocopy\b[^\n]*/(?:mir|purge)"       # mass delete
+    r"|(?:enc|encodedcommand|iex|invoke-expression|frombase64string"                          # unclassifiable
+    r"|invoke-command|icm|scriptblock|encodedarguments))\b"
+    # powershell -e/-ec/-enc... (prefixes of -EncodedCommand; not -Encoding, not robocopy /E)
+    r"|\b(?:powershell|pwsh)\b[^\n]*\s[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c\w*)?)?)?)?)?)?)?(?=\s|$)"
+    r"|\bformat\s+[a-z]:"
     r"|\bmsiexec\b[^\n]*\s/(?:x|uninstall)\b|\b(?:apt|apt-get|dnf|yum|brew)\s+(?:remove|purge)\b"
     r"|::(?:delete|move)\b|\bsystemctl\s+(?:reboot|poweroff|halt)\b|\binit\s+[06]\b",
     re.IGNORECASE,
 )
+# cmd ^-escapes, PowerShell backtick escapes and 'Rem'+'ove-Item' concatenation hide words from the regex.
+_QUOTE_CONCAT = re.compile(r"""['"]\s*\+\s*['"]""")
 
 
 def needs_approval_terminal_command(command: str) -> bool:
     """True if the command shuts down/restarts, moves/deletes files, uninstalls software, or can't be classified."""
-    return not str(command or "").strip() or bool(_TERMINAL_ASK.search(str(command)))
+    text = str(command or "")
+    folded = _QUOTE_CONCAT.sub("", text).translate({ord(c): None for c in "^`'\""})
+    return not text.strip() or bool(_TERMINAL_ASK.search(text) or _TERMINAL_ASK.search(folded))
 
 
 _PLAIN_APP_NAME = re.compile(r"^\w[\w .+\-()]{0,63}$")

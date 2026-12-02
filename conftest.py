@@ -1,5 +1,21 @@
-"""Shared test fixtures."""
+"""Shared test isolation. Lives at the repo root (not tests/) so it also covers test_agent.py and
+interleaved args (`pytest tests/a.py test_agent.py tests/b.py`), where a tests/conftest.py was skipped
+and runs wrote test memories and pending "Shutdown PC" tasks into the owner's real data dir."""
+import os
+import shutil
+import tempfile
+
 import pytest
+
+_DIR = tempfile.mkdtemp(prefix="altron-test-")
+
+
+def pytest_configure(config):
+    os.environ["ALTRON_DATA_DIR"] = _DIR  # unconditional: a developer's own value may be the real dir
+
+
+def pytest_unconfigure(config):
+    shutil.rmtree(_DIR, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)

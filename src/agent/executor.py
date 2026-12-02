@@ -175,7 +175,11 @@ class PermissionRequest:
 # Tools whose output is outside content (web/files/terminal/screen): `remember` is refused after them in the same turn.
 # Tools whose output is attacker-controllable text (email, web pages, browser tabs). After one runs, any
 # non-exempt SAFE/CONDITIONAL tool asks for approval for the rest of the turn (prompt-injection guard).
-_UNTRUSTED_SOURCE_RE = re.compile(r"^(?:gmail_(?:list|read)|browser_(?:read_page|list_tabs)|web_fetch|web_search|whatsapp_read)")
+_UNTRUSTED_SOURCE_RE = re.compile(r"^(?:gmail_(?:list|read)|browser_(?:read_page|list_tabs)|web_fetch|web_search|whatsapp_read"
+                                  r"|youtube_play_and_summarize)")  # transcript/description is third-party text
+# A terminal command that downloads web content returns attacker-controllable text just like web_fetch.
+_TERMINAL_NET_RE = re.compile(r"https?://|\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer"
+                              r"|bitsadmin|certutil|webclient|downloadstring|downloadfile|httpclient)\b", re.I)
 TAINT_EXEMPT_TOOLS = frozenset({
     # harmless reads (no side effects) and closing apps (the owner asked for no approval there)
     "file_search", "file_list", "file_read", "process_list", "usage_summary", "load_tool_pack", "system_info",
@@ -995,7 +999,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 "ask the user to say it directly."))
         if _EXTERNAL_TOOL_RE.search(tool_name):
             self._turn_tainted = True
-        if _UNTRUSTED_SOURCE_RE.search(tool_name):
+        if _UNTRUSTED_SOURCE_RE.search(tool_name) or (
+                tool_name == "terminal_execute" and _TERMINAL_NET_RE.search(str((tool_input or {}).get("command") or ""))):
             self._turn_tainted = self._turn_untrusted = True
         update_hud_status(phase="executing_tool", log_entry=None)
         try:
@@ -1069,7 +1074,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                   "Continue with the remaining steps of my original request, then give one short summary.")
         self._cancel_flag = False
         try:
-            resp = self._process_sync(ctx["user_message"], origin=ctx["origin"], resume_prompt=prompt)
+            resp = self._process_sync(ctx["user_message"], origin=ctx["origin"], resume_prompt=prompt,
+                                      resume_taint=ctx.get("taint", (False, False)))
         except Exception:
             logger.exception("Resuming after approved %s failed", tool_name)
             return
@@ -1161,7 +1167,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         """
         content = self._request_approval(tool_name, tool_input, result, user_message)
         self._resume_ctx = (
-            {"user_message": user_message, "origin": self._origin, "done": list(tool_outcomes or [])}
+            {"user_message": user_message, "origin": self._origin, "done": list(tool_outcomes or []),
+             "taint": (self._turn_tainted, self._turn_untrusted)}
             if more_steps and self._approvals is not None else None
         )
         self._messages.append(Message(role="assistant", content=content, timestamp=time.time()))
@@ -1361,16 +1368,21 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         origin: str = CHANNEL_LOCAL,
         on_sentence: Optional[Callable[[str], None]] = None,
         resume_prompt: Optional[str] = None,
+        resume_taint: tuple = (False, False),
     ) -> AgentResponse:
         """Synchronous processing logic with fast local intent bypass.
 
         ``resume_prompt`` continues a task paused for approval: the user turn is not re-recorded.
+        ``resume_taint`` is the (tainted, untrusted) snapshot of the turn that paused.
         """
         self._origin = origin
         self._tool_failures = {}
-        if resume_prompt is None:  # a resumed turn keeps the taint of the turn that paused
+        if resume_prompt is None:
             self._turn_tainted = self._turn_untrusted = False
             self._turn_outcomes = []
+        else:  # a resumed turn keeps the paused turn's taint even if another turn ran in between
+            self._turn_tainted = self._turn_tainted or bool(resume_taint[0])
+            self._turn_untrusted = self._turn_untrusted or bool(resume_taint[1])
         # Clean up any temporary inspect_wa.ps1 if present in root directory
         try:
             wa_script = Path("inspect_wa.ps1")
