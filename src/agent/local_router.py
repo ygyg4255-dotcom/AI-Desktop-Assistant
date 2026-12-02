@@ -30,6 +30,8 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
 
     norm_ar = _normalize_arabic(clean_p_norm)
     tokens = clean_p_norm.split()
+    # Standalone word in a short command only: not "صوتيه" (audio, adj.) nor "يحتوي على ... صوت" in long queries.
+    ar_vol = len(norm_ar.split()) <= 4 and bool(set(norm_ar.split()) & {"صوت", "الصوت"})
 
     def _fuzzy_token(token: str, target: str, min_ratio: float = 0.72) -> bool:
         if token == target:
@@ -254,7 +256,7 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
                 any(t in {"vol", "volume", "volum", "voulme", "volue", "volumn", "sound", "audio"} for t in tokens) or
                 any(_fuzzy_token(t, "volume", 0.72) for t in tokens) or
                 any(_fuzzy_token(t, "sound", 0.75) for t in tokens) or
-                ("صوت" in norm_ar)
+                ar_vol
             )
             if is_vol:
                 msg = f"✅ تم ضبط مستوى الصوت على {val}%." if is_arabic else f"✅ Volume set to {val}%."
@@ -270,7 +272,7 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
     is_vol_up = (
         clean_p_norm in vol_up_en or
         (any(t in vol_up_tokens for t in tokens) and any(t in {"vol", "volume", "volum", "sound", "audio"} or _fuzzy_token(t, "volume", 0.72) for t in tokens)) or
-        ("صوت" in norm_ar and any(w in norm_ar for w in {"ارفع", "علي", "رفع", "زود", "تعلي", "اعلى", "زياده", "زيادة"}))
+        (ar_vol and any(w in norm_ar for w in {"ارفع", "علي", "رفع", "زود", "تعلي", "اعلى", "زياده", "زيادة"}))
     )
     if is_vol_up:
         msg = "✅ تم رفع مستوى الصوت." if is_arabic else "✅ Volume increased."
@@ -286,7 +288,7 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
     is_vol_down = (
         clean_p_norm in vol_down_en or
         (any(t in vol_down_tokens for t in tokens) and any(t in {"vol", "volume", "volum", "sound", "audio"} or _fuzzy_token(t, "volume", 0.72) for t in tokens)) or
-        ("صوت" in norm_ar and any(w in norm_ar for w in {"خفض", "اخفض", "وطي", "نزل", "قلل", "توطيه", "توطية", "اقل"}))
+        (ar_vol and any(w in norm_ar for w in {"خفض", "اخفض", "وطي", "نزل", "قلل", "توطيه", "توطية", "اقل"}))
     )
     if is_vol_down:
         msg = "✅ تم خفض مستوى الصوت." if is_arabic else "✅ Volume decreased."

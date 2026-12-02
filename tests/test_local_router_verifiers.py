@@ -213,3 +213,21 @@ def test_copy_shortcut(text, payload, msg):
 def test_copy_shortcut_guards(text):
     intent = match_local_intent(text)
     assert not intent or intent["tool_input"].get("action") != "set"
+
+
+@pytest.mark.parametrize("text", [
+    "افحص حاسوبي بالكامل ان كان ما زال يحتوي على ملفات صوتيه",
+    "هل تفهم الامر افحص حاسوبي بالكامل ان كان ما زال يحتوي على ملفات صوتيه",
+    "ملفات صوتية",
+])
+def test_arabic_audio_files_not_volume(text):
+    intent = match_local_intent(text)
+    assert not intent or intent.get("tool_input", {}).get("action", "").startswith("volume") is False
+
+
+@pytest.mark.parametrize("text,action", [
+    ("علي الصوت", "volume_up"), ("ارفع الصوت", "volume_up"), ("زود الصوت", "volume_up"),
+    ("خفض الصوت", "volume_down"), ("وطي الصوت", "volume_down"), ("اكتم الصوت", "volume_mute"),
+])
+def test_arabic_volume_commands_still_route(text, action):
+    assert match_local_intent(text)["tool_input"] == {"action": action}
