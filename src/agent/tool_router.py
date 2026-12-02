@@ -16,7 +16,7 @@ PACKS: Dict[str, tuple] = {
     "browser": ("browser_list_tabs", "browser_read_page", "browser_open_url",
                 "browser_switch_tab", "browser_close_tab", "browser_video_control"),
     "email_messaging": ("gmail_list_messages", "gmail_read_message", "gmail_send_email",
-                        "whatsapp_send", "whatsapp_read", "send_to_telegram", "telegram_send_file"),
+                        "gmail_archive", "gmail_mark_read", "gmail_star", "gmail_trash", "whatsapp_send", "whatsapp_read", "send_to_telegram", "telegram_send_file"),
     "office_docs": ("deckcraft_create", "deckcraft_read", "deckcraft_edit",
                     "wordcraft_create", "wordcraft_read", "wordcraft_edit",
                     "gridcraft_create", "gridcraft_read", "gridcraft_edit",

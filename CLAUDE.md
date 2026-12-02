@@ -31,12 +31,12 @@ recorded speech (STT only) to Groq Whisper.
   `executor.py` runs compound requests to completion (local-intent bypass disabled for them) and
   resumes the remaining steps after an approval (resume-completion callback wired in `main.py`).
 - `src/agent/tools/` (was `tools.py`): `base.py` (`Tool`, `ToolResult`, `ToolCategory`, `ToolParameter`,
-  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`,
+  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 93 tools,
   `create_default_registry()`: every tool, schema and tier), and domain modules: `files.py` (file tools,
   terminal, `code_edit`), `apps.py` (app open/close, Claude Code, Steam), `system.py` (system info, battery,
   power, network/Wi-Fi, `remember`), `desktop.py` (windows, GUI automation, clipboard), `web.py` (SSRF-safe
   fetch, search, browser CDP tabs), `media.py` (YouTube, media keys, screen capture, camera), `comms.py`
-  (Telegram, Gmail, WhatsApp), `productivity.py` (reminders, scheduler, to-dos, notes), `artcraft.py`.
+  (Telegram, Gmail, WhatsApp; Gmail inbox tools `gmail_archive`/`gmail_mark_read`/`gmail_star` are SAFE but not taint-exempt, `gmail_trash` is DANGEROUS, no permanent delete and no mute: the API has none; OAuth scope `gmail.modify`), `productivity.py` (reminders, scheduler, to-dos, notes), `artcraft.py`.
   `__init__.py` re-exports every name, so `from src.agent.tools import X` still works, but it refuses
   assignment: **tests must patch the submodule that uses a name** (`monkeypatch.setattr(tools.system,
   "_run_system_command", ...)`). A patch on the package would silently miss and run the real command.
@@ -123,7 +123,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **1532 passed** (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **1585 passed** (fast suite, 2 slow tests deselected) (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

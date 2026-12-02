@@ -1,4 +1,4 @@
-"""Gmail API client (OAuth desktop flow, scopes readonly + send).
+"""Gmail API client (OAuth desktop flow, scopes readonly + send + modify).
 
 Every caller must be approval-gated (see ``gmail_*`` tools); this module never decides policy.
 Email text is attacker-controlled, so ``read_message`` wraps it in untrusted-data markers.
@@ -6,6 +6,7 @@ Google libraries are imported lazily so the app starts without them.
 """
 import base64
 import json
+import re
 import shutil
 import threading
 from email.message import EmailMessage
@@ -18,7 +19,8 @@ from src.config.paths import runtime_file
 
 logger = get_logger(__name__)
 
-SCOPES = ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.send"]
+SCOPES = ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.send",
+          "https://www.googleapis.com/auth/gmail.modify"]  # modify: labels + reversible trash; never permanent delete
 LEGACY_DATA_DIR = Path(__file__).resolve().parents[2] / "data"  # inside the OneDrive-synced repo: migrate out
 _SEALED = "dpapi:"
 MAX_BODY_CHARS = 8000
@@ -160,6 +162,9 @@ def _clean(value: str) -> str:
     return " ".join(str(value).split())  # no CR/LF: blocks header injection
 
 
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
 class GmailService:
     def __init__(self, api: Optional[Any] = None):
         self._api = api  # injected in tests
@@ -211,6 +216,29 @@ class GmailService:
         res = self._users().messages().send(userId="me", body=send).execute()
         logger.info("Gmail message sent (id=%s)", res.get("id"))
         return {"id": res.get("id", ""), "to": addr}
+
+    def _modify(self, message_id: str, add: List[str], remove: List[str]) -> Dict[str, str]:
+        mid = str(message_id or "")
+        if not _ID_RE.match(mid):
+            raise GmailError("Invalid message id.")
+        self._users().messages().modify(userId="me", id=mid, body={"addLabelIds": add, "removeLabelIds": remove}).execute()
+        return {"id": mid}
+
+    def archive(self, message_id: str) -> Dict[str, str]:
+        return self._modify(message_id, [], ["INBOX"])
+
+    def mark_read(self, message_id: str, unread: bool = False) -> Dict[str, str]:
+        return self._modify(message_id, ["UNREAD"] if unread else [], [] if unread else ["UNREAD"])
+
+    def star(self, message_id: str, starred: bool = True) -> Dict[str, str]:
+        return self._modify(message_id, ["STARRED"] if starred else [], [] if starred else ["STARRED"])
+
+    def trash(self, message_id: str) -> Dict[str, str]:
+        mid = str(message_id or "")
+        if not _ID_RE.match(mid):
+            raise GmailError("Invalid message id.")
+        self._users().messages().trash(userId="me", id=mid).execute()  # reversible; permanent delete() is never used
+        return {"id": mid}
 
 
 _service: Optional[GmailService] = None

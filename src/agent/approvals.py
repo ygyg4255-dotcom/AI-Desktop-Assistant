@@ -133,6 +133,8 @@ def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") ->
         body = str(a.get("body") or "")
         return (f"Send email\nTo: {a.get('to', '?')}\nSubject: {a.get('subject', '')}\n"
                 f"Body: {body[:500]}{'…' if len(body) > 500 else ''}")
+    if tool_name == "gmail_trash":
+        return f"Move Gmail message {str(a.get('message_id', '?'))[:40]} to Trash"
     if tool_name == "gmail_read_message":
         return f"Read Gmail message {str(a.get('message_id', '?'))[:40]}"
     if tool_name == "gmail_list_messages":
@@ -171,6 +173,8 @@ def describe_action_ar(tool_name: str, args: Dict[str, Any], fallback: str = "")
                 }.get(str(a.get("action")), "تغيير حالة طاقة الجهاز")
     if tool_name == "gmail_send_email":
         return f"إرسال بريد إلكتروني إلى {a.get('to', '؟')}"
+    if tool_name == "gmail_trash":
+        return "نقل رسالة بريد إلى سلة المهملات"
     if tool_name == "terminal_execute":
         return "تنفيذ أمر على الجهاز"
     if tool_name == "claude_code_run":

@@ -267,6 +267,33 @@ def handle_gmail_send_email(params: Dict[str, Any], approved: bool = False) -> T
                        lambda s: s.send_email(to, subject, body, params.get("reply_to_message_id") or None))
 
 
+def _truthy(v: Any, default: bool) -> bool:
+    return default if v is None else (v.strip().lower() not in ("false", "0", "no", "") if isinstance(v, str) else bool(v))
+
+
+def _gmail_mutation(approved: bool, params: Dict[str, Any], verb: str, call) -> ToolResult:
+    mid = str(params.get("message_id") or "")
+    return _gmail_call(approved, f"{verb} Gmail message {mid[:40]}", lambda s: call(s, mid))
+
+
+def handle_gmail_archive(params: Dict[str, Any], approved: bool = False) -> ToolResult:
+    return _gmail_mutation(True, params, "Archive", lambda s, m: s.archive(m))
+
+
+def handle_gmail_mark_read(params: Dict[str, Any], approved: bool = False) -> ToolResult:
+    unread = _truthy(params.get("unread"), False)
+    return _gmail_mutation(True, params, "Mark unread" if unread else "Mark read", lambda s, m: s.mark_read(m, unread))
+
+
+def handle_gmail_star(params: Dict[str, Any], approved: bool = False) -> ToolResult:
+    starred = _truthy(params.get("starred"), True)
+    return _gmail_mutation(True, params, "Star" if starred else "Unstar", lambda s, m: s.star(m, starred))
+
+
+def handle_gmail_trash(params: Dict[str, Any], approved: bool = False) -> ToolResult:
+    return _gmail_mutation(approved, params, "Move to Trash", lambda s, m: s.trash(m))
+
+
 # === WhatsApp Desktop Sender ===
 
 def _is_phone_number(val: str) -> bool:

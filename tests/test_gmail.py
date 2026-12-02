@@ -185,3 +185,84 @@ def test_reauth_flag_tracks_credential_failures(monkeypatch):
     monkeypatch.setattr(gmail_service, "_load_credentials", lambda interactive=False: object())
     gmail_service._credentials()
     assert gmail_service.status()["needs_reauth"] is False
+
+
+NEW = ("gmail_archive", "gmail_mark_read", "gmail_star", "gmail_trash")
+
+
+def _mod(msgs):
+    return msgs.modify.call_args.kwargs
+
+
+def _run(name, **args):
+    return create_default_registry().get(name).run(dict({"message_id": "m1"}, **args), approved=True)
+
+
+def test_scope_has_modify_and_no_permanent_delete():
+    assert "https://www.googleapis.com/auth/gmail.modify" in gmail_service.SCOPES
+    assert not hasattr(GmailService, "delete")
+
+
+@pytest.mark.parametrize("name,args,add,remove", [
+    ("gmail_archive", {}, [], ["INBOX"]),
+    ("gmail_mark_read", {}, [], ["UNREAD"]),
+    ("gmail_mark_read", {"unread": True}, ["UNREAD"], []),
+    ("gmail_star", {}, ["STARRED"], []),
+    ("gmail_star", {"starred": False}, [], ["STARRED"]),
+])
+def test_label_tools_toggle_labels(svc, name, args, add, remove):
+    _, msgs = svc
+    assert _run(name, **args).success
+    assert _mod(msgs)["id"] == "m1" and _mod(msgs)["body"] == {"addLabelIds": add, "removeLabelIds": remove}
+
+
+def test_trash_uses_trash_not_delete(svc):
+    _, msgs = svc
+    assert _run("gmail_trash").success
+    msgs.trash.assert_called_once()
+    msgs.delete.assert_not_called()
+
+
+@pytest.mark.parametrize("name", NEW)
+def test_new_tools_reject_bad_id(svc, name):
+    res = _run(name, message_id="../x?y")
+    assert not res.success and "Invalid message id" in res.error
+
+
+@pytest.mark.parametrize("name", NEW)
+def test_new_tools_report_api_failure_without_leak(svc, name):
+    _, msgs = svc
+    msgs.modify.return_value.execute.side_effect = msgs.trash.return_value.execute.side_effect = RuntimeError("https://x?key=SECRET")
+    res = _run(name)
+    assert not res.success and "SECRET" not in str(res.error)
+
+
+@pytest.mark.parametrize("name", NEW)
+def test_new_tools_report_missing_auth(monkeypatch, name):
+    def boom():
+        raise gmail_service.GmailError(gmail_service.REAUTH_HINT)
+    monkeypatch.setattr(gmail_service, "get_gmail_service", boom)
+    res = _run(name)
+    assert not res.success and "Re-authorize" in res.error
+
+
+def test_trash_dangerous_and_never_blanket_allowed(svc):
+    gate, tool = PermissionGate(), create_default_registry().get("gmail_trash")
+    assert "gmail_trash" in gate.DANGEROUS_TOOLS and "gmail_trash" not in gate.SAFE_TOOLS
+    assert gate.refuses_blanket_allow("gmail_trash")
+    res = tool.run({"message_id": "m1", "_approved": True})  # forged approval ignored (S3)
+    assert res.requires_permission and not res.success
+    assert "Trash" in describe_action("gmail_trash", {"message_id": "m1"})
+
+
+@pytest.mark.parametrize("name", ("gmail_archive", "gmail_mark_read", "gmail_star"))
+def test_label_tools_are_safe(name):
+    assert name in PermissionGate.SAFE_TOOLS
+
+
+@pytest.mark.parametrize("name", NEW)
+def test_new_tools_not_taint_exempt_and_not_untrusted_sources(name):
+    from src.agent import executor
+    assert name not in executor.TAINT_EXEMPT_TOOLS
+    assert not executor._UNTRUSTED_SOURCE_RE.match(name)
+

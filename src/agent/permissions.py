@@ -99,6 +99,10 @@ class PermissionGate:
         # Read-only Gmail; message bodies are wrapped as untrusted content by gmail_service.
         "gmail_list_messages",
         "gmail_read_message",
+        # Reversible inbox changes; deliberately NOT taint-exempt (executor.TAINT_EXEMPT_TOOLS).
+        "gmail_archive",
+        "gmail_mark_read",
+        "gmail_star",
         # Read-only Brave (CDP); page text is wrapped as untrusted content.
         "browser_list_tabs",
         "browser_read_page",
@@ -146,6 +150,7 @@ class PermissionGate:
         "code_edit",
         # Gmail send: every call is approved individually (+PIN).
         "gmail_send_email",
+        "gmail_trash",  # moves mail to Trash; every call asks (+PIN)
         # Sends a message to a third party; every call is approved.
         "whatsapp_send",
     }
