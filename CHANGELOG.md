@@ -13,11 +13,16 @@ All notable changes to Altron. The version lives in one place: `src/config/versi
   protected by name, so an unrelated `python.exe` can no longer be closed through Altron.
 
 ### HUD
-- The Dynamic Island stays at its compact 150x36 pill. It no longer resizes. State is shown only by
-  eye colour: white idle, blue listening/thinking/executing, green done, amber alert, red error.
+- Dynamic Island rebuilt on one fixed 260x54 translucent canvas (the window never resizes while
+  animating). The black island is painted inside it: 150x36 at rest, spring expansion (response 0.5,
+  damping 0.72, 1/240 s substeps, timer stops when settled) and a 340 ms bezier collapse. Hover is a
+  tight 210x54 with eyes only and is the single expanded size for hover, finished, approval and error (no width jumps between them). The island is strictly eyes-only: no text in any state (no Finished / Approval / Error / Ready labels, no fade-in, no sliding eyes). Eyes stay centered
+  and scale with the animated island. Bottom Alert Wash per state, finished holds 5 s, error 8 s, and a
+  minimum show time prevents flicker. Click-through uses `setMask`, so clicks outside the island fall through.
+  Eye colours are unchanged (white, blue, green, amber, red).
 
 ### Tests
-- 1,988 fast-suite tests pass under `pytest -W error`.
+- 2,012 fast-suite tests pass under `pytest -W error`.
 
 ## [1.0.0] - 2026-12-01
 

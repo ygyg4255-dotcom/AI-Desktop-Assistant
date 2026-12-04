@@ -1,11 +1,13 @@
 """Dynamic Island overlay: positioning, eye states, timers, hover/collapse, status wiring, toggle."""
 import json
+import math
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QRect
+from PySide6.QtCore import QPropertyAnimation
 from PySide6.QtWidgets import QApplication
 
 import main
@@ -43,7 +45,8 @@ def test_notch_is_centered_and_flush_top(screen, size, expected):
 def test_initial_geometry_flush_top_center(island):
     screen = island._screen.geometry()
     g = island.geometry()
-    assert g.y() == screen.y() and g.size().toTuple() == di.COMPACT
+    assert g.y() == screen.y() and g.size().toTuple() == di.CANVAS
+    assert island.island_rect().size().toTuple() == di.COMPACT
     assert abs((g.x() + g.width() / 2) - (screen.x() + screen.width() / 2)) <= 1
 
 
@@ -65,7 +68,7 @@ def test_all_states_and_frame_timer_lifecycle(island):
         for _ in range(200):
             island._tick()  # let the color fade settle
         assert island._frame.isActive() == (state in di.ANIMATED)
-        island.repaint()  # every expression paints without error
+        island.grab()  # repaint() is a no-op while hidden  # every expression paints without error
     island.set_state("bogus")
     assert island.state == "idle"
 
@@ -84,11 +87,11 @@ def test_idle_blinks_and_stops_frame_after_blink(island, monkeypatch):
 
 def test_done_and_error_revert_to_idle(island):
     island.set_state("done")
-    assert island._revert.isActive() and 2000 <= island._revert.remainingTime() <= di.DONE_MS
+    assert island._revert.isActive() and 4000 <= island._revert.remainingTime() <= di.DONE_MS
     island._revert.timeout.emit()
     assert island.state == "idle"
-    island.set_state("error", hold_ms=di.HOLD_MS)
-    assert island._revert.isActive()
+    island.set_state("error")
+    assert island._revert.isActive() and island._revert.remainingTime() > di.DONE_MS
 
 
 @pytest.mark.parametrize("state,color", [
@@ -110,57 +113,160 @@ def test_eye_color_per_state_and_smooth_return_to_white(island, state, color):
     assert island._shown.name() == "#ffffff"
 
 
-def test_executing_never_resizes(island):
+def test_window_never_resizes_and_working_states_stay_compact(island):
+    g = island.geometry()
     for state in di.STATES:
         island.set_state(state)
-        assert island.size().toTuple() == di.COMPACT
-    assert not hasattr(island, "set_expanded")
+        assert island.geometry() == g
+        assert island._expanded == (state in di.EXPAND_STATES)
 
 
-def test_hover_does_not_expand_but_eyes_follow_cursor(island):
-    from PySide6.QtCore import QEvent, QPointF
+def _enter(island, x=260.0):
+    from PySide6.QtCore import QEvent, QPointF, Qt
     from PySide6.QtGui import QEnterEvent, QMouseEvent
-    from PySide6.QtCore import Qt
-    pos = QPointF(140, 30)
+    pos = QPointF(x, 30)
     island.enterEvent(QEnterEvent(pos, pos, pos))
-    assert island._hovered
     island.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, pos, pos, Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+
+
+def test_hover_expands_and_eyes_follow_cursor(island):
+    from PySide6.QtCore import QEvent
+    _enter(island)
+    assert island._hovered and island._expanded and island._spring.isActive()
     assert island._look_target.x() > 0 and island._frame.isActive()
     for _ in range(40):
         island._tick()
-    assert island._look.x() > 1 and island._look.x() <= di.LOOK
+    assert 1 < island._look.x() <= di.LOOK
     island.leaveEvent(QEvent(QEvent.Leave))
     for _ in range(40):
         island._tick()
     assert abs(island._look.x()) < 0.1 and not island._frame.isActive()
 
 
-def test_click_and_hover_keep_capsule_compact_while_eyes_track(island):
+def test_click_does_not_change_expansion(island):
     from PySide6.QtCore import QEvent, QPointF, Qt
-    from PySide6.QtGui import QEnterEvent, QMouseEvent
-    pos = QPointF(140, 30)
-    island.enterEvent(QEnterEvent(pos, pos, pos))
-    island.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, pos, pos, Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+    from PySide6.QtGui import QMouseEvent
+    pos = QPointF(75, 20)
     for button in (Qt.LeftButton, Qt.RightButton):
         island.mousePressEvent(QMouseEvent(QEvent.MouseButtonPress, pos, pos, button, button, Qt.NoModifier))
-    assert island.size().toTuple() == di.COMPACT
-    for _ in range(40):
+    assert not island._expanded and island.island_rect().size().toTuple() == di.COMPACT
+
+
+def test_spring_converges_with_small_overshoot_and_is_stable():
+    x, v, peak = 0.0, 0.0, 0.0
+    for _ in range(60):
+        x, v = di.spring_step(x, v, 1.0, 0.016)
+        peak = max(peak, x)
+    assert di.spring_at_rest(x, v, 1.0) and 1.0 < peak < 1.2
+    x, v = di.spring_step(0.0, 0.0, 1.0, 1.0)  # a stalled frame must not blow up
+    assert math.isfinite(x) and abs(x) < 2
+    assert di.spring_step(0.0, 0.0, 1.0, 0.0) == (0.0, 0.0)
+
+
+def test_spring_is_substep_independent():
+    a = di.spring_step(0.0, 0.0, 1.0, 4 / 240)
+    b = (0.0, 0.0)
+    for _ in range(4):
+        b = di.spring_step(*b, 1.0, 1 / 240)
+    assert a == pytest.approx(b)
+
+
+def test_spring_rest_thresholds():
+    assert di.spring_at_rest(0.995, 0.04, 1.0)
+    assert not di.spring_at_rest(0.98, 0.0, 1.0) and not di.spring_at_rest(1.0, 0.06, 1.0)
+
+
+def test_spring_timer_stops_when_settled_and_mask_matches(island, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(di.time, "monotonic", lambda: clock[0])
+    island.set_state("alert")
+    assert island._spring.isActive()
+    for _ in range(120):
+        clock[0] += 0.016
+        island._spring_tick()
+    assert not island._spring.isActive() and island._p == 1.0
+    assert island.mask().boundingRect().size() == island.island_rect().toAlignedRect().size()
+
+
+def test_collapse_uses_bezier_without_overshoot_and_ends_compact(island, monkeypatch):
+    island.set_state("alert")
+    island._p = 1.0
+    island._spring.stop()
+    island._expanded_at = 0.0  # long past the minimum show time
+    island.set_state("idle")
+    assert not island._expanded and not island._spring.isActive()
+    anim = island._collapse
+    assert anim.easingCurve().type() == di.QEasingCurve.BezierSpline and anim.duration() == di.COLLAPSE_MS
+    vals = []
+    for t in range(0, di.COLLAPSE_MS + 1, 20):
+        anim.setCurrentTime(t)
+        vals.append(island._p)
+    assert all(0.0 <= v <= 1.0 for v in vals) and vals == sorted(vals, reverse=True)
+    assert island._p == 0.0
+    island._collapse.finished.emit()
+    assert island.mask().boundingRect().size().toTuple() == di.COMPACT
+
+
+def test_collapse_inside_min_show_is_deferred(island, monkeypatch):
+    clock = [50.0]
+    monkeypatch.setattr(di.time, "monotonic", lambda: clock[0])
+    island.set_state("alert")
+    clock[0] += 0.1
+    island.set_state("idle")
+    assert island._expanded and island._min_show.isActive()
+    clock[0] += 1.0
+    island._min_show.timeout.emit()
+    assert not island._expanded
+
+
+def test_rapid_state_flips_do_not_collapse_or_flicker(island):
+    island.set_state("done")
+    island.set_state("thinking")  # not wanted, but the minimum show time defers the collapse
+    assert island._expanded
+    island.set_state("alert")
+    assert island._expanded and not island._min_show.isActive()
+
+
+def test_expanding_again_cancels_collapse(island):
+    island.set_state("alert")
+    island._expanded_at = 0.0
+    island.set_state("idle")
+    assert island._collapse.state() == QPropertyAnimation.Running
+    island.set_state("error")
+    assert island._collapse.state() != QPropertyAnimation.Running and island._spring.isActive()
+
+
+@pytest.mark.parametrize("state,has_wash", [("idle", False), ("listening", True), ("thinking", True),
+                                            ("executing", True), ("alert", True), ("done", True),
+                                            ("error", True)])
+def test_alert_wash_per_state_and_paints_at_all_progress(island, state, has_wash):
+    island.set_state(state)
+    for _ in range(80):
         island._tick()
-    assert island._look.x() > 1
+    assert (island._wash_a > 0) == has_wash
+    if has_wash:
+        assert island._wash_color.name() == di.WASH[state].name()
+    for p in (0.0, 0.5, 1.0):
+        island._p = p
+        island.grab()  # repaint() is a no-op while hidden
 
 
-def test_no_text_is_rendered(island, monkeypatch):
-    calls = []
-    monkeypatch.setattr(di.QPainter, "drawText", lambda *a, **k: calls.append(a))
-    assert not hasattr(island, "text")
-    island.repaint()
-    assert calls == []
+def test_island_rect_stays_centered_flush_top_within_canvas(island):
+    for p in (0.0, 0.3, 1.0, 1.15):
+        island._p = p
+        r = island.island_rect()
+        assert r.top() == 0 and r.width() <= di.CANVAS[0] and r.height() <= di.CANVAS[1]
+        assert r.center().x() == pytest.approx(di.CANVAS[0] / 2)
 
 
 def test_close_stops_all_timers(island):
     island.set_state("thinking")
     island.close()
-    assert not any(t.isActive() for t in (island._frame, island._blink, island._revert))
+    island.set_state("alert")
+    island.close()
+    assert not any(t.isActive() for t in (island._frame, island._blink, island._revert, island._spring,
+                                          island._min_show))
+    assert island._collapse.state() != QPropertyAnimation.Running
 
 
 def _write(path, **status):
@@ -182,7 +288,7 @@ def test_follower_drives_states_toasts_and_telegram(island, tmp_path):
     f.apply({"phase": "idle", "logs": ["Altron: done"], "toast": {"id": 4, "text": "Battery at 15%"}})
     assert island.state == "alert" and island._revert.isActive()
     f.apply({"phase": "idle", "logs": ["Telegram: status?"], "toast": {"id": 4, "text": "Battery at 15%"}})
-    assert island.size().toTuple() == di.COMPACT
+    assert island.geometry().size().toTuple() == di.CANVAS
 
 
 def test_first_toast_after_toastless_start_is_shown(island, tmp_path):
@@ -258,3 +364,56 @@ def test_island_module_keeps_orchestrator_qt_free():
     from pathlib import Path
     src = Path(main.__file__).read_text(encoding="utf-8")
     assert "--island" in src and "from src.ui.dynamic_island import run_island" in src
+
+
+def _spy(island, monkeypatch):
+    eyes, texts = [], []
+    orig = island._paint_eyes
+    monkeypatch.setattr(island, "_paint_eyes", lambda p, c, sc=1.0: (eyes.append((c, sc)), orig(p, c, sc)))
+    monkeypatch.setattr(di.QPainter, "drawText", lambda self, rect, flags, text: texts.append((rect, text)))
+    return eyes, texts
+
+
+def _settle(island):
+    island._p = 1.0
+    island._spring.stop()
+
+
+def test_eyes_are_centered_and_scale_with_island_when_idle_or_hover(island, monkeypatch):
+    eyes, texts = _spy(island, monkeypatch)
+    cx = di.CANVAS[0] / 2
+    for p in (0.0, 0.4, 1.0):
+        island._p = p
+        island.grab()
+        c, sc = eyes[-1]
+        h = island.island_rect().height()
+        assert c.x() == pytest.approx(cx, abs=0.5) and c.y() == pytest.approx(h / 2, abs=1)
+        assert sc == pytest.approx(h / di.COMPACT[1], abs=0.05)
+    assert eyes[-1][1] > eyes[0][1]  # proportionally larger when expanded
+    _enter(island)
+    _settle(island)
+    island.grab()
+    assert island.island_rect().size().toTuple() == di.HOVER and texts == []
+
+
+@pytest.mark.parametrize("state", di.STATES)
+def test_no_text_and_centered_eyes_in_every_state(island, monkeypatch, state):
+    eyes, texts = _spy(island, monkeypatch)
+    island.set_state(state)
+    _settle(island)
+    island.grab()
+    r = island.island_rect()
+    c, _ = eyes[-1]
+    assert texts == []
+    assert c.x() == pytest.approx(r.center().x(), abs=0.5) and c.y() == pytest.approx(r.height() / 2, abs=1)
+    if state in di.EXPAND_STATES:
+        assert r.size().toTuple() == di.HOVER  # one expanded size: no width jump between expanded states
+
+
+def test_expanded_state_change_keeps_size_and_has_no_text_api(island):
+    _enter(island)
+    _settle(island)
+    for state in ("done", "alert", "error", "idle"):
+        island.set_state(state)
+        assert island.island_rect().size().toTuple() == di.HOVER
+    assert not hasattr(di, "LABEL") and not hasattr(island, "_text_alpha")

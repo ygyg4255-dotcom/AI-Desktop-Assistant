@@ -1,5 +1,8 @@
 """Dynamic Island: a frameless top-center notch with two reactive eyes.
 
+One fixed-size translucent canvas; the black island is painted inside it (spring expand, eased
+collapse), so the window geometry never changes while animating.
+
 Runs in its own process (``python main.py --island <parent_pid>``) so the orchestrator stays
 Qt-free. It follows Altron by polling the ``status.json`` snapshot that ``hud_status`` already
 writes, so no thread in ``main.py`` ever touches Qt.
@@ -11,8 +14,8 @@ import sys
 import time
 
 import psutil
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtCore import (Property, QEasingCurve, QPointF, QPropertyAnimation, QRect, QRectF, Qt, QTimer)
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen, QRadialGradient, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
 from src.config.log import get_logger
@@ -20,11 +23,21 @@ from src.config.paths import runtime_file
 
 logger = get_logger(__name__)
 
-COMPACT = (150, 36)  # the capsule never resizes: state is shown by eye color only
+COMPACT = (150, 36)  # resting size
+HOVER = (210, 54)  # the single expanded size (hover / done / alert / error)
+CANVAS = (260, 54)  # the window is always this big; only the painted island changes
 RADIUS = 20
+R_EXPANDED = 26
 FPS_MS = 33
-DONE_MS = 2500  # green / red hold before fading back to white
+DONE_MS = 5000  # finished holds before fading back to white
+ERROR_MS = 8000
 HOLD_MS = 2500
+MIN_SHOW_MS = 600  # an expanded island stays at least this long (anti-flicker)
+COLLAPSE_MS = 340
+SPRING_MS = 16
+SUBSTEP = 1 / 240
+SPRING_RESPONSE, SPRING_DAMPING = 0.5, 0.72
+WASH_ALPHA = 55
 FADE = 0.15  # per-frame easing of the shown eye color
 POLL_MS = 250
 
@@ -36,6 +49,10 @@ EYE_COLOR = {"listening": BLUE, "thinking": BLUE, "executing": BLUE, "done": QCo
              "alert": QColor(255, 185, 70), "error": QColor("#EF4444")}
 _PHASE_TO_STATE = {"listening": "listening", "thinking": "thinking", "executing_tool": "executing",
                    "awaiting_approval": "alert", "error": "error"}
+EXPAND_STATES = {"alert", "done", "error"}
+INDIGO = QColor("#6366F1")
+WASH = {"listening": INDIGO, "thinking": INDIGO, "executing": BLUE, "alert": EYE_COLOR["alert"],
+        "done": EYE_COLOR["done"], "error": EYE_COLOR["error"]}
 LOOK = 4.0  # max eye travel toward the cursor, px
 EYE_GAP = 11  # eye offset from center
 
@@ -55,6 +72,24 @@ def state_for_phase(phase: str, previous: str) -> str:
     return _PHASE_TO_STATE.get(phase, previous)
 
 
+def spring_step(x: float, v: float, target: float, dt: float,
+                response: float = SPRING_RESPONSE, damping: float = SPRING_DAMPING):
+    """Damped spring (SwiftUI response/dampingFraction), sub-stepped at 1/240 s; dt is clamped."""
+    k = (2 * math.pi / response) ** 2
+    c = 4 * math.pi * damping / response
+    dt = max(0.0, min(dt, 1 / 15))
+    steps = max(1, math.ceil(dt / SUBSTEP - 1e-9)) if dt else 0
+    for _ in range(steps):
+        h = dt / steps
+        v += (k * (target - x) - c * v) * h
+        x += v * h
+    return x, v
+
+
+def spring_at_rest(x: float, v: float, target: float) -> bool:
+    return abs(x - target) < 0.01 and abs(v) < 0.05
+
+
 class DynamicIsland(QWidget):
     def __init__(self):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
@@ -62,6 +97,13 @@ class DynamicIsland(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.state = "idle"
+        self._p = 0.0  # 0 = compact, 1 = expanded
+        self._v = 0.0
+        self._expanded = False
+        self._expanded_at = 0.0
+        self._spring_t = 0.0
+        self._wash_a = 0.0
+        self._wash_color = QColor(INDIGO)
         self._shown = QColor(IDLE_COLOR)  # eased toward eye_color()
         self._hovered = False
         self._t0 = time.monotonic()
@@ -74,6 +116,13 @@ class DynamicIsland(QWidget):
         self._frame = QTimer(self, interval=FPS_MS, timeout=self._tick)
         self._blink = QTimer(self, singleShot=True, timeout=self._start_blink)
         self._revert = QTimer(self, singleShot=True, timeout=lambda: self.set_state("idle"))
+        self._spring = QTimer(self, interval=SPRING_MS, timeout=self._spring_tick)
+        self._min_show = QTimer(self, singleShot=True, timeout=self._collapse_if_unwanted)
+        self._collapse = QPropertyAnimation(self, b"progress", self, duration=COLLAPSE_MS, endValue=0.0)
+        curve = QEasingCurve(QEasingCurve.BezierSpline)  # cubic-bezier(0.45, 0, 0.2, 1): no overshoot
+        curve.addCubicBezierSegment(QPointF(0.45, 0), QPointF(0.2, 1), QPointF(1, 1))
+        self._collapse.setEasingCurve(curve)
+        self._collapse.finished.connect(lambda: self._apply_mask(self.island_rect()))
         app = QGuiApplication.instance()
         app.primaryScreenChanged.connect(self._watch_screen)
         self._screen = None
@@ -90,23 +139,93 @@ class DynamicIsland(QWidget):
         self.recenter()
 
     def _target_rect(self) -> QRect:
-        return notch_rect(self._screen.geometry(), COMPACT)
+        return notch_rect(self._screen.geometry(), CANVAS)
 
     def recenter(self, *_):
+        """The only place the geometry is set (startup / screen change), never during animation."""
         self.setGeometry(self._target_rect())
+        self._apply_mask(self.island_rect())
+
+    def island_rect(self) -> QRectF:
+        p = max(0.0, self._p)
+        fw, fh = HOVER
+        w = min(CANVAS[0], COMPACT[0] + (fw - COMPACT[0]) * p)
+        h = min(CANVAS[1], COMPACT[1] + (fh - COMPACT[1]) * p)
+        return QRectF((CANVAS[0] - w) / 2, 0, w, h)
+
+    def _apply_mask(self, rect: QRectF) -> None:
+        """Clicks outside the painted island fall through (OS hit-test, no polling, 0% idle CPU).
+        Only set at animation start (covering the whole motion) and at rest, never per frame."""
+        self.setMask(QRegion(rect.toAlignedRect()))
+
+    # ---- expand / collapse ----------------------------------------------------------------
+    def get_progress(self) -> float:
+        return self._p
+
+    def set_progress(self, value: float) -> None:
+        self._p = value
+        self.update()
+
+    progress = Property(float, get_progress, set_progress)
+
+    def set_expanded(self, on: bool) -> None:
+        self._expanded = on
+        if on:
+            self._collapse.stop()
+            self._v = 0.0
+            self._expanded_at = self._spring_t = time.monotonic()
+            self._apply_mask(QRectF(0, 0, *CANVAS))
+            self._spring.start()
+        else:
+            self._spring.stop()
+            self._apply_mask(self.island_rect())  # current rect covers the whole shrink
+            self._collapse.setStartValue(self._p)
+            self._collapse.start()
+        self.update()
+
+    def _spring_tick(self) -> None:
+        now = time.monotonic()
+        self._p, self._v = spring_step(self._p, self._v, 1.0, now - self._spring_t)
+        self._spring_t = now
+        if spring_at_rest(self._p, self._v, 1.0):
+            self._p, self._v = 1.0, 0.0
+            self._spring.stop()
+            self._apply_mask(self.island_rect())
+        self.update()
+
+    def _wants_expanded(self) -> bool:
+        return self._hovered or self.state in EXPAND_STATES
+
+    def _sync_expand(self) -> None:
+        if self._wants_expanded():
+            self._min_show.stop()
+            if not self._expanded:
+                self.set_expanded(True)
+        elif self._expanded:
+            left = MIN_SHOW_MS - (time.monotonic() - self._expanded_at) * 1000
+            if left > 0:
+                self._min_show.start(int(left) + 1)
+            else:
+                self.set_expanded(False)
+
+    def _collapse_if_unwanted(self) -> None:
+        if self._expanded and not self._wants_expanded():
+            self.set_expanded(False)
 
     def enterEvent(self, event):
         self._hovered = True
+        self._sync_expand()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         self._hovered = False
         self._look_target = QPointF(0, 0)
+        self._sync_expand()
         self._sync_frame_timer()
         super().leaveEvent(event)
 
     def mouseMoveEvent(self, event):
-        c = QPointF(self.rect().center())
+        c = self.island_rect().center()
         d = event.position() - c
         self._look_target = QPointF(max(-LOOK, min(LOOK, d.x() / 12)), max(-LOOK, min(LOOK, d.y() / 8)))
         self._sync_frame_timer()
@@ -121,6 +240,8 @@ class DynamicIsland(QWidget):
         self._revert.stop()
         if state == "done":
             hold_ms = DONE_MS
+        elif state == "error":
+            hold_ms = max(hold_ms, ERROR_MS)
         if hold_ms:
             self._revert.start(hold_ms)
         if state == "idle":
@@ -128,13 +249,14 @@ class DynamicIsland(QWidget):
         else:
             self._blink.stop()
         self._sync_frame_timer()
+        self._sync_expand()
         self.update()
 
     def _sync_frame_timer(self) -> None:
         """Repaint at ~30 FPS only while something moves, so idle costs nothing."""
         moving = (self.state in ANIMATED or time.monotonic() < self._blink_until
                   or (self._look_target - self._look).manhattanLength() > 0.05
-                  or self._shown != self.eye_color())
+                  or self._shown != self.eye_color() or self._wash_a != self._wash_target())
         if moving and not self._frame.isActive():
             self._frame.start()
         elif not moving:
@@ -153,8 +275,18 @@ class DynamicIsland(QWidget):
     def _tick(self) -> None:
         self._look += (self._look_target - self._look) * 0.3
         self._fade_color()
+        self._fade_wash()
         self._sync_frame_timer()
         self.update()
+
+    def _wash_target(self) -> float:
+        return float(WASH_ALPHA) if self.state in WASH else 0.0
+
+    def _fade_wash(self) -> None:
+        if self.state in WASH:
+            self._wash_color = QColor(WASH[self.state])
+        t = self._wash_target()
+        self._wash_a = t if abs(t - self._wash_a) <= 1 else self._wash_a + (t - self._wash_a) * FADE
 
     def _fade_color(self) -> None:
         t, c = self.eye_color(), self._shown
@@ -167,29 +299,39 @@ class DynamicIsland(QWidget):
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(0.5, -1, -0.5, -0.5)  # top border sits off-screen: flat, flush top
+        island = self.island_rect()
+        r = island.adjusted(0.5, -1, -0.5, -0.5)  # top border sits off-screen: flat, flush top
+        radius = min(RADIUS + (R_EXPANDED - RADIUS) * min(1.0, max(0.0, self._p)), r.height())
         path = QPainterPath()
         path.moveTo(r.left(), r.top())
         path.lineTo(r.right(), r.top())
-        path.lineTo(r.right(), r.bottom() - RADIUS)
-        path.quadTo(r.right(), r.bottom(), r.right() - RADIUS, r.bottom())
-        path.lineTo(r.left() + RADIUS, r.bottom())
-        path.quadTo(r.left(), r.bottom(), r.left(), r.bottom() - RADIUS)
+        path.lineTo(r.right(), r.bottom() - radius)
+        path.quadTo(r.right(), r.bottom(), r.right() - radius, r.bottom())
+        path.lineTo(r.left() + radius, r.bottom())
+        path.quadTo(r.left(), r.bottom(), r.left(), r.bottom() - radius)
         path.closeSubpath()
-        p.fillPath(path, QColor(18, 18, 28, 195))
-        p.setPen(QPen(QColor(255, 255, 255, 18), 3))  # soft inner glow
-        p.drawPath(path)
-        p.setPen(QPen(QColor(255, 255, 255, 70), 1))
+        p.fillPath(path, QColor("#000000"))
+        if self._wash_a >= 1:  # Alert Wash: soft glow rising from the bottom edge
+            p.setClipPath(path)
+            wash = QRadialGradient(QPointF(r.center().x(), r.bottom()), r.width() * 0.6)
+            c = self._wash_color
+            wash.setColorAt(0, QColor(c.red(), c.green(), c.blue(), int(self._wash_a)))
+            wash.setColorAt(1, QColor(c.red(), c.green(), c.blue(), 0))
+            p.fillRect(r, wash)
+            p.setClipping(False)
+        p.setPen(QPen(QColor(255, 255, 255, 23), 1))  # rgba(255,255,255,0.09)
+        p.setBrush(Qt.NoBrush)
         p.drawPath(path)
 
-        self._paint_eyes(p, r.center())
+        sc = r.height() / COMPACT[1]  # eyes scale with the animated island
+        self._paint_eyes(p, r.center(), sc)
         p.end()
 
     def eye_color(self) -> QColor:
         """Target color of the current state."""
         return QColor(EYE_COLOR.get(self.state, IDLE_COLOR))
 
-    def _paint_eyes(self, p: QPainter, center: QPointF) -> None:
+    def _paint_eyes(self, p: QPainter, center: QPointF, sc: float = 1.0) -> None:
         t = time.monotonic() - self._t0
         color = self._shown
         w, h, glow = 8.0, 14.0, 0.55
@@ -205,7 +347,7 @@ class DynamicIsland(QWidget):
         if self.state == "idle" and time.monotonic() < self._blink_until:
             h = 2.0
 
-        gap = EYE_GAP
+        w, h, gap = w * sc, h * sc, EYE_GAP * sc
         for dx in (-gap, gap):
             c = center + QPointF(dx, 0) + offset
             r = max(w, h) * 0.7
@@ -216,18 +358,19 @@ class DynamicIsland(QWidget):
             p.setBrush(halo)
             p.drawEllipse(c, r, r)
             if self.state == "done":  # happy ^ ^ arcs
-                arc = QPainterPath(c + QPointF(-5, 3))
-                arc.quadTo(c + QPointF(0, -6), c + QPointF(5, 3))
+                arc = QPainterPath(c + QPointF(-5 * sc, 3 * sc))
+                arc.quadTo(c + QPointF(0, -6 * sc), c + QPointF(5 * sc, 3 * sc))
                 p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(color, 2.4, Qt.SolidLine, Qt.RoundCap))
+                p.setPen(QPen(color, 2.4 * sc, Qt.SolidLine, Qt.RoundCap))
                 p.drawPath(arc)
                 continue
             p.setBrush(color)
             p.drawEllipse(c, w / 2, h / 2)
 
     def closeEvent(self, event):
-        for timer in (self._frame, self._blink, self._revert):
+        for timer in (self._frame, self._blink, self._revert, self._spring, self._min_show):
             timer.stop()
+        self._collapse.stop()
         super().closeEvent(event)
 
 
@@ -275,7 +418,7 @@ class StatusFollower:
         if phase != self._phase:
             self._phase = phase
             state = state_for_phase(phase, self.island.state)
-            self.island.set_state(state, hold_ms=HOLD_MS if state == "error" else 0)
+            self.island.set_state(state, hold_ms=ERROR_MS if state == "error" else 0)
         if last_log != self._last_log:
             self._last_log = last_log
 
