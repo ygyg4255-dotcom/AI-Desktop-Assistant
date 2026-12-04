@@ -27,7 +27,7 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from src.config.log import get_logger
 from src.security import pin as pin_mod
@@ -66,7 +66,13 @@ FORBIDDEN_CHANNEL = "forbidden_channel"
 PIN_REQUIRED = "pin_required"  # resolve(approve=True) while a PIN is configured
 WRONG_PIN = "wrong_pin"
 LOCKED = "locked"  # too many wrong PINs: request denied
+PIN_LOCKED_OUT = "pin_locked"  # process-wide lockout active: nothing was verified
 MAX_PIN_ATTEMPTS = 3
+# Process-wide limit shared by /approve, Telegram and /config/pin: after PIN_FAIL_LIMIT wrong PINs in a
+# row everyone is locked out, 30 s then doubling per further lockout up to 15 min. A correct PIN resets it.
+PIN_FAIL_LIMIT = 5
+PIN_LOCKOUT_BASE = 30.0
+PIN_LOCKOUT_MAX = 900.0
 
 
 # Session trust: after a PIN-verified approval of one of these, the same kind of interactive,
@@ -247,6 +253,11 @@ class ApprovalManager:
         # Read live on every call so setting/disabling the PIN needs no restart.
         self._pin_hash = pin_hash or (lambda: pin_mod.configured_hash())
         self._lock = threading.RLock()
+        # Dedicated lock: PBKDF2 runs under it, so wrong-PIN floods never block approvals on self._lock.
+        self._pin_lock = threading.Lock()
+        self._pin_fails = 0
+        self._pin_lockouts = 0
+        self._pin_locked_until = 0.0
         self._trust_until = 0.0
         self._trust_hash: Optional[str] = None
         self._requests: Dict[str, ApprovalRequest] = {}
@@ -291,6 +302,25 @@ class ApprovalManager:
             return False
         return self._trust_hash is None or hmac.compare_digest(
             self._trust_hash, args_hash(tool_name, {k: v for k, v in tool_input.items() if not str(k).startswith("_")}))
+
+    def check_pin(self, pin: Any, stored: Optional[str] = None) -> Tuple[bool, float]:
+        """Atomic lockout check + verify + failure count. Returns (ok, seconds_locked); locked => never ok."""
+        stored = stored or self._pin_hash()
+        with self._pin_lock:
+            now = self._clock()
+            if now < self._pin_locked_until:
+                return False, self._pin_locked_until - now
+            if pin_mod.verify_pin(pin, stored):
+                self._pin_fails = self._pin_lockouts = 0
+                return True, 0.0
+            self._pin_fails += 1
+            if self._pin_fails >= PIN_FAIL_LIMIT:
+                self._pin_fails = 0
+                wait = min(PIN_LOCKOUT_BASE * 2 ** self._pin_lockouts, PIN_LOCKOUT_MAX)
+                self._pin_lockouts += 1
+                self._pin_locked_until = now + wait
+                return False, wait
+            return False, 0.0
 
     def _notify(self, event: str, req: ApprovalRequest) -> None:
         if event == "resolved" and req.status in (DENIED, EXPIRED):
@@ -414,7 +444,13 @@ class ApprovalManager:
                 return ResolveResult(ALREADY_USED, req)
             if via not in req.approver_channels:
                 return ResolveResult(FORBIDDEN_CHANNEL, req)
-            if pin_mod.verify_pin(pin, stored):
+        ok, locked_for = self.check_pin(pin, stored)  # slow PBKDF2: outside self._lock
+        with self._lock:
+            if req.status != PENDING:  # resolved or expired while we were hashing
+                return ResolveResult(ALREADY_USED, req)
+            if locked_for:
+                return ResolveResult(PIN_LOCKED_OUT, req, 0)
+            if ok:
                 req.status, req.resolved_via = APPROVED, via
                 outcome, left = APPROVED, None
             else:

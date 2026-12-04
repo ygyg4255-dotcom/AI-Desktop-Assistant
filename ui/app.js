@@ -2,9 +2,14 @@
 (function () {
   'use strict';
 
-  // Per-launch HUD auth token, injected by ui_server.py into index.html.
-  const tokenMeta = document.querySelector('meta[name="hud-token"]');
-  const HUD_TOKEN = tokenMeta ? tokenMeta.getAttribute('content') : '';
+  // Per-launch HUD auth token: handed over in the URL fragment (#token=...), never served by the
+  // server. Kept in sessionStorage so reloads work, and stripped from the address bar immediately.
+  const fragToken = new URLSearchParams(location.hash.slice(1)).get('token');
+  if (fragToken) {
+    sessionStorage.setItem('hud-token', fragToken);
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+  const HUD_TOKEN = sessionStorage.getItem('hud-token') || '';
 
   // DOM Elements
   const clockEl = document.getElementById('hud-clock');

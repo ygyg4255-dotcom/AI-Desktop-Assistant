@@ -4,6 +4,7 @@ import logging
 import pytest
 
 import ui_server
+from src.agent.approvals import ApprovalManager
 from src.config import settings as settings_mod
 from src.security import pin as pin_mod
 
@@ -21,8 +22,8 @@ def hud(monkeypatch, tmp_path):
     monkeypatch.setenv("APPROVAL_PIN_HASH", "")  # undone on teardown; update_env_file writes os.environ
     settings_mod.invalidate_config_cache()
     monkeypatch.setattr(ui_server, "_HUD_PORT", 5000)
-    monkeypatch.setitem(ui_server._PIN_FAILS, "count", 0)
-    monkeypatch.setitem(ui_server._PIN_FAILS, "until", 0.0)
+    monkeypatch.setattr(ui_server, "_APPROVAL_MANAGER", None)
+    monkeypatch.setattr(ui_server, "_FALLBACK_PIN_GATE", ApprovalManager())  # fresh global lockout state
     c = ui_server.flask_app.test_client()
 
     class H:
@@ -101,7 +102,7 @@ def test_set_when_already_set_is_refused(hud):
 
 def test_wrong_current_pin_locks_out_after_five(hud):
     hud.pin(action="set", new_pin=OLD)
-    assert [hud.pin(action="disable", current_pin="0000").status_code for _ in range(5)] == [403] * 5
+    assert [hud.pin(action="disable", current_pin="0000").status_code for _ in range(5)] == [403] * 4 + [429]  # 5th trips the lock
     assert hud.pin(action="disable", current_pin=OLD).status_code == 429  # even the right PIN waits
     assert pin_mod.verify_pin(OLD, stored())
 

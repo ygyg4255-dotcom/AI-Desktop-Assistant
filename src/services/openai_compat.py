@@ -5,7 +5,9 @@ Anthropic-style payload (system / messages / tools) and returns ``{"content": [t
 blocks], "stop_reason", "usage"}``. Anthropic itself stays on ``AIClient`` (prompt caching).
 """
 
+import ipaddress
 import json
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -38,6 +40,25 @@ def validate_base_url(provider: str, url: str) -> Optional[str]:
         p = urlparse(url or "")
         if not (p.hostname and (p.scheme == "https" or is_loopback_url(url))):
             return "Custom base URL must be https:// (or a loopback http:// URL)"
+    return None
+
+
+def private_target_error(url: str) -> Optional[str]:
+    """Error if a non-loopback custom host resolves to a private / link-local / reserved address (SSRF).
+
+    shortcut: resolve-then-connect leaves a DNS-rebinding window; pin the IP if this ever fronts untrusted input.
+    """
+    host = urlparse(url or "").hostname
+    if not host or is_loopback_url(url):
+        return None
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return None  # unresolvable: the connection itself will fail
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if not ip.is_global:
+            return "Custom base URL resolves to a private or link-local address"
     return None
 
 

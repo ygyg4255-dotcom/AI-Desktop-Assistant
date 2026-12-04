@@ -530,6 +530,8 @@ class TelegramApprovalBridge:
             self._say(f"الرمز السري غير صحيح. المحاولات المتبقية: {res.attempts_left}.")
         elif res.outcome == "locked":
             self._say("تجاوزت عدد المحاولات المسموح بها. تم رفض الطلب.")
+        elif res.outcome == "pin_locked":
+            self._say("تم قفل التحقق من الرمز السري مؤقتاً بسبب محاولات خاطئة كثيرة. حاول لاحقاً.")
         else:
             self._say("هذا الطلب لم يعد قيد الانتظار.")
         return True

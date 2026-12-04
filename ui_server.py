@@ -29,7 +29,8 @@ from src.config.settings import (
     PROVIDER_ENV, get_active_config_dict, get_config_value, get_provider_config, is_masked_key, save_ai_config, update_env_file,
 )
 from src.security import pin as pin_mod
-from src.services.openai_compat import OpenAICompatClient, validate_base_url
+from src.agent.approvals import ApprovalManager
+from src.services.openai_compat import OpenAICompatClient, private_target_error, validate_base_url
 from src.config.health import check_config
 from src.config.version import __version__
 from src.services.service_health import approval_view, effective_phase, get_services
@@ -43,7 +44,6 @@ UI_DIR = BASE_DIR / "ui"
 
 # Per-launch secret, delivered only inside the served index.html.
 _HUD_TOKEN: str = secrets.token_urlsafe(32)
-_TOKEN_PLACEHOLDER = "__HUD_TOKEN__"
 # Port the server is bound to; set by start_hud_server (used for Host checks).
 _HUD_PORT: int = 5000
 
@@ -243,7 +243,8 @@ def _validate_config_payload(data: Dict[str, Any]) -> Optional[str]:
 @flask_app.route("/index.html")
 def index():
     html = (UI_DIR / "index.html").read_text(encoding="utf-8")
-    resp = Response(html.replace(_TOKEN_PLACEHOLDER, _HUD_TOKEN), mimetype="text/html")
+    # M-5: the token is never served; the launcher passes it in the URL fragment (not sent to the server).
+    resp = Response(html, mimetype="text/html")
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -305,8 +306,16 @@ def test_config_route():
     model = data.get("model", "").strip() or stored["model"]
     api_key = data.get("api_key", "").strip()
     # Masked or empty key: test the stored one for THIS provider (canonical precedence, settings.py).
+    supplied_url = data.get("base_url", "").strip()
     if is_masked_key(api_key):
+        # M-7: a stored custom key is only ever sent to the stored base_url.
+        if provider == "custom" and supplied_url.rstrip("/") != (stored["base_url"] or "").rstrip("/"):
+            return _error(400, "re-enter the API key to test a different base URL")
         api_key = stored["api_key"]
+    if provider == "custom":
+        ssrf = private_target_error(supplied_url or stored["base_url"])
+        if ssrf:
+            return _error(400, ssrf)
 
     try:
         if provider == "anthropic":
@@ -354,7 +363,7 @@ _APPROVE_STATUS = {
     "approved": 200, "denied": 200,
     "expired": 409, "already_used": 409,
     "hash_mismatch": 409, "forbidden_channel": 403, "unknown": 404,
-    "pin_required": 428, "wrong_pin": 403, "locked": 423, "no_pin": 409,
+    "pin_required": 428, "wrong_pin": 403, "pin_locked": 429, "locked": 423, "no_pin": 409,
 }
 
 
@@ -437,8 +446,7 @@ def scheduled_delete_route(task_id: int):
     return jsonify({"status": "ok"})
 
 
-# Brute-force guard for the settings PIN endpoint: 5 wrong current PINs lock it for 60 s.
-_PIN_FAILS = {"count": 0, "until": 0.0}
+_FALLBACK_PIN_GATE = ApprovalManager()  # only used when no manager is wired (tests)
 
 
 @flask_app.route("/config/pin", methods=["POST"])
@@ -458,14 +466,11 @@ def config_pin_route():
     if action in ("set", "change") and not pin_mod.valid_pin_format(new):
         return _error(400, f"PIN must be {pin_mod.PIN_MIN_LEN}-{pin_mod.PIN_MAX_LEN} printable characters")
     if action != "set":
-        if time.monotonic() < _PIN_FAILS["until"]:
-            return _error(429, "too many wrong PINs, try again in a minute")
-        if not pin_mod.verify_pin(current, stored):
-            _PIN_FAILS["count"] += 1
-            if _PIN_FAILS["count"] >= 5:
-                _PIN_FAILS.update(count=0, until=time.monotonic() + 60)
+        ok, locked_for = (_APPROVAL_MANAGER or _FALLBACK_PIN_GATE).check_pin(current, stored)  # shared global lockout
+        if locked_for:
+            return _error(429, f"too many wrong PINs, try again in {int(locked_for) + 1} s")
+        if not ok:
             return _error(403, "wrong current PIN")
-        _PIN_FAILS["count"] = 0
 
     try:
         update_env_file({"APPROVAL_PIN_HASH": None if action == "disable" else pin_mod.hash_pin(new)})
@@ -553,7 +558,7 @@ def start_hud_server(
     if open_browser:
         def _open():
             time.sleep(0.8)
-            open_hud_window(f"http://{host}:{actual_port}")
+            open_hud_window(f"http://{host}:{actual_port}/#token={_HUD_TOKEN}")
         threading.Thread(target=_open, daemon=True).start()
 
     logger.info("Radar interface online at http://%s:%d", host, actual_port)

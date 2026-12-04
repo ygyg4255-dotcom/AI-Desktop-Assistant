@@ -46,11 +46,10 @@ def test_wrong_token_401(client):
     assert resp.status_code == 401
 
 
-def test_token_only_in_index_page(client):
+def test_token_never_served(client):
     page = client.get("/", base_url=BASE)
     assert page.status_code == 200
-    assert ui_server._HUD_TOKEN in page.get_data(as_text=True)
-    assert "__HUD_TOKEN__" not in page.get_data(as_text=True)
+    assert ui_server._HUD_TOKEN not in page.get_data(as_text=True)
     status = client.get("/status", base_url=BASE, headers=auth())
     assert ui_server._HUD_TOKEN not in status.get_data(as_text=True)
 
