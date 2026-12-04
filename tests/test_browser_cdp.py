@@ -30,7 +30,7 @@ def env():
     browser.is_connected.return_value = True
     pw = MagicMock()
     pw.chromium.connect_over_cdp.return_value = browser
-    with patch("playwright.sync_api.sync_playwright") as sp:
+    with patch("playwright.sync_api.sync_playwright") as sp, patch("src.agent.tools.web._check_fetch_url"):  # no DNS (L-5)
         sp.return_value.start.return_value = pw
         svc = bs.BrowserService()
         yield svc, pages, browser, pw

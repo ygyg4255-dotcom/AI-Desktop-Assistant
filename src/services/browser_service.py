@@ -346,6 +346,12 @@ class BrowserService:
 
     def _open_url(self, url, new_tab):
         url = normalize_url(url)
+        if url != "about:blank":
+            from src.agent.tools.web import _check_fetch_url  # L-5: same SSRF rules as web_fetch
+            try:
+                _check_fetch_url(url)
+            except ValueError as e:
+                raise BrowserError(str(e)) from e
         browser = self._connect()
         if not browser.contexts:
             raise BrowserError("The browser has no open window to use")
@@ -364,6 +370,12 @@ class BrowserService:
                 if type(e).__name__ != "TimeoutError":
                     raise
                 warning = f"The page was still loading after {_GOTO_TIMEOUT_MS // 1000}s; the tab is open"
+        if url != "about:blank":
+            try:  # redirects: a public URL may have bounced to loopback/LAN
+                _check_fetch_url(page.url)
+            except ValueError as e:
+                page.goto("about:blank")
+                raise BrowserError(f"Redirected to a blocked address: {e}") from e
         page.bring_to_front()
         out = {"ok": True, "url": page.url, "title": page.title()}
         if warning:

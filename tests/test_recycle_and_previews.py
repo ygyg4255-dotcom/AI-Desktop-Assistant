@@ -14,10 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_describe_action_plain_language():
     assert describe_action("file_delete", {"path": "~/Desktop/test.py"}) == "Move `test.py` from Desktop to Recycle Bin"
     assert describe_action("power_control", {"action": "restart"}) == "Restart the PC"
-    assert describe_action("terminal_execute", {"command": "Get-Process", "summary": "List running programs"}) == "List running programs"
+    assert describe_action("terminal_execute", {"command": "Get-Process", "summary": "List running programs"}) == (
+        "Command: Get-Process\nModel's summary (unverified): List running programs")
     fb = describe_action("terminal_execute", {"command": "x" * 200})
-    assert fb.startswith("Run a terminal command: ") and len(fb) < 120
-    assert describe_action("claude_code_run", {"prompt": "build a todo app"}).startswith("Run a coding task")
+    assert fb.startswith("Command: ") and len(fb) < 320  # L-4: the real command, capped at 300
+    assert describe_action("claude_code_run", {"prompt": "build a todo app"}).startswith("Coding task: build")
 
 
 def _req(tool, args):
@@ -29,14 +30,14 @@ def test_telegram_shows_summary_not_raw_args():
     code = "Get-ChildItem C:\\secret | Remove-Item -Recurse"
     text = TelegramApprovalBridge.request_text(
         _req("terminal_execute", {"command": code, "summary": "Delete the temp folder"}))
-    assert "terminal_execute" not in text
-    assert "Args:" not in text and "Remove-Item" not in text
+    assert "terminal_execute" not in text and "Args:" not in text
+    assert "Remove-Item" in text and "Delete the temp folder" in text  # L-4: the Telegram owner sees the real command
 
 
 def test_hud_view_has_summary_and_technical_details():
     req = _req("terminal_execute", {"command": "dir", "summary": "List files"})
     view = req.public_view(0)
-    assert view["summary"] == "List files" and "dir" in view["args_preview"]
+    assert view["summary"].startswith("Command: dir") and "List files" in view["summary"] and "dir" in view["args_preview"]
     js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
     assert "Show technical details" in js and "createElement('details')" in js
 

@@ -33,6 +33,9 @@ LOG_BACKUPS = 3
 _BOT_TOKEN_RE = re.compile(r"bot\d{5,}:[A-Za-z0-9_-]{20,}")
 _BARE_BOT_TOKEN_RE = re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{30,}")
 _ANTHROPIC_KEY_RE = re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}")
+_OPENAI_KEY_RE = re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}")
+_GOOGLE_API_KEY_RE = re.compile(r"\bAIza[A-Za-z0-9_-]{30,}")
+_BEARER_RE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}")
 _GROQ_KEY_RE = re.compile(r"gsk_[A-Za-z0-9_-]{8,}")
 
 # Google OAuth: access token (ya29.), refresh token (1//), client secret (GOCSPX-)
@@ -57,7 +60,10 @@ def redact_secrets(text: object, *tokens: Optional[str]) -> str:
     out = _BOT_TOKEN_RE.sub("bot<redacted>", out)
     out = _BARE_BOT_TOKEN_RE.sub("<redacted>", out)
     out = _ANTHROPIC_KEY_RE.sub("sk-ant-<redacted>", out)
+    out = _OPENAI_KEY_RE.sub("sk-<redacted>", out)
+    out = _GOOGLE_API_KEY_RE.sub("AIza<redacted>", out)
     out = _GROQ_KEY_RE.sub("gsk_<redacted>", out)
+    out = _BEARER_RE.sub("Bearer <redacted>", out)
     out = _GOOGLE_OAUTH_RE.sub("<redacted-google-oauth>", out)
     return _INLINE_CRED_RE.sub(r"\1<redacted>", out)
 

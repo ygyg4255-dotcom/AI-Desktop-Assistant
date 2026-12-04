@@ -168,6 +168,9 @@ def is_masked_key(key: str) -> bool:
 
 def update_env_file(updates: Dict[str, Optional[str]], env_path: Optional[Path] = None) -> None:
     """Persist ``updates`` to .env and os.environ; a value of None removes that key."""
+    for k, v in updates.items():
+        if any(c in str(v or "") + k for c in "\r\n"):
+            raise ValueError(f"Line breaks are not allowed in .env values ({k})")
     if env_path is None:
         env_path = resolve_env_path()
     lines = []
@@ -190,13 +193,13 @@ def update_env_file(updates: Dict[str, Optional[str]], env_path: Optional[Path] 
             if k in updates:
                 keys_written.add(k)
                 if updates[k] is not None:
-                    new_lines.append(f"{k}={updates[k]}\n")
+                    new_lines.append(f"{k}={_format_env_value(updates[k])}\n")
                 continue
         new_lines.append(line)
 
     for k, v in updates.items():
         if k not in keys_written and v is not None:
-            new_lines.append(f"{k}={v}\n")
+            new_lines.append(f"{k}={_format_env_value(v)}\n")
 
     try:
         env_path.parent.mkdir(parents=True, exist_ok=True)

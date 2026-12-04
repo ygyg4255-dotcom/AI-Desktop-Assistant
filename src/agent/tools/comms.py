@@ -24,11 +24,11 @@ def _telegram_credentials() -> tuple:
     return get_config_value("TELEGRAM_BOT_TOKEN"), get_config_value("TELEGRAM_CHAT_ID")
 
 
-def handle_create_and_send_pdf(params: Dict[str, Any]) -> ToolResult:
+def handle_create_and_send_pdf(params: Dict[str, Any], approved: bool = False) -> ToolResult:
     """Generate a clean styled PDF supporting Arabic/English and deliver to Desktop + Telegram."""
     title = params.get("title", "Report").strip() or "Report"
     content = params.get("content", "").strip()
-    filename = params.get("filename", "report.pdf").strip() or "report.pdf"
+    filename = Path(params.get("filename", "report.pdf").strip() or "report.pdf").name or "report.pdf"  # L-1: no dirs
     if not filename.lower().endswith(".pdf"):
         filename += ".pdf"
     send_to_phone = bool(params.get("send_to_phone", True))
@@ -40,6 +40,11 @@ def handle_create_and_send_pdf(params: Dict[str, Any]) -> ToolResult:
         desktop_dir = get_desktop_dir()
         desktop_dir.mkdir(parents=True, exist_ok=True)
         out_path = desktop_dir / filename
+        if out_path.resolve().parent != desktop_dir.resolve():
+            return ToolResult(success=False, output=None, error="PDF must be saved directly on the Desktop")
+        if out_path.exists() and not approved:
+            return ToolResult(success=False, output=None, requires_permission=True, is_dangerous=True,
+                              permission_message=f"Overwrite existing PDF: {filename}")
 
         # Determine if Arabic script is dominant or present
         is_arabic = any('؀' <= ch <= 'ۿ' or 'ݐ' <= ch <= 'ݿ' for ch in (title + content))
@@ -384,7 +389,6 @@ def _find_contact_element_uia(hwnd: int, win_left: int, win_width: int, recipien
     ps_file = Path("inspect_wa_contact.ps1")
     out_file = Path("inspect_wa_contact_out.json")
     out_resolved = str(out_file.resolve()).replace("\\", "\\\\").replace("'", "''")
-    safe_rec = recipient.replace("'", "''")
 
     ps_script = f"""[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;
 $OutputEncoding = [System.Text.Encoding]::UTF8;
@@ -408,7 +412,7 @@ if ($targetWin) {{
             if ($name -and $rect -and $rect.Width -gt 0 -and $rect.Height -gt 0) {{
                 if ($rect.Left -lt $maxLeft) {{
                     if ($ct -match '(?i)ListItem|DataItem|Button|Text') {{
-                        if ($name -match [regex]::Escape('{safe_rec}')) {{
+                        if ($name -match [regex]::Escape($env:ALTRON_WA_RECIPIENT)) {{
                             $foundItem = @{{
                                 Left = $rect.Left
                                 Top = $rect.Top
@@ -434,6 +438,7 @@ if ($foundItem) {{
         ps_file.write_text(ps_script, encoding="utf-8")
         subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ps_file)],
+            env={**os.environ, "ALTRON_WA_RECIPIENT": recipient},  # NV-2: never interpolated into the script
             capture_output=True,
             timeout=8,
             text=True,

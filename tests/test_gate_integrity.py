@@ -94,7 +94,7 @@ def test_resumed_steps_after_an_approved_download_stay_untrusted(tmp_path):
     ex._approval_response("terminal_execute", {"command": "curl https://x.example"},
                           ToolResult(success=False, output=None, requires_permission=True, permission_message="m"),
                           "download x then open it", [], more_steps=True)
-    assert ex._resume_ctx["taint"] == (True, True)
+    assert next(iter(ex._resume_ctx.values()))["taint"] == (True, True)
 
 
 # -- H-2: web_fetch cannot carry data out once the turn read untrusted content -------------

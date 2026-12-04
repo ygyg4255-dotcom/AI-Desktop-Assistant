@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from src.config.log import get_logger
+from src.config.log import get_logger, redact_secrets
 from src.security import pin as pin_mod
 
 logger = get_logger(__name__)
@@ -117,6 +117,14 @@ def _where(path: Any) -> tuple:
     return name, ("" if parent in ("", "~", ".") else parent)
 
 
+def _command_card(tool_name: str, a: Dict[str, Any], head: str, said_label: str) -> str:
+    """L-4: the real command (<=300 chars) leads; the model's own summary is labelled and comes after."""
+    text = " ".join(str(a.get("command") or a.get("prompt") or "").split())
+    said = " ".join(str(a.get("summary") or "").split())
+    out = f"{head}: {redact_secrets(text[:300])}{'…' if len(text) > 300 else ''}" if text else head
+    return f"{out}\n{said_label}: {said[:150]}" if said else out
+
+
 def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") -> str:
     """Plain-language one-line description of a gated call (no raw args or code)."""
     a = args or {}
@@ -149,12 +157,8 @@ def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") ->
         inner = describe_action(str(a.get("action_name") or ""), a.get("action_args") or {}, "Run a tool")
         return f"Schedule for {a.get('run_at_or_delay', 'later')}: {inner}"
     if tool_name in ("terminal_execute", "claude_code_run"):
-        said = " ".join(str(a.get("summary") or "").split())
-        if said:
-            return said[:200]
-        text = " ".join(str(a.get("command") or a.get("prompt") or "").split())
-        what = "Run a terminal command" if tool_name == "terminal_execute" else "Run a coding task"
-        return f"{what}: {text[:80]}{'…' if len(text) > 80 else ''}" if text else what
+        return _command_card(tool_name, a, "Command" if tool_name == "terminal_execute" else "Coding task",
+                             "Model's summary (unverified)")
     return fallback or f"Run {tool_name}"
 
 
@@ -181,10 +185,8 @@ def describe_action_ar(tool_name: str, args: Dict[str, Any], fallback: str = "")
         return f"إرسال بريد إلكتروني إلى {a.get('to', '؟')}"
     if tool_name == "gmail_trash":
         return "نقل رسالة بريد إلى سلة المهملات"
-    if tool_name == "terminal_execute":
-        return "تنفيذ أمر على الجهاز"
-    if tool_name == "claude_code_run":
-        return "تنفيذ مهمة برمجية"
+    if tool_name in ("terminal_execute", "claude_code_run"):
+        return _command_card(tool_name, a, "الأمر" if tool_name == "terminal_execute" else "المهمة", "ملخص النموذج (غير موثّق)")
     return fallback or "تنفيذ إجراء على الجهاز"
 
 

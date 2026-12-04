@@ -48,6 +48,9 @@ def handle_cancel_reminder(params: Dict[str, Any]) -> ToolResult:
 # then, and the approval is stored with the task. Firing never speaks.
 # ---------------------------------------------------------------------------
 
+_UNSCHEDULABLE = frozenset({"gui_click", "gui_scroll", "window_control", "network_control", "clipboard_manager"})
+
+
 def _schedule_gate(name: str, args: Dict[str, Any]) -> tuple:
     """(error, needs_approval) for scheduling tool ``name``. Only SAFE tools, power_control and
     DANGEROUS tools (approval at scheduling time) can be deferred; CONDITIONAL ones cannot."""
@@ -58,7 +61,10 @@ def _schedule_gate(name: str, args: Dict[str, Any]) -> tuple:
     if name == "power_control":
         return None, needs_approval_power_control(str(args.get("action", "")))
     # Unattended at fire time, so these always ask when scheduled (they auto-run only when the user is present).
-    if name in gate.DANGEROUS_TOOLS or name in ("terminal_execute", "file_write", "file_copy", "gui_type", "gui_hotkey"):
+    if name in _UNSCHEDULABLE:  # L-10: would act on whatever is on screen at fire time
+        return f"The tool {name!r} cannot be scheduled.", False
+    if name in gate.DANGEROUS_TOOLS or name in ("terminal_execute", "file_write", "file_copy", "gui_type", "gui_hotkey",
+                                                "create_and_send_pdf"):
         return None, True
     if name in gate.SAFE_TOOLS:
         return None, False

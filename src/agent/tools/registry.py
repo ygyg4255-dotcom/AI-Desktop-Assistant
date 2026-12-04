@@ -411,7 +411,8 @@ def create_default_registry() -> ToolRegistry:
             ToolParameter("send_to_phone", "boolean", "Whether to deliver the PDF to Telegram (default True)", required=False, default=True)
         ],
         handler=handle_create_and_send_pdf,
-        requires_permission=False
+        requires_permission=True,
+        is_dangerous=True
     ))
 
     registry.register(Tool(

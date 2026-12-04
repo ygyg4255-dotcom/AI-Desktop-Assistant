@@ -8,7 +8,7 @@ import platform
 import re
 from pathlib import Path
 from src.config.log import redact_secrets
-from src.agent.permissions import needs_approval_file_open, needs_approval_file_copy, needs_approval_file_read, needs_approval_file_write, needs_approval_terminal_command
+from src.agent.permissions import is_sensitive_path, needs_approval_file_open, needs_approval_file_copy, needs_approval_file_read, needs_approval_file_write, needs_approval_terminal_command
 from src.config.paths import KNOWN_FOLDER_NAMES, get_desktop_dir, get_known_folder, is_network_path, reject_network_path
 from src.agent.tools.base import ToolResult
 
@@ -283,6 +283,19 @@ def handle_file_restore(params: Dict[str, Any]) -> ToolResult:
                                             "message": f"Restored '{name}' to its original location"})
 
 
+def _dir_has_sensitive(src: Path, limit: int = 20000) -> bool:
+    """True if a directory source is, or contains, a sensitive path (L-3: copying ~ or AppData)."""
+    try:
+        if not src.is_dir():
+            return False
+        for n, (root, dirs, files) in enumerate(os.walk(src)):
+            if n > limit or any(is_sensitive_path(os.path.join(root, x)) for x in (*dirs, *files)):
+                return True  # too big to prove clean: ask
+    except OSError:
+        return True
+    return False
+
+
 def handle_file_copy(params: Dict[str, Any], approved: bool = False) -> ToolResult:
     """Handle file or directory copy - requires permission (can overwrite files)."""
     src_str = params.get("source", "")
@@ -293,7 +306,8 @@ def handle_file_copy(params: Dict[str, Any], approved: bool = False) -> ToolResu
 
     _s, _d = resolve_user_path(src_str), resolve_user_path(dst_str)
     _target = _d / _s.name if _d.is_dir() else _d  # where the copy would land
-    if not approved and needs_approval_file_copy(str(_s), str(_target), _target.exists()):
+    if not approved and (needs_approval_file_copy(str(_s), str(_target), _target.exists())
+                         or _dir_has_sensitive(_s)):
         return ToolResult(
             success=False,
             output=None,

@@ -6,6 +6,9 @@ import time
 from typing import Any, Dict, Optional
 
 
+_SHOT_WORDS = {"screenshot", "screen", "take", "capture", "grab", "a", "the", "my", "send", "please", "me", "shot"}
+
+
 def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
     """Match direct system control and YouTube commands to bypass LLM latency."""
     if not prompt:
@@ -274,10 +277,9 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
                 }
 
             # Check for volume (e.g. "volum 33", "volume 33", "vol 33", "sound 33", "صوت 33", "الصوت 33")
-            is_vol = (
+            is_vol = len(tokens) <= 4 and (  # L-8: "I found 100 files" must not set the volume
                 any(t in {"vol", "volume", "volum", "voulme", "volue", "volumn", "sound", "audio"} for t in tokens) or
                 any(_fuzzy_token(t, "volume", 0.72) for t in tokens) or
-                any(_fuzzy_token(t, "sound", 0.75) for t in tokens) or
                 ar_vol
             )
             if is_vol:
@@ -384,18 +386,17 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
     }
     negated = bool(re.search(r"\b(?:no|not|dont|don't|without|never)\b|(?:^|\s)(?:لا|ما|بدون|مو|مش)\s", clean_p_norm.lower()))
     # Compound requests ("turn on bluetooth AND send a screenshot") must reach the LLM, not drop half.
-    compound = len(tokens) > 5 or bool(set(norm_ar.split()) & {"و", "ثم", "and", "then", "after", "بعدين"})
+    compound = len(tokens) > 4 or bool(set(norm_ar.split()) & {"و", "ثم", "and", "then", "after", "بعدين"})
     is_screen_cap = not negated and not compound and (
-        clean_p_norm in screen_cap_en or
-        ("screenshot" in clean_p_norm) or
-        ("screen" in tokens and any(t in tokens for t in ("capture", "take", "grab"))) or
+        # L-8: whole words only, every word a known filler ("delete old screenshots" -> LLM)
+        (bool({"screenshot", "screen"} & set(tokens)) and set(tokens) <= _SHOT_WORDS) or
         any(w in norm_ar for w in {"صور الشاشه", "صور الشاشة", "لقطه شاشه", "لقطة شاشة", "صوره للشاشه", "صورة للشاشة", "صور شاشتي", "سكرين شوت", "سكرينشوت"})
     )
     if is_screen_cap:
         msg = "✅ جاري فحص الشاشة والتقاطها وإرسالها إلى تيليجرام..." if is_arabic else "✅ Capturing desktop screen and delivering to Telegram..."
         return {
             "tool_name": "capture_and_inspect_screen",
-            "tool_input": {"send_to_telegram": True},
+            "tool_input": {"send_to_telegram": "send" in tokens or any(w in norm_ar for w in ("ارسل", "تلغرام", "تيليجرام"))},
             "confirmation": msg
         }
 
@@ -415,7 +416,7 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
             "ماذا ارسل", "ماذا أرسل", "ماذا كتب", "ماذا بعث"
         ))
         or (any(w in clean_p for w in ("ارسل", "ابعث", "send", "forward")) and any(w in clean_p for w in ("اجابة", "إجابة", "رد", "جواب", "رسالة", "الرسالة", "صورة", "صوره", "reply", "answer", "response", "screenshot")) and any(w in clean_p for w in ("تلغرام", "التلغرام", "تيليجرام", "telegram", "telgram")))
-        or ("read" in clean_p and any(w in clean_p for w in ("reply", "answer", "response", "message", "chat")))
+        or ("read" in tokens and any(w in tokens for w in ("reply", "answer", "response", "message", "chat")))
         or (any(w in clean_p for w in ("what did", "what has")) and any(w in clean_p for w in ("reply", "send", "say", "write")))
         or ((has_wa_keyword or has_meta_ai) and any(w in clean_p for w in ("اقرأ", "اقرا", "رسائل", "read", "messages", "fetch", "check")))
     )
@@ -512,10 +513,12 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
                 else (f"✅ Reading '{chat_target}' reply..." if chat_target else "✅ Reading latest WhatsApp messages...")
             )
 
+        if not chat_target and not is_arabic and not has_wa_keyword and not has_meta_ai:
+            return None  # L-8: "read my message to john" is not a WhatsApp request; let the LLM decide
         want_screenshot = any(w in clean_p for w in ("صورة", "صوره", "لقطة", "لقطه", "screenshot", "image", "photo"))
         return {
             "tool_name": "whatsapp_read",
-            "tool_input": {"contact_or_chat": chat_target, "count": 10, "send_to_telegram": True, "send_screenshot": want_screenshot},
+            "tool_input": {"contact_or_chat": chat_target, "count": 10, "send_to_telegram": bool(re.search(r"telegram|telgram|تلغرام|التلغرام|تيليجرام", clean_p, re.I)), "send_screenshot": want_screenshot},
             "confirmation": confirm_msg
         }
 

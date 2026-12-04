@@ -124,6 +124,14 @@ $now = @(Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Colle
 """
 
 
+def _last_json(raw: str) -> dict:
+    """Parse the last JSON object line, ignoring stray warnings PowerShell printed before it (L-9)."""
+    for line in reversed((raw or "").strip().splitlines()):
+        if line.strip().startswith("{"):
+            return json.loads(line)
+    return {}
+
+
 def radio_set_enabled(kind: str, enabled: bool) -> str:
     """Set a Bluetooth/WiFi radio via WinRT; return the radio name. Raises NetworkError unless verified."""
     if kind not in ("Bluetooth", "WiFi"):
@@ -131,7 +139,7 @@ def radio_set_enabled(kind: str, enabled: bool) -> str:
     want = "On" if enabled else "Off"
     label = "Bluetooth" if kind == "Bluetooth" else "Wi-Fi"
     raw = _powershell(_RADIO_SCRIPT.replace("__KIND__", kind).replace("__STATE__", want))
-    data = json.loads(raw or "{}")
+    data = _last_json(raw)
     if not data.get("found"):
         raise NetworkError(f"No {label} radio was found on this PC.")
     if data.get("status") != "Allowed":

@@ -44,7 +44,6 @@ class PermissionGate:
         "web_fetch",  # SSRF rules are enforced unconditionally inside the handler
         "system_control",
         "youtube_play",
-        "create_and_send_pdf",
         # The user's explicit request is the authorization for basic UI interaction and
         # for looking through the webcam; the handlers still validate their input.
         "gui_click",
@@ -141,6 +140,7 @@ class PermissionGate:
         "terminal_execute",  # needs_approval_terminal_command
         "file_write",        # needs_approval_file_write: overwriting asks, creating does not
         "file_copy",         # needs_approval_file_copy: overwriting asks
+        "create_and_send_pdf",  # asks only when the target .pdf already exists
         "gui_type",          # Enter into a shell/Run dialog or a command-looking line asks; handlers refuse secrets
         "gui_hotkey",        # Win+R / Win+X ask
     }
@@ -312,7 +312,25 @@ def needs_approval_power_control(action: str) -> bool:
 
 def needs_approval_file_write(path: str, exists: bool) -> bool:
     """Creating a plain new file runs; overwriting, sensitive paths and launchable types ask."""
-    return exists or is_sensitive_path(path) or _has_risky_extension(path)
+    return exists or is_sensitive_path(path) or _has_risky_extension(path) or _is_write_trigger_path(path)
+
+
+# Files that run or load later (L-2): not "open" targets, so kept apart from RISKY_OPEN_EXTENSIONS.
+_WRITE_TRIGGER_EXTENSIONS = {".pth", ".dll", ".rdp", ".theme", ".library-ms", ".docm", ".xll", ".sct", ".html", ".htm"}
+_WRITE_TRIGGER_DIR_PAIRS = {(".git", "hooks")}
+_STARTUP_PARTS = {"startup", "start menu"}
+
+
+def _is_write_trigger_path(path: str) -> bool:
+    for cand in {str(path).strip().strip('"').lower(), *_canonical_candidates(path)}:
+        parts = [p.split(":")[0].rstrip(". ") for p in Path(cand).parts]
+        if os.path.splitext(parts[-1] if parts else "")[1] in _WRITE_TRIGGER_EXTENSIONS:
+            return True
+        if "site-packages" in parts or _STARTUP_PARTS & set(parts[:-1]):
+            return True
+        if any(pair in _WRITE_TRIGGER_DIR_PAIRS for pair in zip(parts, parts[1:])):
+            return True
+    return False
 
 
 def needs_approval_file_copy(src: str, dst: str, dst_exists: bool) -> bool:

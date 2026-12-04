@@ -21,6 +21,7 @@ from src.agent.tool_router import PARALLEL_SAFE, ToolRouter
 from src.agent.permissions import PermissionGate, PermissionLevel
 from src.agent.approvals import (
     ApprovalManager,
+    args_hash,
     describe_action_ar,
     CHANNEL_HUD,
     CHANNEL_LOCAL,
@@ -64,6 +65,15 @@ def _is_compound(message: str) -> bool:
 
 logger = get_logger(__name__)
 from src.storage.db import Database
+
+
+def _telegram_is_active() -> bool:
+    try:
+        from src.services import telegram_service
+        return telegram_service.polling_state() == "polling"
+    except Exception:
+        logger.debug("telegram state unavailable", exc_info=True)
+        return False
 
 
 class AgentState(Enum):
@@ -813,7 +823,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         except (TypeError, ValueError):
             self._max_iterations = 20
         # Set by _approval_response when an approved tool should resume the interrupted task.
-        self._resume_ctx: Optional[Dict[str, Any]] = None
+        self._resume_ctx: Dict[str, Dict[str, Any]] = {}  # L-12: keyed by the approval's args hash
         # Called as (AgentResponse, origin) with the final reply of a resumed task.
         self.on_resume_complete: Optional[Callable[[Any, str], None]] = None
 
@@ -1069,6 +1079,10 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
     def run_approved(self, tool_name: str, tool_input: Dict[str, Any]) -> ToolResult:
         """Run a tool the user approved out-of-band, with exactly the stored args."""
+        with self._run_lock:  # L-12: never mutate turn/taint state while another turn runs
+            return self._run_approved_locked(tool_name, tool_input)
+
+    def _run_approved_locked(self, tool_name: str, tool_input: Dict[str, Any]) -> ToolResult:
         exec_id = None
         if self._database and self._conversation_id:
             try:
@@ -1090,7 +1104,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             except Exception:
                 logger.debug("Could not update tool execution record", exc_info=True)
         self._record_approved_outcome(tool_name, result)
-        ctx, self._resume_ctx = self._resume_ctx, None
+        ctx = self._resume_ctx.pop(args_hash(tool_name, tool_input), None)
         if ctx:
             self._resume_after_approval(ctx, tool_name, result)
         return result
@@ -1194,13 +1208,12 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         run_approved resume the task once the approval is executed.
         """
         content = self._request_approval(tool_name, tool_input, result, user_message)
-        self._resume_ctx = (
-            {"user_message": user_message, "origin": self._origin, "done": list(tool_outcomes or []),
-             # the approved tool's own output (e.g. a download) taints the resumed steps too
-             "taint": (self._turn_tainted or _reads_untrusted(tool_name, tool_input),
-                       self._turn_untrusted or _reads_untrusted(tool_name, tool_input))}
-            if more_steps and self._approvals is not None else None
-        )
+        if more_steps and self._approvals is not None:
+            self._resume_ctx[args_hash(tool_name, strip_internal_keys(tool_input))] = {
+                "user_message": user_message, "origin": self._origin, "done": list(tool_outcomes or []),
+                # the approved tool's own output (e.g. a download) taints the resumed steps too
+                "taint": (self._turn_tainted or _reads_untrusted(tool_name, tool_input),
+                          self._turn_untrusted or _reads_untrusted(tool_name, tool_input))}
         self._messages.append(Message(role="assistant", content=content, timestamp=time.time()))
         self._remember("assistant", content, tool_outcomes)
         if self._database and self._conversation_id:
@@ -1264,6 +1277,12 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             return ToolResult(success=False, output=None, requires_permission=True, permission_message=(
                 f"Fetch {str((tool_input or {}).get('url') or '')[:200]} after reading untrusted content; "
                 "confirm this URL is what you asked for."))
+
+        if (tool_name == "network_control" and str((tool_input or {}).get("action", "")).lower() == "wifi_off"
+                and self._origin == CHANNEL_VOICE and _telegram_is_active()):
+            # L-9: ambient voice must not cut the PC off from its only remote channel unprompted.
+            return ToolResult(success=False, output=None, requires_permission=True,
+                              permission_message="Turn Wi-Fi off (this will drop Telegram remote control)")
 
         # Check session permission
         if self._gate.get_permission_level(tool_name) == PermissionLevel.ALLOW:

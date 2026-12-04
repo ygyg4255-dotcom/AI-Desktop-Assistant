@@ -679,7 +679,7 @@
 
       const summary = document.createElement('div');
       summary.className = 'approval-summary';
-      summary.textContent = req.summary;
+      summary.textContent = req.summary; summary.style.whiteSpace = 'pre-wrap';
 
       const args = document.createElement('details');
       args.className = 'approval-details';
