@@ -190,7 +190,11 @@ class PermissionRequest:
 _UNTRUSTED_SOURCE_RE = re.compile(r"^(?:gmail_(?:list|read)|browser_(?:read_page|list_tabs)|web_fetch|web_search|whatsapp_read"
                                   r"|youtube_play_and_summarize"  # transcript/description is third-party text
                                   r"|file_read|note_read|clipboard_manager|capture_and_inspect_screen|capture_camera"
-                                  r"|(?:word|deck|grid|pdf)craft_read|steam_search_store)")
+                                  r"|(?:word|deck|grid|pdf)craft_read|steam_search_store"
+                                  r"|claude_code_run|browser_video_control|window_control|file_search|file_list)")
+_RESUME_CTX_TTL = 600.0  # seconds; far above the approval TTL (120 s default)
+# A terminal command that dumps a file returns whatever text that file holds (attacker-authored or not).
+_TERMINAL_READ_RE = re.compile(r"\b(?:get-content|type|cat|gc)\b", re.I)
 # clipboard_manager actions that only write: they return no third-party text.
 _CLIPBOARD_WRITE_ACTIONS = frozenset({"set", "copy", "نسخ", "وضع", "clear", "empty", "مسح", "تفريغ", "paste", "لصق", "الصق"})
 # A terminal command that downloads web content returns attacker-controllable text just like web_fetch.
@@ -259,7 +263,8 @@ def _reads_untrusted(tool_name: str, tool_input: Optional[Dict[str, Any]]) -> bo
     """True when this call hands attacker-controllable text to the model."""
     inp = tool_input or {}
     if tool_name == "terminal_execute":
-        return bool(_TERMINAL_NET_RE.search(str(inp.get("command") or "")))
+        cmd = str(inp.get("command") or "")
+        return bool(_TERMINAL_NET_RE.search(cmd) or _TERMINAL_READ_RE.search(cmd))
     if tool_name == "clipboard_manager":
         return str(inp.get("action") or "get").strip().lower() not in _CLIPBOARD_WRITE_ACTIONS
     return bool(_UNTRUSTED_SOURCE_RE.search(tool_name))
@@ -1105,6 +1110,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 logger.debug("Could not update tool execution record", exc_info=True)
         self._record_approved_outcome(tool_name, result)
         ctx = self._resume_ctx.pop(args_hash(tool_name, tool_input), None)
+        if ctx and time.monotonic() - ctx.get("ts", 0) > _RESUME_CTX_TTL:
+            ctx = None  # N-16: left over from a denied/expired approval; never resume a stale turn
         if ctx:
             self._resume_after_approval(ctx, tool_name, result)
         return result
@@ -1209,8 +1216,10 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         """
         content = self._request_approval(tool_name, tool_input, result, user_message)
         if more_steps and self._approvals is not None:
+            now = time.monotonic()
+            self._resume_ctx = {h: c for h, c in self._resume_ctx.items() if now - c.get("ts", 0) <= _RESUME_CTX_TTL}
             self._resume_ctx[args_hash(tool_name, strip_internal_keys(tool_input))] = {
-                "user_message": user_message, "origin": self._origin, "done": list(tool_outcomes or []),
+                "ts": now, "user_message": user_message, "origin": self._origin, "done": list(tool_outcomes or []),
                 # the approved tool's own output (e.g. a download) taints the resumed steps too
                 "taint": (self._turn_tainted or _reads_untrusted(tool_name, tool_input),
                           self._turn_untrusted or _reads_untrusted(tool_name, tool_input))}
@@ -1241,13 +1250,17 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             return [f.result() for f in futures]  # submit order == original order
 
     def _fetch_vouched(self, tool_input: Optional[Dict[str, Any]]) -> bool:
-        """A web_fetch URL the user or an earlier tool result gave verbatim, or a query-less URL on a host the
-        user named. Anything else, after untrusted reads, could exfiltrate data in the URL."""
+        """A web_fetch URL the user typed in full (path included), or a bare host root the user named. Tool
+        results never vouch: after untrusted reads, any other URL could exfiltrate data in its path or query."""
         url = str((tool_input or {}).get("url") or "").strip().split("#", 1)[0]
-        if not url or any(url in text for text in self._turn_seen):
+        user = self._turn_seen[0]
+        if not url:
             return True
         parts = urlsplit(url)
-        return not parts.query and _url_host_named(parts.hostname or "", self._turn_seen[0])
+        bare = (parts.hostname or "") + (parts.path if parts.path.strip("/") else "") + (f"?{parts.query}" if parts.query else "")
+        if not parts.query and not parts.path.strip("/"):
+            return _url_host_named(parts.hostname or "", user)
+        return url.lower() in user.lower() or bare.lower() in user.lower().replace("\\", "/")
 
     def _execute_tool_with_permission(
         self,
@@ -1264,7 +1277,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 error=f"Unknown tool: {tool_name}"
             )
 
-        net_command = tool_name == "terminal_execute" and _reads_untrusted(tool_name, tool_input)
+        net_command = tool_name == "terminal_execute" and bool(
+            _TERMINAL_NET_RE.search(str((tool_input or {}).get("command") or "")))  # file dumps taint after, not before
         if ((self._turn_untrusted or net_command) and tool_name not in TAINT_EXEMPT_TOOLS
                 and not self._gate.is_dangerous(tool_name)):  # untiered tools are gated too (fail closed)
             # Untrusted text was read this turn (or this command downloads some): no silent actions.

@@ -26,6 +26,7 @@ import json
 import secrets
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -109,9 +110,16 @@ def summarize_args(args: Dict[str, Any], limit: int = 300) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _clean(value: Any, limit: int = 0) -> str:
+    """One display line: bidi/zero-width (Unicode Cf) characters removed, whitespace collapsed (card spoofing)."""
+    text = "".join(c for c in str(value if value is not None else "") if unicodedata.category(c) != "Cf")
+    text = " ".join(text.split())
+    return text[:limit] if limit else text
+
+
 def _where(path: Any) -> tuple:
     """(file name, friendly parent folder) for a user path."""
-    p = str(path or "").strip().strip('"').replace("\\", "/").rstrip("/")
+    p = _clean(path).strip('"').replace("\\", "/").rstrip("/")
     name = p.rsplit("/", 1)[-1] or p or "?"
     parent = p.rsplit("/", 1)[0].rsplit("/", 1)[-1] if "/" in p else ""
     return name, ("" if parent in ("", "~", ".") else parent)
@@ -119,9 +127,11 @@ def _where(path: Any) -> tuple:
 
 def _command_card(tool_name: str, a: Dict[str, Any], head: str, said_label: str) -> str:
     """L-4: the real command (<=300 chars) leads; the model's own summary is labelled and comes after."""
-    text = " ".join(str(a.get("command") or a.get("prompt") or "").split())
-    said = " ".join(str(a.get("summary") or "").split())
-    out = f"{head}: {redact_secrets(text[:300])}{'…' if len(text) > 300 else ''}" if text else head
+    text = redact_secrets(_clean(a.get("command") or a.get("prompt") or ""))
+    said = _clean(a.get("summary"))
+    if len(text) > 300:  # N-11: what triggered the ask may sit at the end, so show head and tail
+        text = f"{text[:190]} … (+{len(text) - 280} more chars) … {text[-90:]}"
+    out = f"{head}: {text}" if text else head
     return f"{out}\n{said_label}: {said[:150]}" if said else out
 
 
@@ -145,7 +155,8 @@ def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") ->
                 }.get(str(a.get("action")), "Change the PC power state")
     if tool_name == "gmail_send_email":
         body = str(a.get("body") or "")
-        return (f"Send email\nTo: {a.get('to', '?')}\nSubject: {a.get('subject', '')}\n"
+        body = "".join(c for c in body if unicodedata.category(c) != "Cf")
+        return (f"Send email\nTo: {_clean(a.get('to', '?'), 200)}\nSubject: {_clean(a.get('subject', ''), 200)}\n"
                 f"Body: {body[:500]}{'…' if len(body) > 500 else ''}")
     if tool_name == "gmail_trash":
         return f"Move Gmail message {str(a.get('message_id', '?'))[:40]} to Trash"

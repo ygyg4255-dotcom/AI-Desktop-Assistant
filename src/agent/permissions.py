@@ -6,7 +6,10 @@ from pathlib import Path
 from typing import Optional
 from enum import Enum
 
+from src.config.log import get_logger
 from src.config.paths import get_runtime_dir, is_network_path
+
+logger = get_logger(__name__)
 
 
 class PermissionLevel(Enum):
@@ -207,11 +210,11 @@ class PermissionGate:
 
 # === Per-call input checks used by conditional tools ===
 
-_SENSITIVE_SUFFIXES = (".pem", ".key", ".pfx", ".p12", ".ppk", ".kdbx")
-_SENSITIVE_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+_SENSITIVE_SUFFIXES = (".pem", ".key", ".pfx", ".p12", ".ppk", ".kdbx", ".ovpn")
+_SENSITIVE_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "client_secret",
                        "wifi_vault", ".wifi_vault")  # Wi-Fi vault, its .corrupt-* and temp copies
 _SENSITIVE_NAMES = {"memory.json", "status.json", ".git-credentials", ".npmrc", ".pypirc", ".netrc", "_netrc",
-                    "credentials.json"}
+                    "credentials.json", "consolehost_history.txt", ".gitconfig", "token.json"}
 _SENSITIVE_DIRS = {".ssh", ".aws", ".gnupg", "user data",  # "User Data": Chrome/Edge/Brave profiles
                    ".kube", ".docker", ".azure", ".claude", ".ai-desktop-assistant"}
 _SENSITIVE_DIR_PAIRS = {
@@ -222,6 +225,7 @@ _SENSITIVE_DIR_PAIRS = {
     ("microsoft", "vault"),
     ("system32", "config"),
     (".config", "gh"),
+    (".config", "gcloud"),
 }
 
 
@@ -248,6 +252,9 @@ def is_sensitive_path(path: str) -> bool:
         if len(parts) < 2:
             continue
         name = parts[-1]
+        if name in ("login data", "login data for account", "web data") and any(
+                p in ("opera", "opera software", "vivaldi", "opera stable") for p in parts[1:-1]):
+            return True  # Opera/Vivaldi keep credentials in Roaming without a "User Data" folder
         if (name == ".env" or name.startswith(".env.") or name.endswith(".env")
                 or name.endswith(_SENSITIVE_SUFFIXES)
                 or name.startswith(_SENSITIVE_PREFIXES)
@@ -316,7 +323,8 @@ def needs_approval_file_write(path: str, exists: bool) -> bool:
 
 
 # Files that run or load later (L-2): not "open" targets, so kept apart from RISKY_OPEN_EXTENSIONS.
-_WRITE_TRIGGER_EXTENSIONS = {".pth", ".dll", ".rdp", ".theme", ".library-ms", ".docm", ".xll", ".sct", ".html", ".htm"}
+_WRITE_TRIGGER_EXTENSIONS = {".pth", ".dll", ".rdp", ".theme", ".library-ms", ".docm", ".xll", ".sct", ".html", ".htm",
+                             ".svg", ".chm", ".wsc", ".xlam", ".pptm", ".application", ".settingcontent-ms"}
 _WRITE_TRIGGER_DIR_PAIRS = {(".git", "hooks")}
 _STARTUP_PARTS = {"startup", "start menu"}
 
@@ -349,11 +357,15 @@ _TERMINAL_ASK = re.compile(
     r"|format-volume|clear-disk|remove-partition|diskpart|robocopy\b[^\n]*/(?:mir|purge|mov)"  # mass delete / move
     r"|os\.(?:remove|rename|replace|unlink|rmdir)|clear-content|set-content|add-content|out-file"  # overwrite
     r"|copy-item\b[^\n]*-force|reg(?:\.exe)?(?=\s)|schtasks|mklink|set-mppreference|netsh|taskkill|start-process"
+    r"|mshta|wmic|certutil|bitsadmin|rundll32|wsl|sc|net|cipher|takeown|xcopy|copy|cpi|ni"      # R-1: other move/exec/admin
+    r"|stop-service|stop-process|set-itemproperty|\.delete\("
     r"|(?:enc|encodedcommand|iex|invoke-expression|frombase64string"                          # unclassifiable
     r"|invoke-command|icm|scriptblock|encodedarguments))\b"
     # powershell -e/-ec/-enc... (prefixes of -EncodedCommand; not -Encoding, not robocopy /E)
     r"|\b(?:powershell|pwsh)\b[^\n]*\s[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c\w*)?)?)?)?)?)?)?(?=\s|$)"
     r"|\bformat\s+[a-z]:"
+    r"|\b(?:python[\d.]*|py|pythonw|node)(?:\.exe)?\s+-[ce]\b|\s-file\b|\bcmd(?:\.exe)?\b[^\n]*/[ck]\s+start\b"
+    r"|\b(?:iwr|invoke-webrequest|curl|wget)\b[^\n]*-outfile\b"
     r"|>|[&.]\s*[\"']?\$"  # redirection writes/overwrites; variable-assembled calls (& $x, . $x)
     r"|\bmsiexec\b[^\n]*\s/(?:x|uninstall)\b|\b(?:apt|apt-get|dnf|yum|brew)\s+(?:remove|purge)\b"
     r"|::(?:delete|move)\b|\bsystemctl\s+(?:reboot|poweroff|halt)\b|\binit\s+[06]\b",
@@ -363,11 +375,15 @@ _TERMINAL_ASK = re.compile(
 _QUOTE_CONCAT = re.compile(r"""['"]\s*\+\s*['"]""")
 
 
+_ARG_SPLIT = re.compile(r"""[\s"'`|;&,<>()=]+""")
+
+
 def needs_approval_terminal_command(command: str) -> bool:
     """True if the command shuts down/restarts, moves/deletes files, uninstalls software, or can't be classified."""
     text = str(command or "")
     folded = _QUOTE_CONCAT.sub("", text).translate({ord(c): None for c in "^`'\""})
-    return not text.strip() or bool(_TERMINAL_ASK.search(text) or _TERMINAL_ASK.search(folded))
+    return (not text.strip() or bool(_TERMINAL_ASK.search(text) or _TERMINAL_ASK.search(folded))
+            or any(is_sensitive_path(t) for t in _ARG_SPLIT.split(text) if len(t) > 2))  # R-2: reads of secrets
 
 
 _PLAIN_APP_NAME = re.compile(r"^\w[\w .+\-()]{0,63}$")
@@ -376,7 +392,8 @@ _SETTINGS_URI = re.compile(r"^ms-settings:[\w\-./]*$", re.IGNORECASE)
 
 # Shells, interpreters and admin consoles: launching one is a free command line.
 _SHELL_APPS = frozenset({"powershell", "pwsh", "cmd", "wt", "mshta", "wscript", "cscript", "regedit", "mmc",
-                         "rundll32", "python", "pythonw"})
+                         "rundll32", "python", "pythonw", "terminal", "windowsterminal", "command", "prompt", "bash",
+                         "wsl", "py", "pyw", "powershell_ise", "conhost", "node", "ssh", "msiexec"})
 
 
 def needs_approval_app_open(app_name: str = "", path: str = "") -> bool:
@@ -403,15 +420,35 @@ def needs_approval_gui_hotkey(keys) -> bool:
     return bool(ks & _WIN_KEYS and ks & {"r", "x"})
 
 
-def needs_approval_gui_type(text: str, press_enter: bool, window_title: str = "") -> bool:
+_SHELL_PROCS = {"windowsterminal", "wt", "conhost", "cmd", "powershell", "pwsh", "wsl", "bash", "openconsole"}
+
+
+def _foreground_process_stem() -> str:
+    try:
+        import psutil
+        import win32gui
+        import win32process
+        pid = win32process.GetWindowThreadProcessId(win32gui.GetForegroundWindow())[1]
+        return re.sub(r"\.exe$", "", psutil.Process(pid).name().lower())
+    except Exception as e:  # no GUI / lookup failed: the title and command checks still apply
+        logger.debug("foreground process lookup failed: %s", e)
+        return ""
+
+
+def needs_approval_gui_type(text: str, press_enter: bool, window_title: str = "", process_name: str = None) -> bool:
     """Typing + Enter into a shell / Run dialog, or a command-looking line, executes it."""
     if not (press_enter or "\n" in text or "\r" in text):
         return False
-    return bool(_SHELL_WINDOW.search(window_title or "")) or needs_approval_terminal_command(text)
+    proc = _foreground_process_stem() if process_name is None else re.sub(r"\.exe$", "", str(process_name).lower())
+    return (bool(_SHELL_WINDOW.search(window_title or "")) or proc in _SHELL_PROCS
+            or needs_approval_terminal_command(text))
 
 
 # Processes app_close / window_close must never touch (hard refusal, not an approval prompt).
 _PROTECTED_PROC = re.compile(r"^(?:csrss|winlogon|lsass|explorer|altron|pythonw?[\d.]*)$")
+
+
+_DETACHED_BROWSERS = {"chrome", "msedge", "brave", "firefox"}
 
 
 def _own_tree_pids() -> set:
@@ -428,6 +465,9 @@ def protected_process_reason(name: str = "", pid=None, allow_explorer: bool = Fa
     stem = re.sub(r"\.exe$", "", str(name or "").strip().lower())
     if _PROTECTED_PROC.match(stem) and not (allow_explorer and stem == "explorer"):
         return f"'{stem}' is a protected process and cannot be closed."
+    # Detached user apps may sit in Altron's tree (explorer is an ancestor; the HUD browser is a child).
+    if stem in _DETACHED_BROWSERS or (allow_explorer and stem == "explorer"):
+        return ""
     if pid is not None and int(pid) in _own_tree_pids():
         return "That process belongs to Altron itself and cannot be closed."
     return ""

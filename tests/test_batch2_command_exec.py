@@ -144,6 +144,19 @@ def test_l6_explorer_windows_allowed_but_own_pid_refused():
     assert not perm.protected_process_reason("notepad.exe", 4)
 
 
+def test_l6_explorer_ancestor_window_allowed_but_app_close_blocked(monkeypatch):
+    monkeypatch.setattr(perm, "_own_tree_pids", lambda: {1234})
+    assert not perm.protected_process_reason("explorer.exe", 1234, allow_explorer=True)
+    assert perm.protected_process_reason("explorer.exe", 1234)  # app_close path stays hard-blocked
+
+
+@pytest.mark.parametrize("browser", ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe"])
+def test_l6_browser_in_own_tree_can_be_closed(monkeypatch, browser):
+    monkeypatch.setattr(perm, "_own_tree_pids", lambda: {1234})
+    assert not perm.protected_process_reason(browser, 1234)
+    assert perm.protected_process_reason("helper.exe", 1234)  # non-browser tree members stay protected
+
+
 def test_l6_app_close_refuses_without_terminating(monkeypatch):
     import psutil
     victim = MagicMock(pid=999999)

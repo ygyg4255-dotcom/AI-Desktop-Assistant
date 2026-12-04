@@ -28,7 +28,10 @@ def handle_create_and_send_pdf(params: Dict[str, Any], approved: bool = False) -
     """Generate a clean styled PDF supporting Arabic/English and deliver to Desktop + Telegram."""
     title = params.get("title", "Report").strip() or "Report"
     content = params.get("content", "").strip()
-    filename = Path(params.get("filename", "report.pdf").strip() or "report.pdf").name or "report.pdf"  # L-1: no dirs
+    raw_name = str(params.get("filename", "report.pdf") or "report.pdf").strip()
+    filename = Path(raw_name).name or "report.pdf"  # L-1: no dirs
+    if ":" in filename:  # N-10: "a.pdf:x" would write an NTFS alternate data stream
+        return ToolResult(success=False, output=None, error="PDF filename must not contain ':'")
     if not filename.lower().endswith(".pdf"):
         filename += ".pdf"
     send_to_phone = bool(params.get("send_to_phone", True))

@@ -148,7 +148,7 @@ def push_hud_toast(text: str) -> None:
     """Silent HUD toast: the page shows each new ``toast.id`` once. Also logged to the chat feed."""
     with _LOCK:
         prev = _STATE.get("toast") or {}
-        _STATE["toast"] = {"id": int(prev.get("id", 0)) + 1, "text": text.strip()[:300]}
+        _STATE["toast"] = {"id": int(prev.get("id", 0)) + 1, "text": redact_secrets(text).strip()[:300]}
     update_hud_status(log_entry=f"Altron: {text}")
 
 

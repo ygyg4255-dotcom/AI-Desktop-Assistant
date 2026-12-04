@@ -42,10 +42,22 @@ _GROQ_KEY_RE = re.compile(r"gsk_[A-Za-z0-9_-]{8,}")
 _GOOGLE_OAUTH_RE = re.compile(r"ya29\.[A-Za-z0-9_.-]{20,}|\b1//[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{10,}")
 
 # Inline credentials typed in chat/commands: "password=x", "wifi pass: x", "api key is x", "token=x".
-# shortcut: a quoted value with spaces is cut at the first space; upgrade if that leaks in practice.
 _INLINE_CRED_RE = re.compile(
     r"(?i)\b((?:pass(?:word|wd|phrase)?|pwd|secret|(?:api|access|auth)[ _-]?(?:key|token)|token)\s*(?:=|:|\bis\b)\s*)"
-    r"(?!<redacted)[\"']?[^\s\"',;]+[\"']?")
+    r"(?!<redacted)(\"[^\"\n]*\"|'[^'\n]*'|[^\s\"',;]+)")
+# "the token is expired": a plain English word after "is" is prose, not a secret.
+_PROSE_VALUES = frozenset({"expired", "invalid", "missing", "required", "incorrect", "wrong", "correct", "empty", "valid",
+                           "set", "unset", "none", "null", "not", "stored", "saved", "revoked", "rejected", "denied",
+                           "accepted", "ok", "fine", "short", "long", "weak", "strong", "hidden", "a", "an", "the",
+                           "your", "my", "this", "that", "used", "needed", "ready", "enabled", "disabled"})
+_BASIC_AUTH_RE = re.compile(r"(?i)\b(authorization\s*[:=]\s*basic\s+)[A-Za-z0-9+/=._-]{6,}")
+
+
+def _inline_cred(m: "re.Match") -> str:
+    prefix, value = m.group(1), m.group(2)
+    if re.search(r"(?i)\bis\s*$", prefix) and value.strip("\"'").lower() in _PROSE_VALUES:
+        return m.group(0)
+    return prefix + "<redacted>"
 
 _SETUP_LOCK =threading.Lock()
 _INSTALLED: list = []  # (logger, handler) pairs added by setup_logging
@@ -65,7 +77,8 @@ def redact_secrets(text: object, *tokens: Optional[str]) -> str:
     out = _GROQ_KEY_RE.sub("gsk_<redacted>", out)
     out = _BEARER_RE.sub("Bearer <redacted>", out)
     out = _GOOGLE_OAUTH_RE.sub("<redacted-google-oauth>", out)
-    return _INLINE_CRED_RE.sub(r"\1<redacted>", out)
+    out = _BASIC_AUTH_RE.sub(r"\1<redacted>", out)
+    return _INLINE_CRED_RE.sub(_inline_cred, out)
 
 
 class RedactingFormatter(logging.Formatter):

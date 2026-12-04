@@ -40,6 +40,7 @@ def validate_base_url(provider: str, url: str) -> Optional[str]:
         p = urlparse(url or "")
         if not (p.hostname and (p.scheme == "https" or is_loopback_url(url))):
             return "Custom base URL must be https:// (or a loopback http:// URL)"
+        return private_target_error(url)  # N-7: also on save and on every client call, not only /test_config
     return None
 
 

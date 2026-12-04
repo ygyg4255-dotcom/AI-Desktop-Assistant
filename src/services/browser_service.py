@@ -257,6 +257,10 @@ class BrowserService:
         if "page" not in r:
             return {"ok": False, **r}
         page = r["page"]
+        try:
+            self._require_public(page)
+        except BrowserError as e:
+            return {"ok": False, "error": str(e)}
         page.bring_to_front()
         if page.is_closed() or page not in self._pages():  # verify against the real tab list
             return {"ok": False, "error": "The tab closed before it could be activated"}
@@ -344,6 +348,18 @@ class BrowserService:
         return {"ok": False, "error": "No <video> element found in " +
                 ("that tab" if tab_query and str(tab_query).strip() else "any open tab")}
 
+    @staticmethod
+    def _require_public(page) -> None:
+        """N-13: a tab that drifted (JS / meta-refresh redirect) onto a loopback/LAN address is not read or surfaced."""
+        from src.agent.tools.web import _check_fetch_url
+        url = page.url
+        if not isinstance(url, str) or url in ("", "about:blank") or not url.startswith(("http://", "https://")):
+            return
+        try:
+            _check_fetch_url(url)
+        except ValueError as e:
+            raise BrowserError(f"That tab is on a blocked address: {e}") from e
+
     def _open_url(self, url, new_tab):
         url = normalize_url(url)
         if url != "about:blank":
@@ -364,12 +380,32 @@ class BrowserService:
             page = self._active(pages)
         warning = None
         if url != "about:blank":
+            def _guard(route):  # N-13: abort private redirect hops before the request is sent
+                req = route.request
+                if req.is_navigation_request():
+                    try:
+                        _check_fetch_url(req.url)
+                    except ValueError:
+                        return route.abort()
+                return route.continue_()
+            routed = False
+            try:
+                page.route("**/*", _guard)
+                routed = True
+            except Exception as e:  # unsupported driver: the post-navigation check below still applies
+                logger.debug("page.route unavailable: %s", e)
             try:
                 page.goto(url, timeout=_GOTO_TIMEOUT_MS, wait_until="domcontentloaded")
             except Exception as e:
                 if type(e).__name__ != "TimeoutError":
                     raise
                 warning = f"The page was still loading after {_GOTO_TIMEOUT_MS // 1000}s; the tab is open"
+            finally:
+                if routed:
+                    try:
+                        page.unroute("**/*", _guard)
+                    except Exception as e:
+                        logger.debug("page.unroute failed: %s", e)
         if url != "about:blank":
             try:  # redirects: a public URL may have bounced to loopback/LAN
                 _check_fetch_url(page.url)
@@ -398,6 +434,7 @@ class BrowserService:
         if not pages:
             raise BrowserError("No open tab to read")
         page = self._resolve(query)["page"] if query not in (None, "") else self._active(pages)
+        self._require_public(page)
         max_chars = max(1, min(int(max_chars or 4000), 20000))
         text = page.inner_text("body", timeout=10000)
         truncated = len(text) > max_chars

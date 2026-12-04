@@ -142,6 +142,8 @@ def _format_env_value(value: str) -> str:
             return f'"{value}"'
         if "'" not in value:
             return f"'{value}'"
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            raise ValueError("value mixes quote kinds and would be corrupted on reload")  # N-15
     return value
 
 

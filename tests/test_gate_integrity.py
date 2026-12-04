@@ -122,13 +122,13 @@ def test_web_fetch_of_an_unvouched_url_asks_after_untrusted_read(tmp_path, url):
     assert _fetch_asks(ex, url) and "web_fetch" not in ex.ran
 
 
-def test_web_fetch_of_a_url_from_an_earlier_result_runs(tmp_path):
+def test_web_fetch_of_a_url_only_in_an_earlier_result_asks(tmp_path):  # N-3: tool results never vouch
     link = "https://news.example/story?id=42"
     ex = _untrusted_turn(tmp_path, "read my email", json.dumps({"links": [link]}))
-    assert not _fetch_asks(ex, link)
+    assert _fetch_asks(ex, link)
 
 
-@pytest.mark.parametrize("url", ["https://bbc.com", "https://www.bbc.com/news"])
+@pytest.mark.parametrize("url", ["https://bbc.com", "https://www.bbc.com/"])
 def test_web_fetch_of_a_host_the_user_named_runs(tmp_path, url):
     ex = _untrusted_turn(tmp_path, "summarize my email then open bbc.com")
     assert not _fetch_asks(ex, url)
