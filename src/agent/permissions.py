@@ -448,7 +448,7 @@ def needs_approval_gui_type(text: str, press_enter: bool, window_title: str = ""
 
 
 # Processes app_close / window_close must never touch (hard refusal, not an approval prompt).
-_PROTECTED_PROC = re.compile(r"^(?:csrss|winlogon|lsass|explorer|altron|pythonw?[\d.]*)$")
+_PROTECTED_PROC = re.compile(r"^(?:csrss|winlogon|lsass|explorer|altron|piper|pythonw?[\d.]*|py)$")
 
 
 _DETACHED_BROWSERS = {"chrome", "msedge", "brave", "firefox"}
@@ -458,7 +458,9 @@ def _own_tree_pids() -> set:
     import psutil
     try:
         me = psutil.Process(os.getpid())
-        return {me.pid} | {p.pid for p in me.children(recursive=True)} | {p.pid for p in me.parents()}
+        # Children are not listed: user apps Altron launched are closable; its own helpers
+        # (python/pythonw/py/piper/altron) are refused by name in _PROTECTED_PROC.
+        return {me.pid} | {p.pid for p in me.parents()}
     except psutil.Error:
         return {os.getpid()}
 
@@ -468,7 +470,7 @@ def protected_process_reason(name: str = "", pid=None, allow_explorer: bool = Fa
     stem = re.sub(r"\.exe$", "", str(name or "").strip().lower())
     if _PROTECTED_PROC.match(stem) and not (allow_explorer and stem == "explorer"):
         return f"'{stem}' is a protected process and cannot be closed."
-    # Detached user apps may sit in Altron's tree (explorer is an ancestor; the HUD browser is a child).
+    # Detached user apps may sit in Altron's tree (explorer is an ancestor; the HUD browser is detached).
     if stem in _DETACHED_BROWSERS or (allow_explorer and stem == "explorer"):
         return ""
     if pid is not None and int(pid) in _own_tree_pids():

@@ -174,3 +174,18 @@ def test_l6_window_close_refuses_protected_owner(monkeypatch):
     monkeypatch.setattr(desktop, "_protected_window", lambda h: "'python' is a protected process")
     res = desktop.handle_window_close({"title": "Console"})
     assert not res.success and not res.requires_permission
+
+
+@pytest.mark.parametrize("app", ["steam.exe", "notepad.exe", "whatsapp.exe", "chrome.exe"])
+def test_l6_user_app_child_of_altron_can_be_closed(monkeypatch, app):
+    # Children are no longer in the protected pid set: user apps launched via app_open are closable.
+    monkeypatch.setattr(perm, "_own_tree_pids", lambda: {1234})  # self + terminal ancestor only
+    assert not perm.protected_process_reason(app, 5678)
+
+
+@pytest.mark.parametrize("helper", ["python.exe", "pythonw.exe", "py.exe", "piper.exe", "altron.exe"])
+def test_l6_child_helpers_and_self_still_refused(monkeypatch, helper):
+    monkeypatch.setattr(perm, "_own_tree_pids", lambda: {1234, os.getpid()})
+    assert perm.protected_process_reason(helper, 5678)  # e.g. Dynamic Island child
+    assert perm.protected_process_reason("WindowsTerminal.exe", 1234)  # terminal ancestor
+    assert perm.protected_process_reason("anything.exe", os.getpid())
