@@ -13,7 +13,7 @@ recorded speech (STT only) to Groq Whisper.
   listener and the Telegram listener on **plain `threading.Thread`s** and supervises them.
   It must not import PySide6.
   When `DYNAMIC_ISLAND_ENABLED` is true (default), it also spawns `main.py --island <pid>` (frozen: `Altron.exe --island`):
-  `src/ui/dynamic_island.py`, a PySide6 top-center notch with reactive eyes (purely visual, no text; the eyes split apart symmetrically as it expands), in its own process. It follows
+  `src/ui/dynamic_island.py`, a PySide6 top-center notch with reactive eyes (purely visual, no text). It is locked at the compact 150x36 pill; state shows only as eye colour (white idle, blue listening/thinking/executing, green done, amber alert, red error). It runs in its own process. It follows
   Altron by polling `status.json` (phase, toast, last log), exits when the parent pid dies and is terminated on shutdown.
   It is the only module in `src/ui/` (the legacy PySide6 capsule UI was removed).
 - `ui_server.py`: Flask HUD server on `127.0.0.1:5000` (falls back to 5001), serving `ui/`
@@ -123,7 +123,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **1585 passed** (fast suite, 2 slow tests deselected) (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **1988 passed** (fast suite, 2 slow tests deselected) (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

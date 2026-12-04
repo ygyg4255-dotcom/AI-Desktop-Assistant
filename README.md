@@ -233,7 +233,7 @@ The HUD opens in your browser at `http://127.0.0.1:5000`, and the console prints
 pip install pytest
 pytest -p no:cacheprovider
 ```
-`pytest.ini` limits collection to `tests/` and `test_agent.py` and disables the pytest cache, so nothing is written into the synced project folder. Tests use a temporary `ALTRON_DATA_DIR` and never touch your real `.env` or the network. The suite has 1,526 automated tests, verified on every push by GitHub Actions CI.
+`pytest.ini` limits collection to `tests/` and `test_agent.py` and disables the pytest cache, so nothing is written into the synced project folder. Tests use a temporary `ALTRON_DATA_DIR` and never touch your real `.env` or the network. The suite has 1,988 automated tests, verified on every push by GitHub Actions CI.
 
 #### 9. Build a Windows Release (optional)
 ```bash

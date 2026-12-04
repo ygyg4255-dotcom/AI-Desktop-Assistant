@@ -2,6 +2,23 @@
 
 All notable changes to Altron. The version lives in one place: `src/config/version.py`.
 
+## [Unreleased]
+
+### Security (audit batch 5)
+- Closes the remaining findings in `SECURITY_AUDIT_REPORT_2.md`: approval cards strip bidi and
+  zero-width characters and show the head and tail of long commands; email approval cards sanitize
+  To and Subject; SSRF and redaction gaps are closed (Basic-auth and quoted inline credentials).
+- Browser tabs: private tabs are refused before activation; search-result URLs may be fetched.
+- `app_close` can close apps Altron launched. Altron's own helpers (python, py, piper, altron) stay
+  protected by name, so an unrelated `python.exe` can no longer be closed through Altron.
+
+### HUD
+- The Dynamic Island stays at its compact 150x36 pill. It no longer resizes. State is shown only by
+  eye colour: white idle, blue listening/thinking/executing, green done, amber alert, red error.
+
+### Tests
+- 1,988 fast-suite tests pass under `pytest -W error`.
+
 ## [1.0.0] - 2026-12-01
 
 First stable release. It rolls up the stability work in Stages 1 to 5 and the P1 security fixes.
