@@ -191,7 +191,11 @@ _UNTRUSTED_SOURCE_RE = re.compile(r"^(?:gmail_(?:list|read)|browser_(?:read_page
                                   r"|youtube_play_and_summarize"  # transcript/description is third-party text
                                   r"|file_read|note_read|clipboard_manager|capture_and_inspect_screen|capture_camera"
                                   r"|(?:word|deck|grid|pdf)craft_read|steam_search_store"
-                                  r"|claude_code_run|browser_video_control|window_control|file_search|file_list)")
+                                  r"|claude_code_run|browser_video_control)")
+# Sources that return the user's private data: after one, a web_fetch URL could carry it out.
+_PRIVATE_SOURCE_RE = re.compile(r"^(?:file_read|gmail_|note_read|clipboard_manager|capture_and_inspect_screen|capture_camera"
+                                r"|(?:pdf|word|deck|grid)craft_read)")
+_URL_RE = re.compile(r"https?://[^\s\"'<>\,)\]}]+")
 _RESUME_CTX_TTL = 600.0  # seconds; far above the approval TTL (120 s default)
 # A terminal command that dumps a file returns whatever text that file holds (attacker-authored or not).
 _TERMINAL_READ_RE = re.compile(r"\b(?:get-content|type|cat|gc)\b", re.I)
@@ -810,7 +814,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._persona_cache: Optional[str] = None
         self._tool_failures: Dict[str, int] = {}
         self._turn_outcomes: list = []  # (tool, ok) per executed tool this turn
-        self._turn_tainted = self._turn_untrusted = self._turn_private = False
+        self._turn_tainted = self._turn_untrusted = self._turn_private = self._turn_private_read = False
+        self._turn_search_urls: set = set()  # URLs web_search returned this turn
         self._turn_seen: List[str] = [""]  # user text + this turn's tool results (web_fetch URL check)
         self._memory.clear()
         self._state = AgentState.IDLE
@@ -884,7 +889,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         Only the newest screenshot stays in the in-memory message list (older ones become
         a text placeholder), and image data is never passed to ``_remember``/history.
         """
-        self._turn_seen.append(result_repr)  # URLs here may be fetched later
+        self._turn_seen.append(result_repr)
+        if tool_name == "web_search":
+            self._turn_search_urls.update(_URL_RE.findall(result_repr))
         text = tool_result_prompt(tool_name, result_repr, result.success, self._tool_failures.get(tool_name, 0),
                                   untrusted=bool(_UNTRUSTED_SOURCE_RE.search(tool_name)))
         if any(not ok for _, ok in self._turn_outcomes):  # multi-step: keep the final reply honest per step
@@ -1041,6 +1048,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 "ask the user to say it directly."))
         if _EXTERNAL_TOOL_RE.search(tool_name):
             self._turn_tainted = True
+        if _PRIVATE_SOURCE_RE.search(tool_name):
+            self._turn_private_read = True
         if _reads_untrusted(tool_name, tool_input):
             self._turn_tainted = self._turn_untrusted = True
             if tool_name == "clipboard_manager":
@@ -1257,6 +1266,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         if not url:
             return True
         parts = urlsplit(url)
+        if not parts.query and not self._turn_private_read and url in self._turn_search_urls:
+            return True  # nothing private was read, so a query-less search hit cannot carry data out
         bare = (parts.hostname or "") + (parts.path if parts.path.strip("/") else "") + (f"?{parts.query}" if parts.query else "")
         if not parts.query and not parts.path.strip("/"):
             return _url_host_named(parts.hostname or "", user)
@@ -1457,13 +1468,15 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         """
         self._origin = origin
         self._tool_failures = {}
-        self._turn_seen = [user_message or ""]  # user text + this turn's tool results (web_fetch URL check)
+        self._turn_seen = [user_message or ""]  # user text (web_fetch URL check)
+        self._turn_search_urls = set()
         if resume_prompt is None:
-            self._turn_tainted = self._turn_untrusted = self._turn_private = False
+            self._turn_tainted = self._turn_untrusted = self._turn_private = self._turn_private_read = False
             self._turn_outcomes = []
         else:  # a resumed turn keeps the paused turn's taint even if another turn ran in between
             self._turn_tainted = self._turn_tainted or bool(resume_taint[0])
             self._turn_untrusted = self._turn_untrusted or bool(resume_taint[1])
+            self._turn_private_read = self._turn_private_read or bool(resume_taint[1])  # fail closed: read state not snapshotted
         # Clean up any temporary inspect_wa.ps1 if present in root directory
         try:
             wa_script = Path("inspect_wa.ps1")

@@ -257,10 +257,11 @@ class BrowserService:
         if "page" not in r:
             return {"ok": False, **r}
         page = r["page"]
-        try:
+        try:  # focusing a localhost/LAN tab is fine; only its title/content stays hidden (read/open stay guarded)
             self._require_public(page)
-        except BrowserError as e:
-            return {"ok": False, "error": str(e)}
+            private = False
+        except BrowserError:
+            private = True
         page.bring_to_front()
         if page.is_closed() or page not in self._pages():  # verify against the real tab list
             return {"ok": False, "error": "The tab closed before it could be activated"}
@@ -269,7 +270,8 @@ class BrowserService:
         except Exception as e:  # e.g. chrome:// pages refuse evaluation
             logger.debug("visibility probe failed: %s", e)
             visible = None
-        return {"ok": True, "tab": self._info(r["index"], page), "visible": visible}
+        tab = {"index": r["index"], "url": page.url} if private else self._info(r["index"], page)
+        return {"ok": True, "tab": tab, "visible": visible}
 
     def _close_tab(self, query, close_all=False):
         pages = self._pages()

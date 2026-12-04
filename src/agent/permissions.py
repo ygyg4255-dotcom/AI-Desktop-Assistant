@@ -357,13 +357,16 @@ _TERMINAL_ASK = re.compile(
     r"|format-volume|clear-disk|remove-partition|diskpart|robocopy\b[^\n]*/(?:mir|purge|mov)"  # mass delete / move
     r"|os\.(?:remove|rename|replace|unlink|rmdir)|clear-content|set-content|add-content|out-file"  # overwrite
     r"|copy-item\b[^\n]*-force|reg(?:\.exe)?(?=\s)|schtasks|mklink|set-mppreference|netsh|taskkill|start-process"
-    r"|mshta|wmic|certutil|bitsadmin|rundll32|wsl|sc|net|cipher|takeown|xcopy|copy|cpi|ni"      # R-1: other move/exec/admin
+    r"|mshta|wmic|certutil|bitsadmin|rundll32|wsl|cipher|takeown"      # R-1: other move/exec/admin
     r"|stop-service|stop-process|set-itemproperty|\.delete\("
     r"|(?:enc|encodedcommand|iex|invoke-expression|frombase64string"                          # unclassifiable
     r"|invoke-command|icm|scriptblock|encodedarguments))\b"
     # powershell -e/-ec/-enc... (prefixes of -EncodedCommand; not -Encoding, not robocopy /E)
     r"|\b(?:powershell|pwsh)\b[^\n]*\s[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c\w*)?)?)?)?)?)?)?(?=\s|$)"
     r"|\bformat\s+[a-z]:"
+    # short words only as the command itself (line/pipe start or after cmd /c, powershell -c), never inside args/paths
+    r"|(?:^|[;&|(\n]|\s[-/](?:c|k|command)\s)\s*(?:copy|xcopy|cpi|ni"
+    r"|sc\s+(?:stop|delete|config|create|start|pause)|net\s+(?:user|localgroup|group|share|stop|start|use|accounts))\b"
     r"|\b(?:python[\d.]*|py|pythonw|node)(?:\.exe)?\s+-[ce]\b|\s-file\b|\bcmd(?:\.exe)?\b[^\n]*/[ck]\s+start\b"
     r"|\b(?:iwr|invoke-webrequest|curl|wget)\b[^\n]*-outfile\b"
     r"|>|[&.]\s*[\"']?\$"  # redirection writes/overwrites; variable-assembled calls (& $x, . $x)

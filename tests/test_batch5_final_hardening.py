@@ -49,7 +49,8 @@ def test_r1_commands_now_ask(cmd):
 
 
 @pytest.mark.parametrize("cmd", ["dir", "echo hello", "Get-Process", "python --version", "git status", "whoami",
-                                 "Get-ChildItem ."])
+                                 "Get-ChildItem .", "sc query", "net view", r"dir C:\net\copy", "echo copy a b",
+                                 "cd .net; ls", "git status --porcelain"])
 def test_r1_read_only_commands_still_run(cmd):
     assert not ask(cmd)
 
@@ -111,10 +112,40 @@ def test_n3_urls_listed_in_tool_results_do_not_vouch(tmp_path):
 
 
 # --- N-4 ---------------------------------------------------------------------------
-@pytest.mark.parametrize("tool", ["claude_code_run", "browser_video_control", "window_control", "file_search",
-                                  "file_list"])
+@pytest.mark.parametrize("tool", ["claude_code_run", "browser_video_control"])
 def test_n4_more_tools_mark_the_turn_untrusted(tool):
     assert executor_mod._reads_untrusted(tool, {})
+
+
+@pytest.mark.parametrize("tool", ["file_search", "file_list", "window_control"])
+def test_search_then_open_does_not_taint_the_turn(tmp_path, tool):
+    assert not executor_mod._reads_untrusted(tool, {})
+    ex = _executor(tmp_path, [tool])
+    ex._execute_tool_with_permission(tool, {})
+    ex._append_tool_feedback(tool, "{}", ToolResult(success=True, output={}))
+    assert not ex._execute_tool_with_permission("app_open", {"name": "notepad"}).requires_permission
+
+
+def _search_turn(tmp_path, read_tool=None):
+    ex = _executor(tmp_path, ["web_search", "file_read", "gmail_read_message"])
+    ex._turn_seen = ["look up cats"]
+    for name in ("web_search", read_tool):
+        if name:
+            ex._execute_tool_with_permission(name, {})
+            ex._append_tool_feedback(name, json.dumps([{"url": "https://cats.example/a"}]), ToolResult(success=True, output={}))
+    return ex
+
+
+def test_search_hit_fetch_runs_when_no_private_data_was_read(tmp_path):
+    ex = _search_turn(tmp_path)
+    assert not _fetch_asks(ex, "https://cats.example/a")
+    assert _fetch_asks(ex, "https://cats.example/a?d=x")  # query string could carry data
+    assert _fetch_asks(ex, "https://other.example/a")  # not a search hit
+
+
+@pytest.mark.parametrize("read_tool", ["file_read", "gmail_read_message"])
+def test_search_hit_fetch_still_asks_after_a_private_read(tmp_path, read_tool):
+    assert _fetch_asks(_search_turn(tmp_path, read_tool), "https://cats.example/a")
 
 
 @pytest.mark.parametrize("cmd", ["Get-Content a.txt", "type a.txt", "cat a.txt", "gc a.txt"])
@@ -197,13 +228,19 @@ def test_n13_read_page_refuses_a_tab_that_drifted_to_loopback():
         svc._read_page(None, 100)
 
 
-def test_n13_switch_tab_refuses_private_tab_but_not_public():
+def test_switch_tab_focuses_localhost_tab_without_its_title_while_read_page_refuses():
     svc = bs.BrowserService.__new__(bs.BrowserService)
-    bad, ok = _page("http://192.168.1.1/admin"), _page("about:blank")
+    bad, ok = _page("http://localhost:3000"), _page("about:blank")
+    bad.title.return_value = "secret dashboard"
+    bad.is_closed.return_value = False
     svc._pages = lambda: [bad]
     svc._match = lambda pages, q: {"page": bad, "index": 0}
+    svc._active = lambda pages: pages[0]
     r = svc._switch_tab("x")
-    assert r["ok"] is False and not bad.bring_to_front.called
+    assert r["ok"] is True and bad.bring_to_front.called
+    assert r["tab"] == {"index": 0, "url": "http://localhost:3000"}
+    with pytest.raises(bs.BrowserError):
+        svc._read_page(None, 100)
     svc._pages = lambda: [ok]
     svc._match = lambda pages, q: {"page": ok, "index": 0}
     svc._info = lambda i, p: {}
