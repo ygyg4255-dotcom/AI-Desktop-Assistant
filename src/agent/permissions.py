@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Optional
 from enum import Enum
 
+from src.config.paths import get_runtime_dir, is_network_path
+
 
 class PermissionLevel(Enum):
     """Permission levels for tools."""
@@ -208,8 +210,10 @@ class PermissionGate:
 _SENSITIVE_SUFFIXES = (".pem", ".key", ".pfx", ".p12", ".ppk", ".kdbx")
 _SENSITIVE_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
                        "wifi_vault", ".wifi_vault")  # Wi-Fi vault, its .corrupt-* and temp copies
-_SENSITIVE_NAMES = {"memory.json", "status.json"}
-_SENSITIVE_DIRS = {".ssh", ".aws", ".gnupg", "user data"}  # "User Data": Chrome/Edge/Brave profiles
+_SENSITIVE_NAMES = {"memory.json", "status.json", ".git-credentials", ".npmrc", ".pypirc", ".netrc", "_netrc",
+                    "credentials.json"}
+_SENSITIVE_DIRS = {".ssh", ".aws", ".gnupg", "user data",  # "User Data": Chrome/Edge/Brave profiles
+                   ".kube", ".docker", ".azure", ".claude", ".ai-desktop-assistant"}
 _SENSITIVE_DIR_PAIRS = {
     ("mozilla", "firefox"),
     ("firefox", "profiles"),
@@ -217,6 +221,7 @@ _SENSITIVE_DIR_PAIRS = {
     ("microsoft", "protect"),
     ("microsoft", "vault"),
     ("system32", "config"),
+    (".config", "gh"),
 }
 
 
@@ -230,7 +235,13 @@ def is_sensitive_path(path: str) -> bool:
     """True if ``path`` resolves to a credential/secret/browser-data location."""
     if not str(path).strip():
         return False
+    if is_network_path(path):
+        return True  # fail closed without realpath(): touching a UNC path leaks NTLM credentials
+    runtime = os.path.realpath(get_runtime_dir()).lower()
     for resolved in _canonical_candidates(path):
+        if resolved == runtime or resolved.startswith(runtime.rstrip("\\/") + os.sep):
+            return True  # Altron's own state: Gmail OAuth files, history, logs, DBs, Wi-Fi vault
+
         parts = list(Path(resolved).parts)
         # Drop NTFS alternate-data-stream suffixes and trailing dots/spaces Windows ignores.
         parts = [parts[0]] + [p.split(":")[0].rstrip(". ") for p in parts[1:]]
@@ -242,7 +253,7 @@ def is_sensitive_path(path: str) -> bool:
                 or name.startswith(_SENSITIVE_PREFIXES)
                 or name in _SENSITIVE_NAMES):
             return True
-        if any(p in _SENSITIVE_DIRS for p in parts[1:]):
+        if any(p in _SENSITIVE_DIRS or p.endswith("-brave-profile") for p in parts[1:]):
             return True
         if any(pair in _SENSITIVE_DIR_PAIRS for pair in zip(parts[1:], parts[2:])):
             return True

@@ -8,7 +8,7 @@ from typing import Optional, Dict, Any, List
 
 import psutil
 
-from src.config.log import get_logger
+from src.config.log import get_logger, redact_secrets
 from src.config.paths import runtime_file
 
 logger = get_logger(__name__)
@@ -132,7 +132,7 @@ def update_hud_status(state: Optional[str] = None, log_entry: Optional[str] = No
             _STATE["channel"] = channel
 
         if log_entry:
-            entry = log_entry.strip()
+            entry = redact_secrets(log_entry).strip()  # status.json and /status must not hold keys/tokens
             if entry:
                 logs: List[str] = _STATE.setdefault("logs", [])
                 # Never append identical consecutive entries

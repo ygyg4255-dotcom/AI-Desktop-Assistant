@@ -638,6 +638,25 @@ def handle_gui_scroll(params: Dict[str, Any]) -> ToolResult:
 # === Windows Clipboard Manager ===
 
 _CLIPBOARD_HISTORY: List[str] = []
+_SECRET_CLIP_UNTIL = 0.0  # monotonic deadline while a revealed secret (Wi-Fi password) sits on the clipboard
+
+
+def mark_clipboard_secret(seconds: float) -> None:
+    """A secret was just copied: clipboard reads stay masked for ``seconds`` (S6, audit M-9)."""
+    global _SECRET_CLIP_UNTIL
+    _SECRET_CLIP_UNTIL = time.monotonic() + seconds
+
+
+def _clip_is_secret(text: str) -> bool:
+    import src.agent.memory_store as memory_store
+    return time.monotonic() < _SECRET_CLIP_UNTIL or memory_store.looks_secret(text)
+
+
+def _masked_clip(action: str, text: str) -> ToolResult:
+    """Clipboard read result that never carries the secret (it would reach the model, TTS, Telegram, history)."""
+    return ToolResult(success=True, output={
+        "action": action, "length": len(text), "masked": True,
+        "message": f"📋 The clipboard holds {len(text)} characters that look secret; not shown."})
 
 
 def _record_clipboard_history(text: str) -> None:
@@ -780,6 +799,8 @@ def handle_clipboard_manager(params: Dict[str, Any]) -> ToolResult:
     # 2. Get / Read clipboard
     if action in ("get", "read", "قراءة", "عرض", "الحافظة"):
         clip_text = _get_clipboard_unicode()
+        if clip_text and _clip_is_secret(clip_text):
+            return _masked_clip("get", clip_text)
         if clip_text:
             _record_clipboard_history(clip_text)
             preview = clip_text[:200] + "..." if len(clip_text) > 200 else clip_text
@@ -838,6 +859,8 @@ def handle_clipboard_manager(params: Dict[str, Any]) -> ToolResult:
         _simulate_keybd(0x43, ctrl=True)
         time.sleep(0.15)
         new_text = _get_clipboard_unicode()
+        if new_text and _clip_is_secret(new_text):
+            return _masked_clip("copy_selected", new_text)
         if new_text:
             _record_clipboard_history(new_text)
             preview = new_text[:150] + "..." if len(new_text) > 150 else new_text
@@ -862,6 +885,8 @@ def handle_clipboard_manager(params: Dict[str, Any]) -> ToolResult:
             item_to_restore = _CLIPBOARD_HISTORY[index - 1]
             _set_clipboard_unicode(item_to_restore)
             _record_clipboard_history(item_to_restore)
+            if _clip_is_secret(item_to_restore):
+                return _masked_clip("history_restore", item_to_restore)
             preview = item_to_restore[:150] + "..." if len(item_to_restore) > 150 else item_to_restore
             return ToolResult(
                 success=True,
@@ -879,16 +904,18 @@ def handle_clipboard_manager(params: Dict[str, Any]) -> ToolResult:
                     output={"action": "history", "items": [], "message": "📋 سجل الحافظة فارغ حالياً."}
                 )
 
+            shown = [f"[hidden: {len(item)} characters]" if _clip_is_secret(item) else item
+                     for item in _CLIPBOARD_HISTORY]
             formatted_history = [
                 f"{i + 1}. {item[:80]}..." if len(item) > 80 else f"{i + 1}. {item}"
-                for i, item in enumerate(_CLIPBOARD_HISTORY)
+                for i, item in enumerate(shown)
             ]
             return ToolResult(
                 success=True,
                 output={
                     "action": "history",
                     "count": len(_CLIPBOARD_HISTORY),
-                    "items": _CLIPBOARD_HISTORY,
+                    "items": shown,
                     "message": "📋 سجل الحافظة:\n" + "\n".join(formatted_history)
                 }
             )

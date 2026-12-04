@@ -9,13 +9,15 @@ import re
 from pathlib import Path
 from src.config.log import redact_secrets
 from src.agent.permissions import needs_approval_file_open, needs_approval_file_copy, needs_approval_file_read, needs_approval_file_write, needs_approval_terminal_command
-from src.config.paths import KNOWN_FOLDER_NAMES, get_desktop_dir, get_known_folder
+from src.config.paths import KNOWN_FOLDER_NAMES, get_desktop_dir, get_known_folder, is_network_path, reject_network_path
 from src.agent.tools.base import ToolResult
 
 
 def resolve_user_path(value: str) -> Path:
     """Expand a tool path. 'documents/x', '~/Documents/x' and the un-redirected C:\\Users\\me\\Documents\\x
-    all map to the real (OneDrive-aware) Known Folder, so every file tool sees the same directory."""
+    all map to the real (OneDrive-aware) Known Folder, so every file tool sees the same directory.
+    UNC/device paths raise ValueError before anything touches them (NTLM leak, audit M-6)."""
+    reject_network_path(value)
     parts = re.split(r"[\\/]+", str(value or "").strip())
     if parts and parts[0] == "~":
         parts = parts[1:]
@@ -104,6 +106,9 @@ def handle_file_read(params: Dict[str, Any], approved: bool = False) -> ToolResu
     """Handle file read tool - sensitive paths (secrets, keys, browser data) need approval."""
     file_path = params.get("path", "")
     max_lines = params.get("max_lines", 100)
+
+    if is_network_path(file_path):
+        return ToolResult(success=False, output=None, error="Network (UNC) and device paths are not allowed; use a local path.")
 
     if not approved and needs_approval_file_read(file_path):
         return ToolResult(
@@ -369,6 +374,9 @@ def handle_file_open(params: Dict[str, Any], approved: bool = False) -> ToolResu
     path_str = params.get("path", "")
     if not path_str:
         return ToolResult(success=False, output=None, error="Path is required")
+
+    if is_network_path(path_str):
+        return ToolResult(success=False, output=None, error="Network (UNC) and device paths are not allowed; use a local path.")
 
     if not approved and needs_approval_file_open(path_str):
         return ToolResult(

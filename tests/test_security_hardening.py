@@ -106,7 +106,11 @@ def test_youtube_summary_is_an_untrusted_source():
 ])
 def test_terminal_download_taints_turn(tmp_path, command, untrusted):
     ex = _executor(tmp_path)
-    assert ex._execute_tool_with_permission("terminal_execute", {"command": command}).success
+    first = ex._execute_tool_with_permission("terminal_execute", {"command": command})
+    # a download is gated BEFORE it runs (audit H-1): the fetched text could carry instructions
+    assert first.requires_permission is untrusted and ex._turn_untrusted is False
+    if untrusted:  # the owner approves it: it runs, and its output taints the turn
+        assert ex._execute_tool("terminal_execute", {"command": command}, approved=True).success
     assert ex._turn_untrusted is untrusted
     if untrusted:  # downloaded text must not drive the next action silently
         assert ex._execute_tool_with_permission("media_control", {"action": "play"}).requires_permission

@@ -93,6 +93,19 @@ def get_known_folder(name: str) -> Path:
     return next((c for c in cands if c.is_dir()), cands[-1])
 
 
+def is_network_path(value: object) -> bool:
+    """True for UNC/device paths (\\\\host\\share, //host, \\\\?\\, \\\\.\\, mixed slashes), also after %VAR%
+    expansion. Merely touching one (exists/realpath) can send the user's NTLM hash to the remote host."""
+    raw = str(value or "").strip().strip('"').strip()
+    return any(len(s) >= 2 and s[0] in "\\/" and s[1] in "\\/" for s in (raw, os.path.expandvars(raw)))
+
+
+def reject_network_path(value: object) -> None:
+    """Raise ValueError for a UNC/device path, before any filesystem call."""
+    if is_network_path(value):
+        raise ValueError("Network (UNC) and device paths are not allowed; use a local path.")
+
+
 def runtime_file(name: str) -> Path:
     """Path of a runtime file in the data dir, migrating a legacy project-root copy once."""
     target = get_runtime_dir() / name

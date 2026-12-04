@@ -12,7 +12,7 @@ from src.services import network_service, secret_reveal
 from src.services.battery_monitor import get_battery_monitor
 from src.agent.permissions import needs_approval_power_control
 from src.agent.tools.base import ToolResult, _tool_error
-from src.agent.tools.desktop import _get_clipboard_unicode, _set_clipboard_unicode
+from src.agent.tools.desktop import _get_clipboard_unicode, _set_clipboard_unicode, mark_clipboard_secret
 
 logger = get_logger(__name__)
 
@@ -364,6 +364,7 @@ def _copy_secret_to_clipboard(secret: str, clear_after: float = 30.0) -> bool:
     """Copy a secret, then empty the clipboard later if it still holds that secret."""
     if not _set_clipboard_unicode(secret):
         return False
+    mark_clipboard_secret(clear_after)  # clipboard reads stay masked while the secret is there
 
     def _clear() -> None:
         if _get_clipboard_unicode() == secret:

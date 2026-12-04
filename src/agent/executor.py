@@ -8,6 +8,7 @@ import time
 import re
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Optional, List, Dict, Any, Callable, Union
 from dataclasses import dataclass, field
 from enum import Enum
@@ -173,10 +174,15 @@ class PermissionRequest:
 
 
 # Tools whose output is outside content (web/files/terminal/screen): `remember` is refused after them in the same turn.
-# Tools whose output is attacker-controllable text (email, web pages, browser tabs). After one runs, any
-# non-exempt SAFE/CONDITIONAL tool asks for approval for the rest of the turn (prompt-injection guard).
+# Tools whose output is attacker-controllable text (email, web pages, browser tabs, files, documents, notes,
+# screen, camera, clipboard). After one runs, any non-exempt SAFE/CONDITIONAL tool asks for approval for the
+# rest of the turn (prompt-injection guard), and the result reaches the model wrapped as untrusted data.
 _UNTRUSTED_SOURCE_RE = re.compile(r"^(?:gmail_(?:list|read)|browser_(?:read_page|list_tabs)|web_fetch|web_search|whatsapp_read"
-                                  r"|youtube_play_and_summarize)")  # transcript/description is third-party text
+                                  r"|youtube_play_and_summarize"  # transcript/description is third-party text
+                                  r"|file_read|note_read|clipboard_manager|capture_and_inspect_screen|capture_camera"
+                                  r"|(?:word|deck|grid|pdf)craft_read|steam_search_store)")
+# clipboard_manager actions that only write: they return no third-party text.
+_CLIPBOARD_WRITE_ACTIONS = frozenset({"set", "copy", "نسخ", "وضع", "clear", "empty", "مسح", "تفريغ", "paste", "لصق", "الصق"})
 # A terminal command that downloads web content returns attacker-controllable text just like web_fetch.
 _TERMINAL_NET_RE = re.compile(r"https?://|\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer"
                               r"|bitsadmin|certutil|webclient|downloadstring|downloadfile|httpclient)\b", re.I)
@@ -237,6 +243,22 @@ def _validated_response(data: Any) -> Dict[str, Any]:
     if not isinstance(content, list) or any(not isinstance(b, dict) for b in content):
         raise MalformedModelResponse("response content is not a list of blocks")
     return {**data, "content": content}
+
+
+def _reads_untrusted(tool_name: str, tool_input: Optional[Dict[str, Any]]) -> bool:
+    """True when this call hands attacker-controllable text to the model."""
+    inp = tool_input or {}
+    if tool_name == "terminal_execute":
+        return bool(_TERMINAL_NET_RE.search(str(inp.get("command") or "")))
+    if tool_name == "clipboard_manager":
+        return str(inp.get("action") or "get").strip().lower() not in _CLIPBOARD_WRITE_ACTIONS
+    return bool(_UNTRUSTED_SOURCE_RE.search(tool_name))
+
+
+def _url_host_named(host: str, text: str) -> bool:
+    """``host`` (minus www.) appears as a whole host name in ``text``."""
+    host = host.lower().removeprefix("www.")
+    return bool(host) and re.search(r"(?<![\w.-])(?:www\.)?" + re.escape(host) + r"(?![\w-])", text.lower()) is not None
 
 
 _EXTERNAL_TOOL_RE = re.compile(r"web|browse|fetch|search|read|http|terminal|screenshot|screen|ocr|clipboard|youtube|claude_code|camera|vision|telegram", re.I)
@@ -773,7 +795,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._persona_cache: Optional[str] = None
         self._tool_failures: Dict[str, int] = {}
         self._turn_outcomes: list = []  # (tool, ok) per executed tool this turn
-        self._turn_tainted = self._turn_untrusted = False
+        self._turn_tainted = self._turn_untrusted = self._turn_private = False
+        self._turn_seen: List[str] = [""]  # user text + this turn's tool results (web_fetch URL check)
         self._memory.clear()
         self._state = AgentState.IDLE
         self._conversation_id: Optional[int] = None
@@ -846,7 +869,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         Only the newest screenshot stays in the in-memory message list (older ones become
         a text placeholder), and image data is never passed to ``_remember``/history.
         """
-        text = tool_result_prompt(tool_name, result_repr, result.success, self._tool_failures.get(tool_name, 0))
+        self._turn_seen.append(result_repr)  # URLs here may be fetched later
+        text = tool_result_prompt(tool_name, result_repr, result.success, self._tool_failures.get(tool_name, 0),
+                                  untrusted=bool(_UNTRUSTED_SOURCE_RE.search(tool_name)))
         if any(not ok for _, ok in self._turn_outcomes):  # multi-step: keep the final reply honest per step
             text += (" Steps this turn: " + ", ".join(f"{n} {'ok' if ok else 'FAILED'}" for n, ok in self._turn_outcomes)
                      + ". In your reply say which steps succeeded and which failed; never claim a FAILED step was done.")
@@ -866,6 +891,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
     def _remember(self, role: str, content: str, outcomes: Optional[List[str]] = None) -> None:
         """Record a turn in working memory and persistent history; assistant turns carry the action tag."""
+        if role == "assistant" and self._turn_private:
+            content = "[Reply not stored: it may quote clipboard text.]"
         stored = tag_reply(content, outcomes or []) if role == "assistant" else content
         self._memory.add_message(role, stored)
         self._history.append(role, stored)
@@ -999,9 +1026,10 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 "ask the user to say it directly."))
         if _EXTERNAL_TOOL_RE.search(tool_name):
             self._turn_tainted = True
-        if _UNTRUSTED_SOURCE_RE.search(tool_name) or (
-                tool_name == "terminal_execute" and _TERMINAL_NET_RE.search(str((tool_input or {}).get("command") or ""))):
+        if _reads_untrusted(tool_name, tool_input):
             self._turn_tainted = self._turn_untrusted = True
+            if tool_name == "clipboard_manager":
+                self._turn_private = True  # the reply may quote clipboard text: kept out of history (audit M-9)
         update_hud_status(phase="executing_tool", log_entry=None)
         try:
             result = tool.run(tool_input, approved=approved)
@@ -1168,7 +1196,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         content = self._request_approval(tool_name, tool_input, result, user_message)
         self._resume_ctx = (
             {"user_message": user_message, "origin": self._origin, "done": list(tool_outcomes or []),
-             "taint": (self._turn_tainted, self._turn_untrusted)}
+             # the approved tool's own output (e.g. a download) taints the resumed steps too
+             "taint": (self._turn_tainted or _reads_untrusted(tool_name, tool_input),
+                       self._turn_untrusted or _reads_untrusted(tool_name, tool_input))}
             if more_steps and self._approvals is not None else None
         )
         self._messages.append(Message(role="assistant", content=content, timestamp=time.time()))
@@ -1197,6 +1227,15 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             futures = [pool.submit(self._execute_tool_with_permission, u["name"], u["input"]) for u in tool_uses]
             return [f.result() for f in futures]  # submit order == original order
 
+    def _fetch_vouched(self, tool_input: Optional[Dict[str, Any]]) -> bool:
+        """A web_fetch URL the user or an earlier tool result gave verbatim, or a query-less URL on a host the
+        user named. Anything else, after untrusted reads, could exfiltrate data in the URL."""
+        url = str((tool_input or {}).get("url") or "").strip().split("#", 1)[0]
+        if not url or any(url in text for text in self._turn_seen):
+            return True
+        parts = urlsplit(url)
+        return not parts.query and _url_host_named(parts.hostname or "", self._turn_seen[0])
+
     def _execute_tool_with_permission(
         self,
         tool_name: str,
@@ -1212,11 +1251,19 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 error=f"Unknown tool: {tool_name}"
             )
 
-        if (self._turn_untrusted and tool_name not in TAINT_EXEMPT_TOOLS
+        net_command = tool_name == "terminal_execute" and _reads_untrusted(tool_name, tool_input)
+        if ((self._turn_untrusted or net_command) and tool_name not in TAINT_EXEMPT_TOOLS
                 and not self._gate.is_dangerous(tool_name)):  # untiered tools are gated too (fail closed)
-            # Untrusted email/web text was read this turn: it must not trigger actions silently.
-            return ToolResult(success=False, output=None, requires_permission=True,
-                              permission_message="This turn read untrusted email/web content; confirm this action is what you asked for.")
+            # Untrusted text was read this turn (or this command downloads some): no silent actions.
+            return ToolResult(success=False, output=None, requires_permission=True, permission_message=(
+                "This command downloads web content; confirm it is what you asked for." if not self._turn_untrusted else
+                "This turn read untrusted content (email, web, file, screen or clipboard); "
+                "confirm this action is what you asked for."))
+        if self._turn_untrusted and tool_name == "web_fetch" and not self._fetch_vouched(tool_input):
+            # A URL nobody gave verbatim could carry data read this turn to an attacker (audit H-2).
+            return ToolResult(success=False, output=None, requires_permission=True, permission_message=(
+                f"Fetch {str((tool_input or {}).get('url') or '')[:200]} after reading untrusted content; "
+                "confirm this URL is what you asked for."))
 
         # Check session permission
         if self._gate.get_permission_level(tool_name) == PermissionLevel.ALLOW:
@@ -1377,8 +1424,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         """
         self._origin = origin
         self._tool_failures = {}
+        self._turn_seen = [user_message or ""]  # user text + this turn's tool results (web_fetch URL check)
         if resume_prompt is None:
-            self._turn_tainted = self._turn_untrusted = False
+            self._turn_tainted = self._turn_untrusted = self._turn_private = False
             self._turn_outcomes = []
         else:  # a resumed turn keeps the paused turn's taint even if another turn ran in between
             self._turn_tainted = self._turn_tainted or bool(resume_taint[0])

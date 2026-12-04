@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from src.config.log import get_logger, redact_secrets
-from src.config.paths import get_desktop_dir
+from src.config.paths import get_desktop_dir, is_network_path
 
 logger = get_logger(__name__)
 
@@ -69,6 +69,8 @@ def _user_path(raw: object) -> Path:
     text = str(raw or "").strip().strip('"').strip()
     if not text:
         raise ArtcraftError("A file path is required.")
+    if is_network_path(text):  # before any filesystem call: touching a UNC path leaks NTLM credentials
+        raise ArtcraftError("Network (UNC) and device paths are not allowed; use a local path.")
     path = Path(os.path.expandvars(os.path.expanduser(text)))
     if not path.is_absolute():
         path = get_desktop_dir() / path

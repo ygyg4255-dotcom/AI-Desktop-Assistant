@@ -90,6 +90,12 @@ def is_duplicate_approval_reply(res, bridge) -> bool:
     return bridge is not None and getattr(res, "error", None) == "awaiting approval"
 
 
+def mirror_to_telegram(res) -> None:
+    """Copy a HUD/voice reply to Telegram, except clipboard reads: clipboard text stays on this PC (audit M-9)."""
+    if "clipboard_manager" not in (getattr(res, "tools_used", None) or []):
+        send_telegram_message_async(res.content)
+
+
 def make_approval_listener(bridge_ref: list, notify_telegram=send_telegram_message_async):
     """Deliver approval events to the HUD log and (when configured) Telegram.
 
@@ -367,7 +373,7 @@ def main() -> None:
             if res and res.content:
                 logger.info("Altron: %s", res.content)
                 update_hud_status(state="Idle", log_entry=f"Altron: {res.content}")
-                send_telegram_message_async(res.content)
+                mirror_to_telegram(res)
                 # Sentences were already queued for speech while streaming.
                 if (tts_manager.is_enabled and not tts_manager.is_muted
                         and not getattr(res, "streamed_speech", False)):
@@ -457,7 +463,7 @@ def main() -> None:
                         if response and response.content:
                             logger.info("Altron: %s", response.content)
                             update_hud_status(log_entry=f"Altron: {response.content}")
-                            send_telegram_message_async(response.content)
+                            mirror_to_telegram(response)
 
                             t_tts_start = time.perf_counter()
                             if not response.streamed_speech:  # else already spoken sentence by sentence

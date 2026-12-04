@@ -36,7 +36,8 @@ def _asks(ex, name, args):
 ])
 def test_terminal_destructive_commands_require_approval(ex, command):
     assert needs_approval_terminal_command(command)
-    assert _asks(ex, "terminal_execute", {"command": command})
+    # a download command ("irm http://x") is stopped earlier, by the untrusted-content gate (no callback there)
+    assert ex._execute_tool_with_permission("terminal_execute", {"command": command}).requires_permission
 
 
 def test_power_control_shutdown_restart_require_approval(ex):
