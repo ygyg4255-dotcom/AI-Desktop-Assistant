@@ -138,7 +138,7 @@ def test_executor_skips_card_inside_window_but_not_for_destructive(tmp_path, mon
     for name in ("gui_hotkey", "file_delete"):
         ex._registry.get(name).handler = handler
     _approve(mgr)
-    assert ex._execute_tool_with_permission("gui_hotkey", {"keys": "ctrl+c"}).success
+    assert ex._execute_tool_with_permission("gui_hotkey", {"keys": ["ctrl", "c"]}).success  # trust is bound to the approved args
     assert ran == [True]
     assert ex._execute_tool_with_permission("file_delete", {"path": "x"}).requires_permission
 

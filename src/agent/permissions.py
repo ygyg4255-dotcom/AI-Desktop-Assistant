@@ -49,8 +49,6 @@ class PermissionGate:
         # for looking through the webcam; the handlers still validate their input.
         "gui_click",
         "gui_scroll",
-        "gui_type",    # handlers still refuse secrets/credential windows; the untrusted-content
-        "gui_hotkey",  # gate asks for them after email/web text was read in the turn
         "capture_camera",
         "camera_start",  # turning the camera on/off is the user's explicit request;
         "camera_stop",   # frames stay in RAM and never go to Claude unless asked
@@ -143,6 +141,8 @@ class PermissionGate:
         "terminal_execute",  # needs_approval_terminal_command
         "file_write",        # needs_approval_file_write: overwriting asks, creating does not
         "file_copy",         # needs_approval_file_copy: overwriting asks
+        "gui_type",          # Enter into a shell/Run dialog or a command-looking line asks; handlers refuse secrets
+        "gui_hotkey",        # Win+R / Win+X ask
     }
 
     # Tools that require explicit permission
@@ -328,12 +328,15 @@ _TERMINAL_ASK = re.compile(
     r"|rm|rmdir|rd|del|erase|ri|remove-item|unlink|delete|rmtree"                            # delete
     r"|mv|move|mi|move-item|ren|rename|rni|rename-item|movefile|moveto"                      # move
     r"|uninstall|uninstall-\w+|remove-appxpackage|remove-appxprovisionedpackage"              # uninstall
-    r"|format-volume|clear-disk|remove-partition|diskpart|robocopy\b[^\n]*/(?:mir|purge)"       # mass delete
+    r"|format-volume|clear-disk|remove-partition|diskpart|robocopy\b[^\n]*/(?:mir|purge|mov)"  # mass delete / move
+    r"|os\.(?:remove|rename|replace|unlink|rmdir)|clear-content|set-content|add-content|out-file"  # overwrite
+    r"|copy-item\b[^\n]*-force|reg(?:\.exe)?(?=\s)|schtasks|mklink|set-mppreference|netsh|taskkill|start-process"
     r"|(?:enc|encodedcommand|iex|invoke-expression|frombase64string"                          # unclassifiable
     r"|invoke-command|icm|scriptblock|encodedarguments))\b"
     # powershell -e/-ec/-enc... (prefixes of -EncodedCommand; not -Encoding, not robocopy /E)
     r"|\b(?:powershell|pwsh)\b[^\n]*\s[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c\w*)?)?)?)?)?)?)?(?=\s|$)"
     r"|\bformat\s+[a-z]:"
+    r"|>|[&.]\s*[\"']?\$"  # redirection writes/overwrites; variable-assembled calls (& $x, . $x)
     r"|\bmsiexec\b[^\n]*\s/(?:x|uninstall)\b|\b(?:apt|apt-get|dnf|yum|brew)\s+(?:remove|purge)\b"
     r"|::(?:delete|move)\b|\bsystemctl\s+(?:reboot|poweroff|halt)\b|\binit\s+[06]\b",
     re.IGNORECASE,
@@ -353,8 +356,13 @@ _PLAIN_APP_NAME = re.compile(r"^\w[\w .+\-()]{0,63}$")
 _SETTINGS_URI = re.compile(r"^ms-settings:[\w\-./]*$", re.IGNORECASE)
 
 
+# Shells, interpreters and admin consoles: launching one is a free command line.
+_SHELL_APPS = frozenset({"powershell", "pwsh", "cmd", "wt", "mshta", "wscript", "cscript", "regedit", "mmc",
+                         "rundll32", "python", "pythonw"})
+
+
 def needs_approval_app_open(app_name: str = "", path: str = "") -> bool:
-    """Only a plain app name (no path, extension, or shell metacharacters) auto-opens."""
+    """Only a plain app name (no path, extension, shell/interpreter or metacharacters) auto-opens."""
     if str(path or "").strip():
         return True
     name = str(app_name or "").strip()
@@ -362,4 +370,46 @@ def needs_approval_app_open(app_name: str = "", path: str = "") -> bool:
         return False
     if not _PLAIN_APP_NAME.match(name):
         return True  # separators, drive letters, quotes, &|<>^% etc.
+    if _SHELL_APPS & set(re.split(r"[\s.]+", name.lower())):
+        return True  # "powershell -enc ...", "cmd.exe", "python"
     return _has_risky_extension(name)
+
+
+_WIN_KEYS = {"win", "windows", "winleft", "winright", "cmd", "command"}
+_SHELL_WINDOW = re.compile(r"^run$|powershell|pwsh|command prompt|\bcmd\b|windows terminal|\bwsl\b|\bbash\b", re.I)
+
+
+def needs_approval_gui_hotkey(keys) -> bool:
+    """Win+R (Run) and Win+X (admin menu) are a command line in two keystrokes."""
+    ks = {str(k).strip().lower() for k in keys or []}
+    return bool(ks & _WIN_KEYS and ks & {"r", "x"})
+
+
+def needs_approval_gui_type(text: str, press_enter: bool, window_title: str = "") -> bool:
+    """Typing + Enter into a shell / Run dialog, or a command-looking line, executes it."""
+    if not (press_enter or "\n" in text or "\r" in text):
+        return False
+    return bool(_SHELL_WINDOW.search(window_title or "")) or needs_approval_terminal_command(text)
+
+
+# Processes app_close / window_close must never touch (hard refusal, not an approval prompt).
+_PROTECTED_PROC = re.compile(r"^(?:csrss|winlogon|lsass|explorer|altron|pythonw?[\d.]*)$")
+
+
+def _own_tree_pids() -> set:
+    import psutil
+    try:
+        me = psutil.Process(os.getpid())
+        return {me.pid} | {p.pid for p in me.children(recursive=True)} | {p.pid for p in me.parents()}
+    except psutil.Error:
+        return {os.getpid()}
+
+
+def protected_process_reason(name: str = "", pid=None, allow_explorer: bool = False) -> str:
+    """Non-empty refusal text if the process is system-critical or part of Altron's own tree."""
+    stem = re.sub(r"\.exe$", "", str(name or "").strip().lower())
+    if _PROTECTED_PROC.match(stem) and not (allow_explorer and stem == "explorer"):
+        return f"'{stem}' is a protected process and cannot be closed."
+    if pid is not None and int(pid) in _own_tree_pids():
+        return "That process belongs to Altron itself and cannot be closed."
+    return ""

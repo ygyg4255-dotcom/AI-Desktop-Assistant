@@ -248,6 +248,7 @@ class ApprovalManager:
         self._pin_hash = pin_hash or (lambda: pin_mod.configured_hash())
         self._lock = threading.RLock()
         self._trust_until = 0.0
+        self._trust_hash: Optional[str] = None
         self._requests: Dict[str, ApprovalRequest] = {}
         self._listeners: List[Listener] = []
         self._sweeper: Optional[threading.Thread] = None
@@ -262,16 +263,34 @@ class ApprovalManager:
         denied or expired) or "executed" (approved tool finished; see request.result)."""
         self._listeners.append(listener)
 
-    def grant_trust(self) -> None:
+    def grant_trust(self, bound_hash: Optional[str] = None) -> None:
+        """Open the window; ``bound_hash`` (the approved call's args hash) limits it to that exact call."""
         secs = _trust_seconds()
         self._trust_until = self._clock() + secs if secs > 0 else 0.0
+        self._trust_hash = bound_hash
 
     def revoke_trust(self) -> None:
         self._trust_until = 0.0
+        self._trust_hash = None
 
-    def trust_active(self, tool_name: str) -> bool:
-        """True while a PIN-granted trust window is open AND the tool is in the medium-risk allow-list."""
-        return tool_name in TRUSTED_TOOLS and self.pin_required and self._clock() < self._trust_until
+    def trust_active(self, tool_name: str, tool_input: Optional[Dict[str, Any]] = None,
+                     origin: str = "") -> bool:
+        """True while a PIN-granted trust window is open AND the tool is in the medium-risk allow-list.
+
+        With ``tool_input`` the window only covers the exact call that was PIN-approved; app_open never
+        gets it for a path / .exe / shell (needs_approval_app_open), and a voice turn never does."""
+        if not (tool_name in TRUSTED_TOOLS and self.pin_required and self._clock() < self._trust_until):
+            return False
+        if origin == CHANNEL_VOICE:
+            return False
+        if tool_input is None:
+            return True  # legacy name-only check
+        from src.agent.permissions import needs_approval_app_open
+        if tool_name == "app_open" and needs_approval_app_open(
+                str(tool_input.get("app_name") or ""), str(tool_input.get("path") or "")):
+            return False
+        return self._trust_hash is None or hmac.compare_digest(
+            self._trust_hash, args_hash(tool_name, {k: v for k, v in tool_input.items() if not str(k).startswith("_")}))
 
     def _notify(self, event: str, req: ApprovalRequest) -> None:
         if event == "resolved" and req.status in (DENIED, EXPIRED):
@@ -407,7 +426,7 @@ class ApprovalManager:
                 req.status, req.resolved_via = DENIED, via
                 outcome = LOCKED
         if outcome == APPROVED and req.tool_name in TRUSTED_TOOLS:
-            self.grant_trust()
+            self.grant_trust(req.args_hash)
         self._notify("resolved", req)
         if outcome == APPROVED:
             self._dispatch(lambda: self._run(req))

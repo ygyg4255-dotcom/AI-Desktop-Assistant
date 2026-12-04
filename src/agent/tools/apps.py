@@ -14,7 +14,7 @@ from src.config.log import get_logger
 import src.agent.screen_geometry as geo
 from src.agent.vision import compress_image_file, image_block, jpeg_dimensions
 from src.services import steam_service
-from src.agent.permissions import needs_approval_app_open, needs_approval_claude_code
+from src.agent.permissions import needs_approval_app_open, needs_approval_claude_code, protected_process_reason
 from src.agent.tools.base import ToolResult, _tool_error
 from src.agent.tools.desktop import _run_gui, handle_gui_click
 from src.agent.tools.web import _public_get_text, handle_browser_open_url
@@ -240,6 +240,12 @@ def handle_app_close(params: Dict[str, Any], approved: bool = False) -> ToolResu
             exe = _process_name(app_name)
             # Exact match: substring "code" would also hit unrelated processes.
             procs = [p for p in psutil.process_iter(["pid", "name"]) if (p.info["name"] or "").lower() == exe]
+
+        for p in procs:  # hard refusal (no approval prompt): system-critical processes and Altron's own tree
+            pid = getattr(p, "pid", None) or p.info["pid"]
+            reason = protected_process_reason(p.info["name"] if getattr(p, "info", None) else p.name(), pid)
+            if reason:
+                return ToolResult(success=False, output=None, error=reason)
 
         # Ask windows to close first so apps (Brave "Restore pages?") shut down cleanly.
         _post_wm_close({p.pid if hasattr(p, "pid") else p.info["pid"] for p in procs})

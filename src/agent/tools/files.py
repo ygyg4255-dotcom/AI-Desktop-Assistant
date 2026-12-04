@@ -407,6 +407,16 @@ def handle_file_open(params: Dict[str, Any], approved: bool = False) -> ToolResu
         return ToolResult(success=False, output=None, error=str(e))
 
 
+_TERMINAL_MAX_TIMEOUT, _TERMINAL_MAX_CHARS = 120, 20000
+
+
+def _terminal_timeout(value) -> int:
+    try:
+        return max(1, min(int(value), _TERMINAL_MAX_TIMEOUT))
+    except (TypeError, ValueError):
+        return 60
+
+
 def handle_terminal_command(params: Dict[str, Any], approved: bool = False) -> ToolResult:
     """Handle terminal command execution - requires permission."""
     command = params.get("command", "")
@@ -431,19 +441,19 @@ def handle_terminal_command(params: Dict[str, Any], approved: bool = False) -> T
             cmd_args,
             capture_output=True,
             text=True,
-            timeout=params.get("timeout", 60)
+            timeout=_terminal_timeout(params.get("timeout"))
         )
         return ToolResult(
             success=(proc.returncode == 0),
             output={
-                "stdout": proc.stdout.strip(),
-                "stderr": proc.stderr.strip(),
+                "stdout": proc.stdout.strip()[:_TERMINAL_MAX_CHARS],
+                "stderr": proc.stderr.strip()[:_TERMINAL_MAX_CHARS],
                 "exit_code": proc.returncode
             },
-            error=proc.stderr.strip() if proc.returncode != 0 else None
+            error=proc.stderr.strip()[:_TERMINAL_MAX_CHARS] if proc.returncode != 0 else None
         )
     except subprocess.TimeoutExpired:
-        return ToolResult(success=False, output=None, error="Command execution timed out (60s limit)")
+        return ToolResult(success=False, output=None, error="Command execution timed out")
     except Exception as e:
         return ToolResult(success=False, output=None, error=str(e))
 

@@ -1292,7 +1292,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             result = self._run_tool(tool_name, tool, tool_input)
 
             if (result.requires_permission and self._approvals is not None and not self._turn_untrusted
-                    and self._approvals.trust_active(tool_name)):
+                    and self._approvals.trust_active(tool_name, tool_input, self._origin)):
                 return self._run_tool(tool_name, tool, tool_input, True)  # PIN session-trust window
 
             if result.requires_permission:

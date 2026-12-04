@@ -5,6 +5,7 @@ import platform
 import re
 from src.config.log import get_logger, redact_secrets
 import src.agent.screen_geometry as geo
+from src.agent.permissions import needs_approval_gui_hotkey, needs_approval_gui_type, protected_process_reason
 from src.agent.tools.base import ToolResult
 
 logger = get_logger(__name__)
@@ -221,6 +222,19 @@ def _visible_windows() -> List[tuple]:
     return out
 
 
+def _protected_window(hwnd: int) -> str:
+    """Refusal text if the window belongs to a system-critical process or Altron itself ("" otherwise)."""
+    try:
+        import psutil
+        import win32process
+        pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+        # A File Explorer window is closed via WM_CLOSE harmlessly; only app_close kills explorer.exe itself.
+        return protected_process_reason(psutil.Process(pid).name(), pid, allow_explorer=True)
+    except Exception as e:
+        logger.debug("window owner lookup failed: %s", e)
+        return ""
+
+
 def handle_window_close(params: Dict[str, Any], approved: bool = False) -> ToolResult:
     """Close ONE window (WM_CLOSE) by title substring or hwnd; sibling windows/processes stay open."""
     title = str(params.get("title") or "").strip()
@@ -242,6 +256,9 @@ def handle_window_close(params: Dict[str, Any], approved: bool = False) -> ToolR
             return ToolResult(success=False, output=None,
                               error=f"{len(matches)} windows match '{title}' ({listing}). Retry with a more specific title or the hwnd")
         h, t = matches[0]
+        refusal = _protected_window(h)
+        if refusal:
+            return ToolResult(success=False, output=None, error=refusal)
         win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
         time.sleep(0.25)
         closed = h not in {x for x, _ in _visible_windows()}
@@ -569,7 +586,7 @@ def handle_gui_click(params: Dict[str, Any]) -> ToolResult:
     return _run_gui(_do)
 
 
-def handle_gui_type(params: Dict[str, Any]) -> ToolResult:
+def handle_gui_type(params: Dict[str, Any], approved: bool = False) -> ToolResult:
     text = params.get("text")
     press_enter = params.get("press_enter", False)
     if isinstance(press_enter, str):
@@ -590,6 +607,10 @@ def handle_gui_type(params: Dict[str, Any]) -> ToolResult:
                           error=f"Refusing to type: the focused window ('{title}') looks like a sign-in or password prompt. "
                                 "Ask the user to enter credentials themselves.")
 
+    if not approved and needs_approval_gui_type(text, bool(press_enter), title):
+        return ToolResult(success=False, output=None, requires_permission=True, is_dangerous=True,
+                          permission_message=f"Type and run a command line in '{title or 'the focused window'}'")
+
     def _do(pg):
         pg.write(text, interval=0.02)
         if press_enter:
@@ -599,7 +620,7 @@ def handle_gui_type(params: Dict[str, Any]) -> ToolResult:
     return _run_gui(_do)
 
 
-def handle_gui_hotkey(params: Dict[str, Any]) -> ToolResult:
+def handle_gui_hotkey(params: Dict[str, Any], approved: bool = False) -> ToolResult:
     keys = params.get("keys")
     if isinstance(keys, str):
         keys = [k for k in re.split(r"\+|\s+", keys) if k]
@@ -611,6 +632,10 @@ def handle_gui_hotkey(params: Dict[str, Any]) -> ToolResult:
     bad = [k for k in keys if not (k in _GUI_KEY_NAMES or (len(k) == 1 and k.isascii() and (k.isalnum() or k in _GUI_PUNCT)))]
     if bad:
         return ToolResult(success=False, output=None, error=f"Unsupported key(s): {', '.join(bad)}.")
+
+    if not approved and needs_approval_gui_hotkey(keys):
+        return ToolResult(success=False, output=None, requires_permission=True, is_dangerous=True,
+                          permission_message=f"Press {'+'.join(keys)} (opens the Run box or admin menu)")
 
     def _do(pg):
         pg.hotkey(*keys)

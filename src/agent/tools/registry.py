@@ -474,7 +474,7 @@ def create_default_registry() -> ToolRegistry:
             ToolParameter("press_enter", "boolean", "Press Enter afterwards (default False)", required=False, default=False),
         ],
         handler=handle_gui_type,
-        requires_permission=False,
+        requires_permission=True,  # CONDITIONAL: Enter into a shell/Run dialog asks
     ))
     registry.register(Tool(
         name="gui_hotkey",
@@ -484,7 +484,7 @@ def create_default_registry() -> ToolRegistry:
             ToolParameter("keys", "array", 'Keys pressed together, e.g. ["ctrl", "c"] (max 4)'),
         ],
         handler=handle_gui_hotkey,
-        requires_permission=False,
+        requires_permission=True,  # CONDITIONAL: Win+R / Win+X ask
     ))
     registry.register(Tool(
         name="gui_scroll",

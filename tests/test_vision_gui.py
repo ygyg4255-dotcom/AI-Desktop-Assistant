@@ -216,12 +216,12 @@ def test_gui_type_and_hotkey_run_without_pin_prompt(pg, name, args, tmp_path):
     """PIN policy: only power, file move/delete and uninstall ask; typing and hotkeys run directly."""
     gate = PermissionGate()
     tool = create_default_registry().get(name)
-    assert gate.is_safe(name) and not gate.is_dangerous(name) and not gate.is_conditional(name)
-    assert not tool.requires_permission and gate.get_permission_level(name) == PermissionLevel.ALLOW
+    assert gate.is_conditional(name) and not gate.is_dangerous(name)  # batch 2: only shell/Run input asks
+    assert tool.requires_permission and gate.get_permission_level(name) == PermissionLevel.ASK
 
     ex, _, _ = _executor(tmp_path)
     callback = MagicMock()
-    result = ex._execute_tool_with_permission(name, {**args, "_approved": True}, callback)
+    result = ex._execute_tool_with_permission(name, args, callback)
 
     assert result.success and not result.requires_permission
     callback.assert_not_called()

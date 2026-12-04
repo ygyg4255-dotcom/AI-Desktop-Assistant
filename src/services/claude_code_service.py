@@ -1,5 +1,6 @@
 """Delegate coding tasks to the local Claude Code CLI (non-interactive, no shell)."""
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -57,11 +58,16 @@ def find_vscode_binary() -> Optional[str]:
     return shutil.which("code") or shutil.which("code.cmd")
 
 
+_UNSAFE_NAME_CHARS = re.compile(r'[&|<>^%!"]')
+
+
 def resolve_project_path(project_path: Optional[str]) -> Path:
     """Default to cwd; a bare folder name lives under ~/Desktop."""
     if not project_path or not str(project_path).strip():
         return Path.cwd()
     raw = str(project_path).strip().strip('"')
+    if _UNSAFE_NAME_CHARS.search(raw):  # the VS Code launcher goes through cmd.exe (audit NV-1)
+        raise ValueError('Project path contains shell metacharacters (& | < > ^ % ! ")')
     expanded = Path(os.path.expanduser(raw))
     if expanded.is_absolute():
         return expanded
@@ -98,7 +104,10 @@ def run_claude_code(prompt: str, project_path: Optional[str] = None,
         return _result(False, "Claude Code CLI ('claude') was not found. Install it with "
                        "'npm install -g @anthropic-ai/claude-code'.", None, None)
 
-    target = resolve_project_path(project_path)
+    try:
+        target = resolve_project_path(project_path)
+    except ValueError as err:
+        return _result(False, str(err), None, None)
     if not target.is_dir():
         if not create_if_missing:
             return _result(False, f"Project folder does not exist: {target}", None, target)
