@@ -11,7 +11,7 @@ import sys
 import time
 
 import psutil
-from PySide6.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -20,23 +20,24 @@ from src.config.paths import runtime_file
 
 logger = get_logger(__name__)
 
-COMPACT = (150, 36)
-EXPANDED = (360, 68)
+COMPACT = (150, 36)  # the capsule never resizes: state is shown by eye color only
 RADIUS = 20
 FPS_MS = 33
-ANIM_MS = 200
-COLLAPSE_MS = 4000
-DONE_MS = 1000
-HOLD_MS = 4000
+DONE_MS = 2500  # green / red hold before fading back to white
+HOLD_MS = 2500
+FADE = 0.15  # per-frame easing of the shown eye color
 POLL_MS = 250
 
 STATES = ("idle", "listening", "thinking", "executing", "done", "alert", "error")
 ANIMATED = {"listening", "thinking"}
-EYE_COLOR = {"executing": QColor(150, 210, 255), "alert": QColor(255, 185, 70), "error": QColor(255, 95, 95)}
+IDLE_COLOR = QColor("#FFFFFF")
+BLUE = QColor("#3B82F6")
+EYE_COLOR = {"listening": BLUE, "thinking": BLUE, "executing": BLUE, "done": QColor("#22C55E"),
+             "alert": QColor(255, 185, 70), "error": QColor("#EF4444")}
 _PHASE_TO_STATE = {"listening": "listening", "thinking": "thinking", "executing_tool": "executing",
                    "awaiting_approval": "alert", "error": "error"}
 LOOK = 4.0  # max eye travel toward the cursor, px
-EYE_GAP = (11, 130)  # eye offset from center: compact, fully expanded
+EYE_GAP = 11  # eye offset from center
 
 
 def notch_rect(screen: QRect, size) -> QRect:
@@ -48,6 +49,8 @@ def notch_rect(screen: QRect, size) -> QRect:
 def state_for_phase(phase: str, previous: str) -> str:
     """Map a hud_status phase to an eye state; finishing a turn shows ``done`` briefly."""
     if phase == "idle":
+        if previous in ("done", "error"):
+            return previous  # let the revert timer hold the color, then fade to white
         return "done" if previous in ("thinking", "executing") else "idle"
     return _PHASE_TO_STATE.get(phase, previous)
 
@@ -59,7 +62,7 @@ class DynamicIsland(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.state = "idle"
-        self.expanded = False
+        self._shown = QColor(IDLE_COLOR)  # eased toward eye_color()
         self._hovered = False
         self._t0 = time.monotonic()
         self._blink_until = 0.0
@@ -70,14 +73,7 @@ class DynamicIsland(QWidget):
 
         self._frame = QTimer(self, interval=FPS_MS, timeout=self._tick)
         self._blink = QTimer(self, singleShot=True, timeout=self._start_blink)
-        self._collapse = QTimer(self, singleShot=True, timeout=self._auto_collapse)
         self._revert = QTimer(self, singleShot=True, timeout=lambda: self.set_state("idle"))
-        self._anim = QPropertyAnimation(self, b"geometry", self, duration=ANIM_MS,
-                                        easingCurve=QEasingCurve.OutCubic)
-        # translucent layered windows on Windows leave a stale shell unless every geometry step repaints
-        self._anim.valueChanged.connect(lambda *_: self.update())
-        self._anim.finished.connect(self.update)
-
         app = QGuiApplication.instance()
         app.primaryScreenChanged.connect(self._watch_screen)
         self._screen = None
@@ -94,38 +90,19 @@ class DynamicIsland(QWidget):
         self.recenter()
 
     def _target_rect(self) -> QRect:
-        return notch_rect(self._screen.geometry(), EXPANDED if self.expanded else COMPACT)
+        return notch_rect(self._screen.geometry(), COMPACT)
 
     def recenter(self, *_):
-        self._anim.stop()
         self.setGeometry(self._target_rect())
-
-    def set_expanded(self, expanded: bool) -> None:
-        if expanded == self.expanded:
-            return
-        self.expanded = expanded
-        if not expanded:
-            self._sync_frame_timer()
-        self._anim.stop()
-        self._anim.setStartValue(self.geometry())
-        self._anim.setEndValue(self._target_rect())
-        self._anim.start()
-
-    def _auto_collapse(self) -> None:
-        if not self._hovered and self.state != "executing":
-            self.set_expanded(False)
 
     def enterEvent(self, event):
         self._hovered = True
-        self._collapse.stop()  # hovering never expands; it only keeps an open notch from closing
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         self._hovered = False
         self._look_target = QPointF(0, 0)
         self._sync_frame_timer()
-        if self.expanded and self.state != "executing":
-            self._collapse.start(COLLAPSE_MS)
         super().leaveEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -136,8 +113,8 @@ class DynamicIsland(QWidget):
         super().mouseMoveEvent(event)
 
     # ---- state ----------------------------------------------------------------------------
-    def set_state(self, state: str, expand: bool = False, hold_ms: int = 0) -> None:
-        """Change the eyes; ``expand`` opens the notch, ``hold_ms`` reverts to idle afterwards."""
+    def set_state(self, state: str, hold_ms: int = 0) -> None:
+        """Change the eye color; ``hold_ms`` reverts to idle afterwards."""
         if state not in STATES:
             state = "idle"
         self.state = state
@@ -146,11 +123,6 @@ class DynamicIsland(QWidget):
             hold_ms = DONE_MS
         if hold_ms:
             self._revert.start(hold_ms)
-        if expand or state == "executing":
-            self._collapse.stop()
-            self.set_expanded(True)
-        if state != "executing" and self.expanded:
-            self._collapse.start(COLLAPSE_MS)
         if state == "idle":
             self._schedule_blink()
         else:
@@ -161,7 +133,8 @@ class DynamicIsland(QWidget):
     def _sync_frame_timer(self) -> None:
         """Repaint at ~30 FPS only while something moves, so idle costs nothing."""
         moving = (self.state in ANIMATED or time.monotonic() < self._blink_until
-                  or (self._look_target - self._look).manhattanLength() > 0.05)
+                  or (self._look_target - self._look).manhattanLength() > 0.05
+                  or self._shown != self.eye_color())
         if moving and not self._frame.isActive():
             self._frame.start()
         elif not moving:
@@ -179,8 +152,16 @@ class DynamicIsland(QWidget):
 
     def _tick(self) -> None:
         self._look += (self._look_target - self._look) * 0.3
+        self._fade_color()
         self._sync_frame_timer()
         self.update()
+
+    def _fade_color(self) -> None:
+        t, c = self.eye_color(), self._shown
+        def step(a, b):  # at least 1/255 per frame so the fade always lands exactly
+            d = (b - a) * FADE
+            return b if abs(b - a) <= 1 else a + (d if abs(d) >= 1 else (1 if d > 0 else -1))
+        self._shown = QColor(*(round(step(a, b)) for a, b in zip(c.getRgb()[:3], t.getRgb()[:3])))
 
     # ---- painting -------------------------------------------------------------------------
     def paintEvent(self, _event):
@@ -204,17 +185,13 @@ class DynamicIsland(QWidget):
         self._paint_eyes(p, r.center())
         p.end()
 
-    def eye_gap(self) -> float:
-        """Half the distance between the eyes; follows the window width, so it glides with the expand animation."""
-        k = (self.width() - COMPACT[0]) / (EXPANDED[0] - COMPACT[0])
-        return EYE_GAP[0] + max(0.0, min(1.0, k)) * (EYE_GAP[1] - EYE_GAP[0])
-
     def eye_color(self) -> QColor:
-        return QColor(EYE_COLOR.get(self.state, QColor(255, 255, 255)))
+        """Target color of the current state."""
+        return QColor(EYE_COLOR.get(self.state, IDLE_COLOR))
 
     def _paint_eyes(self, p: QPainter, center: QPointF) -> None:
         t = time.monotonic() - self._t0
-        color = self.eye_color()
+        color = self._shown
         w, h, glow = 8.0, 14.0, 0.55
         offset = QPointF(self._glance) + self._look
         if self.state == "listening":
@@ -228,7 +205,7 @@ class DynamicIsland(QWidget):
         if self.state == "idle" and time.monotonic() < self._blink_until:
             h = 2.0
 
-        gap = self.eye_gap()
+        gap = EYE_GAP
         for dx in (-gap, gap):
             c = center + QPointF(dx, 0) + offset
             r = max(w, h) * 0.7
@@ -249,9 +226,8 @@ class DynamicIsland(QWidget):
             p.drawEllipse(c, w / 2, h / 2)
 
     def closeEvent(self, event):
-        for timer in (self._frame, self._blink, self._collapse, self._revert):
+        for timer in (self._frame, self._blink, self._revert):
             timer.stop()
-        self._anim.stop()
         super().closeEvent(event)
 
 
@@ -293,16 +269,14 @@ class StatusFollower:
         if toast.get("id", self._toast_id) != self._toast_id:
             self._toast_id = toast["id"]
             if self._started and toast.get("text"):  # battery / reminder alerts; none replayed at startup
-                self.island.set_state("alert", True, hold_ms=HOLD_MS)
+                self.island.set_state("alert", hold_ms=HOLD_MS)
         self._started = True
         phase = status.get("phase") or "idle"
         if phase != self._phase:
             self._phase = phase
             state = state_for_phase(phase, self.island.state)
-            self.island.set_state(state, state in ("alert", "error"), hold_ms=HOLD_MS if state == "error" else 0)
+            self.island.set_state(state, hold_ms=HOLD_MS if state == "error" else 0)
         if last_log != self._last_log:
-            if self._last_log is not None and last_log.startswith("Telegram: "):
-                self.island.set_state(self.island.state, True)
             self._last_log = last_log
 
 
