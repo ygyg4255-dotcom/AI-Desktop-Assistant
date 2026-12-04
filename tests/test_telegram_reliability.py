@@ -47,7 +47,7 @@ def _resp(ok=True):
 def test_document_upload_streams_via_requests(tmp_path):
     f = tmp_path / "a.pdf"
     f.write_bytes(b"%PDF-1.4 hi")
-    with mock.patch("requests.post", return_value=_resp()) as post:
+    with mock.patch("requests.Session.post", return_value=_resp()) as post:
         assert tg.send_telegram_document(str(f), caption="c", token=TOKEN, chat_id="5") is True
     (url,), kw = post.call_args
     assert url.endswith("/sendDocument")
@@ -58,7 +58,7 @@ def test_document_upload_streams_via_requests(tmp_path):
 def test_photo_upload_sets_content_type(tmp_path):
     f = tmp_path / "a.png"
     f.write_bytes(b"\x89PNG")
-    with mock.patch("requests.post", return_value=_resp()) as post:
+    with mock.patch("requests.Session.post", return_value=_resp()) as post:
         assert tg.send_telegram_photo(str(f), token=TOKEN, chat_id="5") is True
     assert post.call_args.kwargs["files"]["photo"][2] == "image/png"
 
@@ -67,7 +67,7 @@ def test_oversize_file_rejected_before_open(tmp_path, monkeypatch):
     f = tmp_path / "big.pdf"
     f.write_bytes(b"x" * 20)
     monkeypatch.setattr(tg, "MAX_DOCUMENT_BYTES", 10)
-    with mock.patch("requests.post") as post:
+    with mock.patch("requests.Session.post") as post:
         assert tg.send_telegram_document(str(f), token=TOKEN, chat_id="5") is False
     post.assert_not_called()
 
@@ -75,7 +75,7 @@ def test_oversize_file_rejected_before_open(tmp_path, monkeypatch):
 def test_upload_error_is_redacted(tmp_path, caplog):
     f = tmp_path / "a.pdf"
     f.write_bytes(b"x")
-    with mock.patch("requests.post", side_effect=OSError(f"boom /bot{TOKEN}/sendDocument")):
+    with mock.patch("requests.Session.post", side_effect=OSError(f"boom /bot{TOKEN}/sendDocument")):
         assert tg.send_telegram_document(str(f), token=TOKEN, chat_id="5") is False
     assert "sendDocument failed" in caplog.text
     assert TOKEN not in caplog.text
@@ -84,6 +84,6 @@ def test_upload_error_is_redacted(tmp_path, caplog):
 def test_long_caption_truncated(tmp_path):
     f = tmp_path / "a.pdf"
     f.write_bytes(b"x")
-    with mock.patch("requests.post", return_value=_resp()) as post:
+    with mock.patch("requests.Session.post", return_value=_resp()) as post:
         tg.send_telegram_document(str(f), caption="y" * 3000, token=TOKEN, chat_id="5")
     assert len(post.call_args.kwargs["data"]["caption"]) == 1024

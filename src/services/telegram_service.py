@@ -15,56 +15,84 @@ from src.config.log import get_logger, redact_secrets  # redact_secrets re-expor
 from src.config.settings import get_config_value
 from src.services.signals import CallbackSignal
 
-import http.client
-import socket
-import ssl
+import io
 import urllib.error
 
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
-class _IPv4FirstHTTPSConnection(http.client.HTTPSConnection):
-    """Tries IPv4 addresses before IPv6 so a blackholed v6 route (mobile hotspots) can't eat the timeout."""
-
-    def connect(self):
-        infos = socket.getaddrinfo(self.host, self.port, 0, socket.SOCK_STREAM)
-        infos.sort(key=lambda i: i[0] != socket.AF_INET)  # stable: v4 first, v6 only as fallback
-        err: Optional[OSError] = None
-        for family, kind, proto, _, addr in infos:
-            sock = socket.socket(family, kind, proto)
-            try:
-                if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
-                    sock.settimeout(self.timeout)
-                sock.connect(addr)
-            except OSError as e:
-                sock.close()
-                err = e
-                continue
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            self.sock = sock
-            if self._tunnel_host:
-                self._tunnel()
-            self.sock = self._context.wrap_socket(sock, server_hostname=self._tunnel_host or self.host)
-            return
-        raise err or OSError(f"no addresses for {self.host}")
+# Mobile hotspots silently drop ~half of NEW TCP connects to api.telegram.org, but a connection that is
+# up answers in ~0.1 s. So: one pooled keep-alive Session, a short connect timeout and many connect
+# retries (a failed connect sent nothing, so retrying can never duplicate a message).
+CONNECT_TIMEOUT = 2.0
+CONNECT_RETRIES = 6
 
 
-class _IPv4FirstHTTPSHandler(urllib.request.HTTPSHandler):
-    def https_open(self, req):
-        return self.do_open(_IPv4FirstHTTPSConnection, req, context=ssl.create_default_context())
+class _PooledAdapter(HTTPAdapter):
+    def init_poolmanager(self, *args, **kwargs):
+        # shortcut: binding 0.0.0.0 makes urllib3 skip IPv6 addresses (IPv4 only); revisit for IPv6-only networks
+        kwargs["source_address"] = ("0.0.0.0", 0)
+        super().init_poolmanager(*args, **kwargs)
 
 
-_OPENER = urllib.request.build_opener(_IPv4FirstHTTPSHandler)
+_SESSION: Optional[requests.Session] = None
+_SESSION_LOCK = threading.Lock()
+
+
+def _session() -> requests.Session:
+    global _SESSION
+    with _SESSION_LOCK:
+        if _SESSION is None:
+            _SESSION = requests.Session()
+            _SESSION.mount("https://", _PooledAdapter(
+                pool_maxsize=4,
+                max_retries=Retry(connect=CONNECT_RETRIES, read=0, status=0, other=0, backoff_factor=0)))
+        return _SESSION
+
+
+class _Body:
+    def __init__(self, content: bytes):
+        self._content = content
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self) -> bytes:
+        return self._content
+
+
+def _session_open(req, timeout: float) -> _Body:
+    """Pooled request with urllib-style errors (TimeoutError / URLError / HTTPError) for the callers below."""
+    try:
+        r = _session().request(req.get_method(), req.full_url, data=req.data, headers=dict(req.header_items()),
+                               timeout=(CONNECT_TIMEOUT, timeout))
+    except requests.Timeout:
+        raise TimeoutError("timed out") from None
+    except requests.RequestException as e:  # class name only: the message embeds the token-bearing URL
+        raise urllib.error.URLError(type(e).__name__) from None
+    if r.status_code >= 400:
+        raise urllib.error.HTTPError(req.full_url, r.status_code, r.reason, {}, io.BytesIO(r.content))
+    return _Body(r.content)
+
+
 _STD_URLOPEN = urllib.request.urlopen
 
 
 def _urlopen(req, timeout: float):
-    """Scoped IPv4-first urlopen. Defers to a patched urllib.request.urlopen (tests' network guard)."""
+    """Pooled transport. Defers to a patched urllib.request.urlopen (the tests' network guard)."""
     if urllib.request.urlopen is not _STD_URLOPEN:
         return urllib.request.urlopen(req, timeout=timeout)
-    return _OPENER.open(req, timeout=timeout)
+    return _session_open(req, timeout)
 
 
 SEND_TIMEOUT = 10.0
 SEND_RETRY_DELAYS = (0.5, 1.5)  # 2 retries on timeout / network error
+ACTION_TIMEOUT = 3.0
+_ACTION_LOCK = threading.Lock()
 POLL_TIMEOUT = 10  # Telegram long-poll seconds; socket timeout is this + 5
 
 logger = get_logger(__name__)
@@ -294,8 +322,6 @@ def _post_file(
     content_type: Optional[str] = None,
 ) -> bool:
     """Upload a local file with a streamed multipart POST (never reads it into memory)."""
-    import requests
-
     bot_token, target_chat_id = resolve_credentials(token, chat_id)
 
     path = Path(file_path).expanduser().resolve()
@@ -316,11 +342,11 @@ def _post_file(
     try:
         with open(path, "rb") as fh:
             file_tuple = (path.name, fh, content_type) if content_type else (path.name, fh)
-            resp = requests.post(
+            resp = _session().post(
                 f"https://api.telegram.org/bot{bot_token}/{method}",
                 data=data,
                 files={field: file_tuple},
-                timeout=30,
+                timeout=(CONNECT_TIMEOUT, 30),
             )
         return bool(resp.json().get("ok"))
     except Exception as err:
@@ -430,6 +456,14 @@ class TelegramBotApi:
         try:
             if method == "sendMessage":
                 return _send_with_retry(req, min(self._timeout, SEND_TIMEOUT))
+            if method == "sendChatAction":  # cosmetic: short timeout, skipped while another one is in flight
+                if not _ACTION_LOCK.acquire(blocking=False):
+                    return {"ok": False}
+                try:
+                    with _urlopen(req, ACTION_TIMEOUT) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+                finally:
+                    _ACTION_LOCK.release()
             with _urlopen(req, self._timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except Exception as err:

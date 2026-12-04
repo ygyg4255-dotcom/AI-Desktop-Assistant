@@ -44,7 +44,7 @@ def test_over_50mb_rejected(desktop, monkeypatch):
     f = desktop / "big.xlsx"
     f.write_bytes(b"x")
     monkeypatch.setattr(ts, "MAX_DOCUMENT_BYTES", 0)
-    with patch("requests.post") as post:
+    with patch("requests.Session.post") as post:
         ok, msg = ts.send_file("big.xlsx", token="t", chat_id="1")
     assert not ok and "limit" in msg
     post.assert_not_called()
@@ -54,7 +54,7 @@ def test_send_document_upload(desktop):
     (desktop / "r.pdf").write_bytes(b"%PDF")
     resp = MagicMock()
     resp.json.return_value = {"ok": True}
-    with patch("requests.post", return_value=resp) as post:
+    with patch("requests.Session.post", return_value=resp) as post:
         ok, msg = ts.send_file("r.pdf", caption="hi", token="TOK", chat_id="42")
     assert ok and msg == "r.pdf"
     args, kwargs = post.call_args
@@ -67,7 +67,7 @@ def test_telegram_rejects(desktop):
     (desktop / "r.pdf").write_bytes(b"x")
     resp = MagicMock()
     resp.json.return_value = {"ok": False}
-    with patch("requests.post", return_value=resp):
+    with patch("requests.Session.post", return_value=resp):
         ok, msg = ts.send_file("r.pdf", token="t", chat_id="1")
     assert not ok
 

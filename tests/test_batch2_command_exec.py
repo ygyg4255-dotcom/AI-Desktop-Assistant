@@ -189,3 +189,40 @@ def test_l6_child_helpers_and_self_still_refused(monkeypatch, helper):
     assert perm.protected_process_reason(helper, 5678)  # e.g. Dynamic Island child
     assert perm.protected_process_reason("WindowsTerminal.exe", 1234)  # terminal ancestor
     assert perm.protected_process_reason("anything.exe", os.getpid())
+
+
+# --- ancestor multi-window self-protection ------------------------------------------
+def _ancestor_setup(monkeypatch, windows, host=()):
+    """Code.exe (pid 1234) is Altron's ancestor and owns `windows` {hwnd: title}."""
+    import psutil
+    monkeypatch.setattr(perm, "_own_tree_pids", lambda: {1234, os.getpid()})
+    monkeypatch.setattr(psutil, "Process", lambda pid: MagicMock(name_=None, **{"name.return_value": "Code.exe"}))
+    monkeypatch.setattr(desktop, "_window_pid", lambda h: 1234)
+    monkeypatch.setattr(desktop, "_visible_windows", lambda: list(windows.items()))
+    monkeypatch.setattr(desktop, "_is_host_window", lambda h, t: h in host)
+
+
+def test_app_close_still_blocked_on_ancestor_pid(monkeypatch):
+    monkeypatch.setattr(perm, "_own_tree_pids", lambda: {1234, os.getpid()})
+    assert perm.protected_process_reason("Code.exe", 1234)
+
+
+def test_window_close_blocked_single_window_ancestor(monkeypatch):
+    _ancestor_setup(monkeypatch, {1: "Welcome - Visual Studio Code"})
+    assert desktop._protected_window(1)
+
+
+def test_window_close_blocked_on_altron_own_window(monkeypatch):
+    _ancestor_setup(monkeypatch, {1: "a", 2: "b"})
+    monkeypatch.setattr(desktop, "_window_pid", lambda h: os.getpid())
+    assert desktop._protected_window(1)
+
+
+def test_window_close_blocked_on_ancestor_host_window(monkeypatch):
+    _ancestor_setup(monkeypatch, {1: "AI Desktop Assistant - Visual Studio Code", 2: "Welcome"}, host={1})
+    assert desktop._protected_window(1)
+
+
+def test_window_close_allowed_on_unrelated_sibling(monkeypatch):
+    _ancestor_setup(monkeypatch, {1: "AI Desktop Assistant - Visual Studio Code", 2: "Welcome"}, host={1})
+    assert not desktop._protected_window(2)

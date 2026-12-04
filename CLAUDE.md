@@ -48,8 +48,9 @@ recorded speech (STT only) to Groq Whisper.
   sentences for TTS), `audio_input.py` (mic selection that skips loopback devices, post-TTS
   echo gate, energy floor), `telegram_service.py`
   (`TelegramRemoteListener`, `TelegramApprovalBridge`, send helpers; in PIN mode the owner's next
-  message is consumed as the PIN reply, never logged or echoed, and deleted from the chat; all Bot API HTTP goes through a
-  module-scoped IPv4-first opener (`_urlopen`, no global `getaddrinfo` patch) for broken-IPv6 mobile hotspots; `sendMessage`
+  message is consumed as the PIN reply, never logged or echoed, and deleted from the chat; all Bot API HTTP (JSON and uploads) goes through one
+  pooled keep-alive `requests.Session` (IPv4 only, 2 s connect timeout, 6 connect retries: hotspots drop ~half of new TCP connects);
+  `sendChatAction` has a 3 s timeout and is skipped while another is in flight; `sendMessage`
   uses a 10 s timeout with 2 retries (0.5 s, 1.5 s) on timeout/`URLError`; `getUpdates` long-polls 10 s with a 15 s socket timeout), `hud_status.py`
   (in-memory HUD state, flushed atomically to `status.json`), `signals.py` (Qt-free
   `CallbackSignal`), `service_health.py` (HUD `phase`/`approval`/`services` payload: AI, camera, Gmail, Telegram), `battery_monitor.py` (one-shot `battery_alert` tool: below/above thresholds, daemon thread polls psutil every 45 s only while an alert exists, notifies via Telegram + HUD toast; started lazily, stopped in `main.py` shutdown), `web_search_service.py` (`web_search` tool via the `ddgs` package over plain HTTP, no browser; its results mark the turn untrusted), plus desktop icon and OmniRoute helpers.
@@ -98,7 +99,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 - **S4 tiers:** SAFE (auto), CONDITIONAL (per-call `needs_approval_*` check, no blanket
   allow), DANGEROUS (always ask). New tools default to DANGEROUS. See the
   `permission-gate-review` skill. `telegram_send_file` and `claude_code_run` are CONDITIONAL
-  (sensitive paths, or outside a Desktop project, ask). `app_close` / `window_close` stay SAFE: never
+  (sensitive paths, or outside a Desktop project, ask). `app_close` / `window_close` stay SAFE (`app_close` hard-refuses Altron and all ancestor PIDs; `window_close` also refuses an ancestor's only window and its host window, but may close unrelated sibling windows of a multi-window ancestor like VS Code): never
   add an approval, PIN or confirmation loop to closing apps.
 - **PIN policy (3 categories):** only (1) shutdown/restart, (2) file move/delete and (3) app/program uninstall always ask
   (PIN when set). `gui_type`, `gui_hotkey`, `gui_click`, `system_info`, file read/create and app launch/close run directly.
@@ -125,7 +126,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **2018 passed** (fast suite, 2 slow tests deselected) (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **2025 passed** (fast suite, 2 slow tests deselected) (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

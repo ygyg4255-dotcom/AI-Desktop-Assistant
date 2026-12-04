@@ -1,5 +1,6 @@
 """Window management, desktop icons, GUI automation (pyautogui) and the clipboard manager."""
 from typing import Dict, Any, List, Optional
+import os
 import time
 import platform
 import re
@@ -222,14 +223,39 @@ def _visible_windows() -> List[tuple]:
     return out
 
 
+def _window_pid(hwnd: int) -> int:
+    import win32process
+    return win32process.GetWindowThreadProcessId(hwnd)[1]
+
+
+def _is_host_window(hwnd: int, title: str) -> bool:
+    """Window that hosts Altron: its console, the foreground window, or one titled with the workspace name."""
+    import ctypes
+    import win32gui
+    workspace = os.path.basename(os.getcwd()).lower()
+    return (hwnd in (ctypes.windll.kernel32.GetConsoleWindow(), win32gui.GetForegroundWindow())
+            or bool(workspace and workspace in title.lower()))
+
+
 def _protected_window(hwnd: int) -> str:
-    """Refusal text if the window belongs to a system-critical process or Altron itself ("" otherwise)."""
+    """Refusal text if the window belongs to a system-critical process or Altron itself ("" otherwise).
+
+    An ancestor process (e.g. Code.exe) with several windows may lose unrelated siblings, never its host window.
+    """
     try:
         import psutil
-        import win32process
-        pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+        pid = _window_pid(hwnd)
+        name = psutil.Process(pid).name()
         # A File Explorer window is closed via WM_CLOSE harmlessly; only app_close kills explorer.exe itself.
-        return protected_process_reason(psutil.Process(pid).name(), pid, allow_explorer=True)
+        reason = protected_process_reason(name, pid, allow_explorer=True)
+        by_name = protected_process_reason(name, None, allow_explorer=True)
+        if not reason or by_name or pid == os.getpid():
+            return reason
+        owned = [(h, t) for h, t in _visible_windows() if _window_pid(h) == pid]
+        title = next((t for h, t in owned if h == hwnd), "")
+        if len(owned) <= 1 or _is_host_window(hwnd, title):
+            return reason
+        return ""
     except Exception as e:
         logger.debug("window owner lookup failed: %s", e)
         return ""

@@ -267,6 +267,8 @@ class _StopOnSleep:
         self.listener, self.calls = listener, []
 
     def sleep(self, secs):
+        if secs in tg.SEND_RETRY_DELAYS:  # sendMessage retry waits (other thread) are not poll backoff
+            return
         self.calls.append(secs)
         self.listener.stop()
 
@@ -294,6 +296,7 @@ def test_internet_outage_everywhere_while_local_tools_keep_working(tmp_path, mon
     monkeypatch.setattr(urllib.request, "urlopen", down)  # also replaces the Telegram safety net: nothing leaves
     monkeypatch.setattr(socket, "getaddrinfo", no_dns)
     monkeypatch.setattr(requests, "post", requests_down)
+    monkeypatch.setattr(requests.Session, "request", requests_down)
     monkeypatch.setattr(requests, "get", requests_down)
     import ddgs  # ddgs uses its own HTTP client, so the patches above do not reach it
     monkeypatch.setattr(ddgs, "DDGS", lambda *a, **k: (_ for _ in ()).throw(ddgs.exceptions.DDGSException("network is unreachable")))

@@ -4,12 +4,20 @@ All notable changes to Altron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Fixed (window_close self-protection)
+- `window_close` may now close unrelated sibling windows of a multi-window ancestor app (e.g. a "Welcome" VS Code
+  window). Still refused: Altron's own windows, an ancestor's only window, and the ancestor's host window (Altron's
+  console, the foreground window, or one titled with the workspace folder). `app_close` still blocks every ancestor PID.
+- Tests: 2025 passing (5 new in `tests/test_batch2_command_exec.py`).
+
 ### Fixed (Telegram on mobile hotspots)
-- Telegram API calls now try IPv4 first (scoped HTTPS handler, IPv6 only as fallback), so a blackholed IPv6
-  route on 5G/LTE tethering no longer burns the full timeout.
+- Root cause measured live: the hotspot drops ~half of NEW TCP connects to `api.telegram.org` (IPv6 was not involved);
+  an established connection answers in ~0.1 s. All Telegram HTTP (JSON and file uploads) now uses one pooled keep-alive
+  `requests.Session`, IPv4 only, 2 s connect timeout with 6 connect retries (safe: nothing was sent).
+- `sendChatAction`: 3 s timeout, skipped while another is in flight.
 - `sendMessage`: 10 s per attempt, 2 retries (0.5 s, 1.5 s) on timeout/network errors; HTTP errors are not retried.
 - `getUpdates`: 10 s long-poll with a 15 s socket timeout; polling backoff shortened to 1/2/5/15 s.
-- Tests: 2018 passing (6 new in `tests/test_telegram_mobile_network.py`).
+- Tests: 2020 passing (8 new in `tests/test_telegram_mobile_network.py`).
 
 ### Security (audit batch 5)
 - Closes the remaining findings in `SECURITY_AUDIT_REPORT_2.md`: approval cards strip bidi and

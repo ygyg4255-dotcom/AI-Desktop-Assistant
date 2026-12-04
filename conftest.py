@@ -72,7 +72,16 @@ def _block_real_telegram(monkeypatch):
             raise RuntimeError("real Telegram call blocked in tests")
         return real_post(url, *args, **kwargs)
 
+    real_request = requests.Session.request
+
+    def session_request(self, method, url, *args, **kwargs):
+        if _is_telegram(url):
+            attempts.append("Session.request")
+            raise RuntimeError("real Telegram call blocked in tests")
+        return real_request(self, method, url, *args, **kwargs)
+
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(requests.Session, "request", session_request)
     yield
     assert not attempts, f"test attempted a real Telegram request: {attempts}"

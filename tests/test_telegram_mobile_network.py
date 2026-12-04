@@ -1,51 +1,60 @@
 """Mobile-hotspot resilience: IPv4-first connect, sendMessage retry, getUpdates timeout recovery."""
 import json
-import socket
 import urllib.error
+import urllib.request
 from unittest import mock
+
+import pytest
 
 from src.services import telegram_service as tg
 
 TOKEN = "123456789:AAEhBP0av28vWbRYVqzcAbCdEfGhIjKlMnO"
 
 
-def test_ipv4_addresses_tried_before_ipv6(monkeypatch):
-    v6 = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 443, 0, 0))
-    v4 = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))
-    monkeypatch.setattr(tg.socket, "getaddrinfo", lambda *a, **k: [v6, v4])
-    tried = []
-
-    class FakeSock:
-        def __init__(self, family, *a):
-            self.family = family
-        def settimeout(self, t): pass
-        def setsockopt(self, *a): pass
-        def close(self): pass
-        def connect(self, addr):
-            tried.append(self.family)
-    monkeypatch.setattr(tg.socket, "socket", FakeSock)
-    conn = tg._IPv4FirstHTTPSConnection("api.telegram.org", timeout=5)
-    conn._context = mock.MagicMock()
-    conn.connect()
-    assert tried == [socket.AF_INET]  # v6 never touched when v4 works
+def test_session_is_pooled_ipv4_with_connect_retries():
+    s = tg._session()
+    assert s is tg._session()  # one keep-alive pool for every call
+    ad = s.get_adapter("https://api.telegram.org/x")
+    assert ad.max_retries.connect == tg.CONNECT_RETRIES and ad.max_retries.read == 0
+    assert ad.poolmanager.connection_pool_kw["source_address"] == ("0.0.0.0", 0)
 
 
-def test_ipv6_used_only_when_no_ipv4(monkeypatch):
-    v6 = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 443, 0, 0))
-    monkeypatch.setattr(tg.socket, "getaddrinfo", lambda *a, **k: [v6])
-    tried = []
+def _req(url="https://api.telegram.org/botT/getMe"):
+    return urllib.request.Request(url)
 
-    class FakeSock:
-        def __init__(self, family, *a): self.family = family
-        def settimeout(self, t): pass
-        def setsockopt(self, *a): pass
-        def close(self): pass
-        def connect(self, addr): tried.append(self.family)
-    monkeypatch.setattr(tg.socket, "socket", FakeSock)
-    conn = tg._IPv4FirstHTTPSConnection("api.telegram.org", timeout=5)
-    conn._context = mock.MagicMock()
-    conn.connect()
-    assert tried == [socket.AF_INET6]
+
+def test_session_open_uses_short_connect_timeout():
+    r = mock.Mock(status_code=200, content=b'{"ok": true}')
+    with mock.patch.object(tg.requests.Session, "request", return_value=r) as m:
+        with tg._session_open(_req(), 7) as resp:
+            assert json.loads(resp.read())["ok"]
+    assert m.call_args.kwargs["timeout"] == (tg.CONNECT_TIMEOUT, 7)
+
+
+def test_session_open_maps_errors_without_leaking_url():
+    with mock.patch.object(tg.requests.Session, "request", side_effect=tg.requests.ConnectTimeout("botSECRET")):
+        with pytest.raises(TimeoutError):
+            tg._session_open(_req(), 5)
+    with mock.patch.object(tg.requests.Session, "request", side_effect=tg.requests.ConnectionError("botSECRET")):
+        with pytest.raises(urllib.error.URLError) as ei:
+            tg._session_open(_req(), 5)
+    assert "SECRET" not in str(ei.value)
+    r = mock.Mock(status_code=409, reason="Conflict", content=b"{}")
+    with mock.patch.object(tg.requests.Session, "request", return_value=r):
+        with pytest.raises(urllib.error.HTTPError) as ei:
+            tg._session_open(_req(), 5)
+    assert ei.value.code == 409 and ei.value.read() == b"{}"
+
+
+def test_send_chat_action_short_timeout_and_skipped_while_busy(monkeypatch):
+    seen = []
+    monkeypatch.setattr(tg.urllib.request, "urlopen", lambda req, timeout=0: (seen.append(timeout), _ok_resp())[1])
+    api = tg.TelegramBotApi(TOKEN)
+    assert api.call("sendChatAction", {"chat_id": "1", "action": "typing"}) == {"ok": True}
+    assert seen == [tg.ACTION_TIMEOUT]
+    with tg._ACTION_LOCK:  # another action in flight: skipped, no request
+        assert api.call("sendChatAction", {"chat_id": "1"}) == {"ok": False}
+    assert seen == [tg.ACTION_TIMEOUT]
 
 
 def _ok_resp():
