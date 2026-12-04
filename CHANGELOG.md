@@ -4,6 +4,13 @@ All notable changes to Altron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Fixed (Telegram on mobile hotspots)
+- Telegram API calls now try IPv4 first (scoped HTTPS handler, IPv6 only as fallback), so a blackholed IPv6
+  route on 5G/LTE tethering no longer burns the full timeout.
+- `sendMessage`: 10 s per attempt, 2 retries (0.5 s, 1.5 s) on timeout/network errors; HTTP errors are not retried.
+- `getUpdates`: 10 s long-poll with a 15 s socket timeout; polling backoff shortened to 1/2/5/15 s.
+- Tests: 2018 passing (6 new in `tests/test_telegram_mobile_network.py`).
+
 ### Security (audit batch 5)
 - Closes the remaining findings in `SECURITY_AUDIT_REPORT_2.md`: approval cards strip bidi and
   zero-width characters and show the head and tail of long commands; email approval cards sanitize

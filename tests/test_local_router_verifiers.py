@@ -171,7 +171,7 @@ def test_telegram_polling_backoff_and_deduped_logs(monkeypatch, caplog):
     with caplog.at_level(logging.DEBUG, logger=ts.logger.name):
         listener.run()
 
-    assert sleeps == [2.0, 5.0, 15.0, 30.0, 30.0]
+    assert sleeps == [1.0, 2.0, 5.0, 15.0, 15.0]
     assert sum("connection lost" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING) == 1
     assert sum("restored" in r.getMessage() for r in caplog.records if r.levelno == logging.INFO) == 1
 

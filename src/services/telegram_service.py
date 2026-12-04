@@ -15,6 +15,58 @@ from src.config.log import get_logger, redact_secrets  # redact_secrets re-expor
 from src.config.settings import get_config_value
 from src.services.signals import CallbackSignal
 
+import http.client
+import socket
+import ssl
+import urllib.error
+
+
+class _IPv4FirstHTTPSConnection(http.client.HTTPSConnection):
+    """Tries IPv4 addresses before IPv6 so a blackholed v6 route (mobile hotspots) can't eat the timeout."""
+
+    def connect(self):
+        infos = socket.getaddrinfo(self.host, self.port, 0, socket.SOCK_STREAM)
+        infos.sort(key=lambda i: i[0] != socket.AF_INET)  # stable: v4 first, v6 only as fallback
+        err: Optional[OSError] = None
+        for family, kind, proto, _, addr in infos:
+            sock = socket.socket(family, kind, proto)
+            try:
+                if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    sock.settimeout(self.timeout)
+                sock.connect(addr)
+            except OSError as e:
+                sock.close()
+                err = e
+                continue
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.sock = sock
+            if self._tunnel_host:
+                self._tunnel()
+            self.sock = self._context.wrap_socket(sock, server_hostname=self._tunnel_host or self.host)
+            return
+        raise err or OSError(f"no addresses for {self.host}")
+
+
+class _IPv4FirstHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_IPv4FirstHTTPSConnection, req, context=ssl.create_default_context())
+
+
+_OPENER = urllib.request.build_opener(_IPv4FirstHTTPSHandler)
+_STD_URLOPEN = urllib.request.urlopen
+
+
+def _urlopen(req, timeout: float):
+    """Scoped IPv4-first urlopen. Defers to a patched urllib.request.urlopen (tests' network guard)."""
+    if urllib.request.urlopen is not _STD_URLOPEN:
+        return urllib.request.urlopen(req, timeout=timeout)
+    return _OPENER.open(req, timeout=timeout)
+
+
+SEND_TIMEOUT = 10.0
+SEND_RETRY_DELAYS = (0.5, 1.5)  # 2 retries on timeout / network error
+POLL_TIMEOUT = 10  # Telegram long-poll seconds; socket timeout is this + 5
+
 logger = get_logger(__name__)
 
 def chunk_message(text: str, max_length: int = 4000) -> list[str]:
@@ -60,6 +112,21 @@ def resolve_credentials(token: Optional[str] = None, chat_id: Optional[str] = No
     )
 
 
+def _send_with_retry(req, timeout: float = SEND_TIMEOUT) -> dict:
+    """POST with short retries on timeouts/network errors; HTTP errors (real API answers) are not retried."""
+    for delay in (*SEND_RETRY_DELAYS, None):
+        try:
+            with _urlopen(req, timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError:
+            raise
+        except (TimeoutError, urllib.error.URLError):
+            if delay is None:
+                raise
+            time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
 def send_telegram_message(text: str, token: Optional[str] = None, chat_id: Optional[str] = None) -> bool:
     """Send text message to Telegram chat via Bot API, automatically splitting long messages into safe chunks."""
     bot_token, target_chat_id = resolve_credentials(token, chat_id)
@@ -83,10 +150,9 @@ def send_telegram_message(text: str, token: Optional[str] = None, chat_id: Optio
             headers={"Content-Type": "application/json"}
         )
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                res_json = json.loads(resp.read().decode("utf-8"))
-                if not res_json.get("ok"):
-                    all_ok = False
+            res_json = _send_with_retry(req)
+            if not res_json.get("ok"):
+                all_ok = False
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="ignore")
             logger.warning("sendMessage HTTPError %s: %s", e.code, redact_secrets(err_body, bot_token))
@@ -362,7 +428,9 @@ class TelegramBotApi:
             headers={"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+            if method == "sendMessage":
+                return _send_with_retry(req, min(self._timeout, SEND_TIMEOUT))
+            with _urlopen(req, self._timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except Exception as err:
             logger.warning("Bot API %s failed: %s", method, type(err).__name__)
@@ -578,7 +646,7 @@ class TelegramApprovalBridge:
 _OFFSET_FILE = "telegram_offset.json"
 
 
-BACKOFF_STEPS = (2.0, 5.0, 15.0, 30.0)  # consecutive polling failures -> sleep seconds (capped)
+BACKOFF_STEPS = (1.0, 2.0, 5.0, 15.0)  # consecutive polling failures -> sleep seconds (capped)
 
 
 def _bot_id(token: Optional[str]) -> str:
@@ -657,10 +725,10 @@ class TelegramRemoteListener:
             try:
                 poll_url = (
                     f"https://api.telegram.org/bot{self._token}/getUpdates"
-                    f"?offset={self._offset}&timeout=15"
+                    f"?offset={self._offset}&timeout={POLL_TIMEOUT}"
                 )
                 req = urllib.request.Request(poll_url)
-                with urllib.request.urlopen(req, timeout=20) as resp:
+                with _urlopen(req, POLL_TIMEOUT + 5) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
 
                 if not data.get("ok"):
