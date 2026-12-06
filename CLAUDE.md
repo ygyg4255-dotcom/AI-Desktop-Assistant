@@ -2,7 +2,7 @@
 
 ## Project Overview
 Altron is an autonomous Windows desktop assistant: a headless Python orchestrator with a
-local Flask "radar" HUD in the browser, always-on voice (wake word, VAD, faster-whisper STT,
+local Flask "radar" HUD (shown in an embedded WebView2 popup opened from the island), always-on voice (wake word, VAD, faster-whisper STT,
 TTS), desktop/file/app automation tools behind a permission gate, and remote control plus
 approvals over Telegram. Chat and tools talk only to the Anthropic Claude API; an optional `GROQ_API_KEY` sends
 recorded speech (STT only) to Groq Whisper.
@@ -15,7 +15,7 @@ recorded speech (STT only) to Groq Whisper.
   When `DYNAMIC_ISLAND_ENABLED` is true (default), it also spawns `main.py --island <pid>` (frozen: `Altron.exe --island`):
   `src/ui/dynamic_island.py`, a PySide6 top-center notch with reactive eyes. One fixed 260x54 translucent canvas (geometry never set during animation); the black island is painted inside it: 150x36 at rest, spring-expanded (210x54, the single expanded size) on hover or on alert/done/error: eyes only, **no text is ever rendered in any state**, eyes centered and scaled with the animated island, 340 ms bezier collapse, min-show and hold timers (done 5 s, error 8 s), per-state bottom Alert Wash, `setMask` click-through. Eye colour: white idle, blue listening/thinking/executing, green done, amber alert, red error. Timers stop when settled (0% idle CPU). It runs in its own process. It follows
   Altron by polling `status.json` (phase, toast, last log), exits when the parent pid dies and is terminated on shutdown.
-  It is the only module in `src/ui/` (the legacy PySide6 capsule UI was removed).
+  `src/ui/` also holds `hud_popup.py` (embedded WebView2 HUD popup, `main.py --hud-popup`; hidden from taskbar/Alt+Tab, dismissed by outside click) and `island_panel.py` (island-side popup launcher/toggle). There is no external-browser HUD launcher; the legacy PySide6 capsule UI was removed.
 - `ui_server.py`: Flask HUD server on `127.0.0.1:5000` (falls back to 5001), serving `ui/`
   and the JSON API (`/status`, `/config`, `/test_config`, `/command`, `/clear_logs`,
   `/approvals`, `/approve`, `/reveal`). Flask is required: there is no `http.server` fallback.
@@ -106,6 +106,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   `terminal_execute` / `file_write` / `file_copy` are CONDITIONAL: `needs_approval_terminal_command` asks for power, move/delete,
   uninstall and unclassifiable (encoded / `iex`) commands; overwriting asks. `code_edit`, `gmail_send_email`, `whatsapp_send` stay
   DANGEROUS. The untrusted-content (taint) gate is unchanged: after email/web text is read, non-exempt tools still ask.
+- **User permission toggles:** HUD `/settings*` routes (Telegram setup with live reload, microphone device, Camera/Microphone/Files/Keyboard toggles, Start with Windows via `src/services/startup.py`). Toggles live in `src/config/capabilities.py` (`ALTRON_ALLOW_*`) and are enforced in `Tool.run` (even for approved calls), `CameraService.start` and the voice listener's pause check. The Telegram token is never returned by any GET.
 - **S5 approvals (PIN):** with `APPROVAL_PIN_HASH` set, approval needs the PIN (HUD `/config/pin`
   and `/approve`, or Telegram reply). Only the hash is stored; never log or echo the PIN.
 - **S5 approvals:** non-blocking `ApprovalManager`, resolved from the HUD (token) or a
@@ -126,7 +127,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **2025 passed** (fast suite, 2 slow tests deselected) (also clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **2171 passed** (fast suite, 2 slow tests deselected) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`
