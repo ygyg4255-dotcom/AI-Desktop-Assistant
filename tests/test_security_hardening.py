@@ -98,18 +98,21 @@ def test_youtube_summary_is_an_untrusted_source():
     assert executor_mod._UNTRUSTED_SOURCE_RE.search("youtube_play_and_summarize")
 
 
-@pytest.mark.parametrize("command,untrusted", [
-    ("curl https://example.com/page", True),
-    ("Invoke-WebRequest -Uri example.com", True),
-    ("iwr example.com | select -exp Content", True),
-    ("Get-ChildItem C:\\Users", False),
+@pytest.mark.parametrize("command,gated_first,untrusted", [
+    ("curl https://example.com/page", True, True),
+    ("Invoke-WebRequest -Uri example.com", True, True),
+    ("iwr example.com | select -exp Content", True, True),
+    # A-3: any other terminal output can carry attacker text, so it taints after it runs (no pre-run ask)
+    ("Get-ChildItem C:\\Users", False, True),
+    ("dir", False, False),  # a bare local query is exempt
 ])
-def test_terminal_download_taints_turn(tmp_path, command, untrusted):
+def test_terminal_download_taints_turn(tmp_path, command, gated_first, untrusted):
     ex = _executor(tmp_path)
     first = ex._execute_tool_with_permission("terminal_execute", {"command": command})
     # a download is gated BEFORE it runs (audit H-1): the fetched text could carry instructions
-    assert first.requires_permission is untrusted and ex._turn_untrusted is False
-    if untrusted:  # the owner approves it: it runs, and its output taints the turn
+    assert first.requires_permission is gated_first
+    if gated_first:  # the owner approves it: it runs, and its output taints the turn
+        assert ex._turn_untrusted is False
         assert ex._execute_tool("terminal_execute", {"command": command}, approved=True).success
     assert ex._turn_untrusted is untrusted
     if untrusted:  # downloaded text must not drive the next action silently

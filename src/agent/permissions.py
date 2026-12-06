@@ -119,7 +119,6 @@ class PermissionGate:
         "move_application_window",
         "youtube_play_and_summarize",
         "capture_and_inspect_screen",
-        "clipboard_manager",
         "whatsapp_read",
     }
 
@@ -145,7 +144,8 @@ class PermissionGate:
         "file_copy",         # needs_approval_file_copy: overwriting asks
         "create_and_send_pdf",  # asks only when the target .pdf already exists
         "gui_type",          # Enter into a shell/Run dialog or a command-looking line asks; handlers refuse secrets
-        "gui_hotkey",        # Win+R / Win+X ask
+        "gui_hotkey",        # Win+R / Win+X ask; Enter / Ctrl+V into a shell ask
+        "clipboard_manager",  # paste into a focused shell asks (A-4); every other action runs
     }
 
     # Tools that require explicit permission
@@ -359,19 +359,30 @@ _TERMINAL_ASK = re.compile(
     r"|copy-item\b[^\n]*-force|reg(?:\.exe)?(?=\s)|schtasks|mklink|set-mppreference|netsh|taskkill|start-process"
     r"|mshta|wmic|certutil|bitsadmin|rundll32|wsl|cipher|takeown"      # R-1: other move/exec/admin
     r"|stop-service|stop-process|set-itemproperty|\.delete\("
+    # R-1: write-and-run scripts, persistence, installs, process command lines (HUD token in argv)
+    r"|new-item|tee-object|export-\w+|new-itemproperty|invoke-item|add-type|new-service|compress-archive|regsvr32"
+    r"|cscript|wscript|win32_process|commandline"
+    r"|git\s+(?:clean|reset|checkout\s+--)|(?:pip[\d.]*|npm|npx|yarn|pnpm)\s+(?:install|i|add)"
     r"|(?:enc|encodedcommand|iex|invoke-expression|frombase64string"                          # unclassifiable
     r"|invoke-command|icm|scriptblock|encodedarguments))\b"
+    r"|\[[\w.]*diagnostics\.process\]|\[[\w.]*io\.(?:file|directory)\]|-w(?:indowstyle)?\s+hidden|-nop(?:rofile)?(?=\s|$)"
+    r"|\b(?:curl|iwr|invoke-webrequest|irm|invoke-restmethod|wget)\b[^\n]*(?:127\.\d+\.\d+\.\d+|localhost|\[::1\])"
     # powershell -e/-ec/-enc... (prefixes of -EncodedCommand; not -Encoding, not robocopy /E)
     r"|\b(?:powershell|pwsh)\b[^\n]*\s[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c\w*)?)?)?)?)?)?)?(?=\s|$)"
     r"|\bformat\s+[a-z]:"
     # short words only as the command itself (line/pipe start or after cmd /c, powershell -c), never inside args/paths
-    r"|(?:^|[;&|(\n]|\s[-/](?:c|k|command)\s)\s*(?:copy|xcopy|cpi|ni"
-    r"|sc\s+(?:stop|delete|config|create|start|pause)|net\s+(?:user|localgroup|group|share|stop|start|use|accounts))\b"
+    r"|(?:^|[;&|(\n]|\s[-/](?:c|k|command)\s)\s*(?:copy|xcopy|cpi|ni|cp|sp|kill|spps|ii|saps|start|tee|ssh|scp"
+    r"|ac|clc|sc(?=\s+(?!(?:query|queryex|qc|qdescription|enumdepend)\b)\S)|net\s+(?:user|localgroup|group|share|stop|start|use|accounts))\b"
     r"|\b(?:python[\d.]*|py|pythonw|node)(?:\.exe)?\s+-[ce]\b|\s-file\b|\bcmd(?:\.exe)?\b[^\n]*/[ck]\s+start\b"
+    r"|\b(?:cmd(?:\.exe)?\s+/[ck]|pwsh|powershell)\b[^\n]*\.(?:bat|cmd|ps1|vbs)\b|\s-f\s"  # A-2: run a script
+    r"|\b(?:pythonw?|py|node)(?:\.exe)?\s+[^-\s]"
     r"|\b(?:iwr|invoke-webrequest|curl|wget)\b[^\n]*-outfile\b"
+    r"|(?:^|[;&|(\n])\s*[\w:\\/.~-]*[\w-]\.(?:bat|cmd|ps1|vbs|exe|msi|scr|lnk)\b"  # R-1: running a script/binary
     r"|>|[&.]\s*[\"']?\$"  # redirection writes/overwrites; variable-assembled calls (& $x, . $x)
+    r"|(?:^|[;|(\s])[&.]\s*\("  # A-1: computed call names, &($a+$b)
     r"|\bmsiexec\b[^\n]*\s/(?:x|uninstall)\b|\b(?:apt|apt-get|dnf|yum|brew)\s+(?:remove|purge)\b"
-    r"|::(?:delete|move)\b|\bsystemctl\s+(?:reboot|poweroff|halt)\b|\binit\s+[06]\b",
+    r"|::(?:delete|move)\w*|\.(?:delete|move)\w*\(|\$executioncontext|\b(?:gcm|get-command)\b"
+    r"|\bsystemctl\s+(?:reboot|poweroff|halt)\b|\binit\s+[06]\b",
     re.IGNORECASE,
 )
 # cmd ^-escapes, PowerShell backtick escapes and 'Rem'+'ove-Item' concatenation hide words from the regex.
@@ -379,6 +390,19 @@ _QUOTE_CONCAT = re.compile(r"""['"]\s*\+\s*['"]""")
 
 
 _ARG_SPLIT = re.compile(r"""[\s"'`|;&,<>()=]+""")
+_ARG_PREFIX = re.compile(r"^(?:-\w+:|[\w.\\]+::)")  # -Path:<unc>, FileSystem::<unc>
+_HOME_ANCHOR = re.compile(r"^(?:~|%|\$)")
+_DYNAMIC = re.compile(r"[*?\[$]")
+
+
+def _risky_terminal_arg(token: str) -> bool:
+    """R-4: sensitive file, UNC path (also behind -Param: / Provider:: prefixes), or a home-anchored
+    wildcard/variable path that could resolve to a secret at run time."""
+    t = _ARG_PREFIX.sub("", token)
+    if len(t) <= 2:
+        return False
+    return (is_sensitive_path(t) or is_network_path(t) or _is_write_trigger_path(t)
+            or bool(_HOME_ANCHOR.match(t) and _DYNAMIC.search(t) and re.search(r"[\\/]", t)))
 
 
 def needs_approval_terminal_command(command: str) -> bool:
@@ -386,7 +410,7 @@ def needs_approval_terminal_command(command: str) -> bool:
     text = str(command or "")
     folded = _QUOTE_CONCAT.sub("", text).translate({ord(c): None for c in "^`'\""})
     return (not text.strip() or bool(_TERMINAL_ASK.search(text) or _TERMINAL_ASK.search(folded))
-            or any(is_sensitive_path(t) for t in _ARG_SPLIT.split(text) if len(t) > 2))  # R-2: reads of secrets
+            or any(_risky_terminal_arg(t) for t in _ARG_SPLIT.split(text) + _ARG_SPLIT.split(folded)))
 
 
 _PLAIN_APP_NAME = re.compile(r"^\w[\w .+\-()]{0,63}$")
@@ -417,12 +441,6 @@ _WIN_KEYS = {"win", "windows", "winleft", "winright", "cmd", "command"}
 _SHELL_WINDOW = re.compile(r"^run$|powershell|pwsh|command prompt|\bcmd\b|windows terminal|\bwsl\b|\bbash\b", re.I)
 
 
-def needs_approval_gui_hotkey(keys) -> bool:
-    """Win+R (Run) and Win+X (admin menu) are a command line in two keystrokes."""
-    ks = {str(k).strip().lower() for k in keys or []}
-    return bool(ks & _WIN_KEYS and ks & {"r", "x"})
-
-
 _SHELL_PROCS = {"windowsterminal", "wt", "conhost", "cmd", "powershell", "pwsh", "wsl", "bash", "openconsole"}
 
 
@@ -436,6 +454,22 @@ def _foreground_process_stem() -> str:
     except Exception as e:  # no GUI / lookup failed: the title and command checks still apply
         logger.debug("foreground process lookup failed: %s", e)
         return ""
+
+
+def foreground_is_shell(window_title: str = "", process_name: str = None) -> bool:
+    """A-4: the focused window is a shell or Run dialog, so Enter / paste submits a command line."""
+    proc = _foreground_process_stem() if process_name is None else re.sub(r"\.exe$", "", str(process_name).lower())
+    return bool(_SHELL_WINDOW.search(window_title or "")) or proc in _SHELL_PROCS
+
+
+def needs_approval_gui_hotkey(keys, window_title: str = "", process_name: str = None) -> bool:
+    """Win+R (Run) and Win+X (admin menu) are a command line in two keystrokes; Enter or Ctrl+V into a shell
+    submits what an earlier gui_type left there."""
+    ks = {str(k).strip().lower() for k in keys or []}
+    if ks & _WIN_KEYS and ks & {"r", "x"}:
+        return True
+    submits = bool(ks & {"enter", "return"}) or {"ctrl", "v"} <= ks
+    return submits and foreground_is_shell(window_title, process_name)
 
 
 def needs_approval_gui_type(text: str, press_enter: bool, window_title: str = "", process_name: str = None) -> bool:

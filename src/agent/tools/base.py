@@ -5,6 +5,7 @@ from typing import Dict, Any, List, Optional, Callable
 from dataclasses import dataclass, field
 from enum import Enum
 import inspect
+from src.config import capabilities
 from src.config.log import get_logger
 
 
@@ -72,6 +73,9 @@ class Tool:
         Approval is passed out-of-band as a keyword argument, never via the
         input dict, so model-supplied keys cannot bypass the permission gate.
         """
+        blocked = capabilities.refusal(self.name)  # user toggles hold even for approved calls
+        if blocked:
+            return ToolResult(success=False, output=None, error=blocked)
         clean = strip_internal_keys(params)
         if approved and "approved" in inspect.signature(self.handler).parameters:
             return self.handler(clean, approved=True)

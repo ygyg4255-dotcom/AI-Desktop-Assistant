@@ -119,7 +119,7 @@ def setup_logging(level: Optional[str] = None, log_file: Optional[Path] = None,
             handlers.append(fh)
         except OSError as err:
             sys.stderr.write(f"[Altron] File logging disabled ({type(err).__name__})\n")
-        if console:
+        if console and sys.stderr is not None:  # None in a windowed (console=False) exe
             stream = sys.stderr
             try:
                 stream.reconfigure(errors="backslashreplace")  # emoji on legacy consoles

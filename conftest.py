@@ -38,6 +38,18 @@ def _no_ambient_approval_pin(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_ambient_user_permissions(monkeypatch, tmp_path):
+    """A developer's real .env (ALTRON_ALLOW_* toggles, Telegram, mic) must not change other tests."""
+    from src.config import settings
+
+    env = tmp_path / "isolated.env"
+    monkeypatch.setattr(settings, "resolve_env_path", lambda data_dir=None: env)
+    settings.invalidate_config_cache()
+    for name in ("camera", "microphone", "files", "keyboard"):  # an import-time .env load can leak these into os.environ
+        monkeypatch.delenv(f"ALTRON_ALLOW_{name.upper()}", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_data_dir(monkeypatch, tmp_path):
     """Executor turns write outcome memories; keep that out of the real runtime dir (tests may override)."""
     monkeypatch.setenv("ALTRON_DATA_DIR", str(tmp_path / "altron-data"))

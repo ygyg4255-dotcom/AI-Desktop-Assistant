@@ -10,14 +10,15 @@ import shutil
 import subprocess
 import threading
 import time
-from typing import Optional, List
+from typing import Dict, Optional, List
 
 import numpy as np
 
+from src.config import capabilities
 from src.config.log import get_logger
 from src.config.settings import get_config_value
 from src.services.audio_input import (
-    EchoGate, is_too_quiet, pick_input_device, MIN_UTTERANCE_RMS,
+    EchoGate, is_loopback_device, is_too_quiet, pick_input_device, MIN_UTTERANCE_RMS,
 )
 from src.services.groq_stt import GroqTranscriber
 from src.services.sentence_chunker import SentenceChunker
@@ -516,6 +517,7 @@ class TTSManager:
         proc = subprocess.Popen(
             [piper_exe, "--model", model_path, "--output-raw", "--length_scale", str(length_scale)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         with self._lock:
             self._current_ps_proc = proc
@@ -706,6 +708,7 @@ class TTSManager:
                         )
                         proc = subprocess.Popen(
                             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_code],
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                             stdin=subprocess.PIPE,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
@@ -813,6 +816,42 @@ def _sounddevice_input_devices(sd):
     return devices, default
 
 
+ACTIVE_MIC: Dict[str, object] = {"index": None, "name": ""}  # device the listener opened (HUD shows it)
+
+
+def _set_active_mic(devices, index, default_index) -> None:
+    shown = index if index is not None else default_index
+    ACTIVE_MIC.update(index=shown, name=next((d["name"] for d in devices if d["index"] == shown), ""))
+
+
+def list_microphones() -> Dict[str, object]:
+    """Real input devices on this PC (loopback excluded) plus the active one. Never raises."""
+    devices, default = [], None
+    try:
+        import pyaudio
+        pa = pyaudio.PyAudio()
+        try:
+            devices, default = _pyaudio_input_devices(pa)
+        finally:
+            pa.terminate()
+    except Exception as pa_err:
+        logger.debug("PyAudio device listing failed: %s", pa_err)
+        try:
+            import sounddevice as sd
+            devices, default = _sounddevice_input_devices(sd)
+        except Exception as sd_err:
+            logger.debug("sounddevice device listing failed: %s", sd_err)
+    inputs = [d for d in devices if d["max_input_channels"] > 0 and not is_loopback_device(d["name"])]
+    names = [d["name"] for d in inputs]
+    saved = get_config_value("ALTRON_MIC_DEVICE")
+    return {
+        "devices": [{"index": d["index"], "name": d["name"], "default": d["index"] == default} for d in inputs],
+        "saved": saved,
+        "saved_available": (not saved) or any(saved.lower() in n.lower() for n in names),
+        "active": dict(ACTIVE_MIC),
+    }
+
+
 class SpeechRecognitionListener:
     """Always-on continuous speech recognition loop (VAD + fast CPU STT), Qt-free.
 
@@ -828,7 +867,7 @@ class SpeechRecognitionListener:
 
     def __init__(self, languages: Optional[List[str]] = None, model_size: Optional[str] = None):
         self._is_aborted = False
-        self._is_paused = False
+        self._user_paused = False
         self._languages = languages or ["en-US", "ar-SA", "ar-MA"]
 
         # Fast CPU STT model configuration (downgrade large/medium to base for CPU performance)
@@ -869,11 +908,16 @@ class SpeechRecognitionListener:
 
     def pause(self) -> None:
         """Pause speech recognition to prevent echo during execution and TTS playback."""
-        self._is_paused = True
+        self._user_paused = True
 
     def resume(self) -> None:
         """Resume speech recognition after command execution and TTS complete."""
-        self._is_paused = False
+        self._user_paused = False
+
+    @property
+    def _is_paused(self) -> bool:
+        # Microphone permission OFF behaves as a permanent pause: audio is discarded, nothing is transcribed.
+        return self._user_paused or not capabilities.is_enabled("microphone")
 
     @property
     def is_paused(self) -> bool:
@@ -900,14 +944,6 @@ class SpeechRecognitionListener:
             print(f"[STT] faster-whisper unavailable ({e}), using standard fallback.")
             self._whisper_model = None
 
-        # Fallback speech_recognition recognizer if needed
-        sr_recognizer = None
-        try:
-            import speech_recognition as sr
-            sr_recognizer = sr.Recognizer()
-        except ImportError:
-            pass
-
         # 2. Initialize VAD (30ms frames at 16kHz)
         vad = FastVAD(sample_rate=16000)
 
@@ -922,6 +958,7 @@ class SpeechRecognitionListener:
             devices, default_idx = _pyaudio_input_devices(pa_instance)
             mic_index = pick_input_device(devices, get_config_value("ALTRON_MIC_DEVICE"), default_idx)
             logger.info("Microphone input device: %s", mic_index if mic_index is not None else "system default")
+            _set_active_mic(devices, mic_index, default_idx)
             open_kwargs = {"input_device_index": mic_index} if mic_index is not None else {}
             stream = pa_instance.open(
                 format=pyaudio.paInt16,
@@ -938,6 +975,7 @@ class SpeechRecognitionListener:
                 devices, default_idx = _sounddevice_input_devices(sd)
                 mic_index = pick_input_device(devices, get_config_value("ALTRON_MIC_DEVICE"), default_idx)
                 logger.info("Microphone input device: %s", mic_index if mic_index is not None else "system default")
+                _set_active_mic(devices, mic_index, default_idx)
                 stream = sd.RawInputStream(
                     samplerate=16000,
                     blocksize=480,
@@ -952,7 +990,9 @@ class SpeechRecognitionListener:
 
         # If native low-latency stream unavailable, run legacy fallback loop
         if stream_type is None:
-            self._run_legacy_fallback(sr_recognizer)
+            # A-7: no cloud STT fallback; without a local stream there is nothing to transcribe.
+            self.error_occurred.emit("Microphone error: no low-latency audio stream could be opened.")
+            self.finished_listening.emit()
             return
 
         self.started_listening.emit()
@@ -1055,22 +1095,6 @@ class SpeechRecognitionListener:
                         t_stt_start = time.perf_counter()
                         recognized_text = self._transcribe(raw_bytes, samples_float32)
 
-                        # Safe fallback to speech_recognition if whisper failed or unavailable
-                        if not recognized_text and sr_recognizer is not None:
-                            try:
-                                import speech_recognition as sr
-                                audio_data = sr.AudioData(raw_bytes, 16000, 2)
-                                for lang in self._languages:
-                                    try:
-                                        cand = sr_recognizer.recognize_google(audio_data, language=lang)
-                                        if cand and cand.strip():
-                                            recognized_text = cand.strip()
-                                            break
-                                    except Exception:
-                                        logger.debug("run: ignored error", exc_info=True)
-                            except Exception:
-                                logger.debug("run: ignored error", exc_info=True)
-
                         t_stt_end = time.perf_counter()
                         stt_duration = t_stt_end - t_stt_start
 
@@ -1104,44 +1128,3 @@ class SpeechRecognitionListener:
                 except Exception:
                     logger.debug("run: ignored error", exc_info=True)
             self.finished_listening.emit()
-
-    def _run_legacy_fallback(self, recognizer) -> None:
-        """Legacy SpeechRecognition fallback when low-latency stream is unavailable."""
-        try:
-            import speech_recognition as sr
-            if recognizer is None:
-                recognizer = sr.Recognizer()
-            with sr.Microphone() as source:
-                self.started_listening.emit()
-                recognizer.adjust_for_ambient_noise(source, duration=0.6)
-                while not self._is_aborted:
-                    if self._is_paused or is_speaking_event.is_set():
-                        time.sleep(0.08)
-                        continue
-                    try:
-                        t0 = time.perf_counter()
-                        audio = recognizer.listen(source, timeout=3.0, phrase_time_limit=6.0)
-                        self.last_listen_duration = time.perf_counter() - t0
-                    except sr.WaitTimeoutError:
-                        continue
-                    if self._is_aborted or self._is_paused or is_speaking_event.is_set():
-                        continue
-                    t_stt = time.perf_counter()
-                    text = None
-                    for lang in self._languages:
-                        try:
-                            cand = recognizer.recognize_google(audio, language=lang)
-                            if cand and cand.strip():
-                                text = cand.strip()
-                                break
-                        except Exception:
-                            continue
-                    self.last_stt_duration = time.perf_counter() - t_stt
-                    if text and not (self._is_aborted or self._is_paused or is_speaking_event.is_set()):
-                        self.text_recognized.emit(text)
-        except Exception as e:
-            if not self._is_aborted:
-                self.error_occurred.emit(f"Microphone error: {e}")
-        finally:
-            self.finished_listening.emit()
-

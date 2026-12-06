@@ -6,7 +6,7 @@ import platform
 import re
 from src.config.log import get_logger, redact_secrets
 import src.agent.screen_geometry as geo
-from src.agent.permissions import needs_approval_gui_hotkey, needs_approval_gui_type, protected_process_reason
+from src.agent.permissions import foreground_is_shell, needs_approval_gui_hotkey, needs_approval_gui_type, protected_process_reason
 from src.agent.tools.base import ToolResult
 
 logger = get_logger(__name__)
@@ -659,9 +659,9 @@ def handle_gui_hotkey(params: Dict[str, Any], approved: bool = False) -> ToolRes
     if bad:
         return ToolResult(success=False, output=None, error=f"Unsupported key(s): {', '.join(bad)}.")
 
-    if not approved and needs_approval_gui_hotkey(keys):
+    if not approved and needs_approval_gui_hotkey(keys, _foreground_window_title()):
         return ToolResult(success=False, output=None, requires_permission=True, is_dangerous=True,
-                          permission_message=f"Press {'+'.join(keys)} (opens the Run box or admin menu)")
+                          permission_message=f"Press {'+'.join(keys)} (opens the Run box or admin menu, or submits a shell line)")
 
     def _do(pg):
         pg.hotkey(*keys)
@@ -822,7 +822,7 @@ def _simulate_keybd(vk_key: int, ctrl: bool = False) -> None:
         user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
 
 
-def handle_clipboard_manager(params: Dict[str, Any]) -> ToolResult:
+def handle_clipboard_manager(params: Dict[str, Any], approved: bool = False) -> ToolResult:
     """Manage Windows clipboard: read, write, paste, copy selected, history, or clear."""
     action = str(params.get("action", "get")).strip().lower()
     text = str(params.get("text", ""))
@@ -892,6 +892,9 @@ def handle_clipboard_manager(params: Dict[str, Any]) -> ToolResult:
 
     # 4. Paste into active window
     if action in ("paste", "لصق", "الصق"):
+        if not approved and foreground_is_shell(_foreground_window_title()):  # A-4: a paste submits a command line
+            return ToolResult(success=False, output=None, requires_permission=True, is_dangerous=True,
+                              permission_message="Paste into the focused shell window (it can run a command)")
         if text:
             _set_clipboard_unicode(text)
             _record_clipboard_history(text)

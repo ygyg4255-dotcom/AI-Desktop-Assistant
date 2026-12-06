@@ -2,6 +2,7 @@
 import threading
 from unittest.mock import MagicMock
 
+import inspect
 import pytest
 
 import ui_server
@@ -116,9 +117,44 @@ def test_bare_get_root_does_not_leak_token(monkeypatch):
     assert "frame-ancestors 'none'" in c.get("/", base_url=BASE).headers["Content-Security-Policy"]
 
 
-def test_launcher_passes_token_in_fragment():
-    import inspect
-    assert "/#token={_HUD_TOKEN}" in inspect.getsource(ui_server.start_hud_server)
+def test_no_external_browser_launcher():  # the embedded WebView2 popup is the only HUD window
+    assert not hasattr(ui_server, "open_hud_window") and not hasattr(ui_server, "webbrowser")
+    assert "open_browser" not in inspect.signature(ui_server.start_hud_server).parameters
+
+
+def test_boot_nonce_is_single_use_and_checked(monkeypatch):
+    monkeypatch.setattr(ui_server, "_HUD_PORT", 5000)
+    monkeypatch.setattr(ui_server, "_BOOT_NONCE", "nonce-1")
+    c = ui_server.flask_app.test_client()
+    post = lambda nonce, **kw: c.post("/session", base_url=BASE, json={"nonce": nonce}, **kw)
+    assert post("wrong").status_code == 403
+    assert c.post("/session", base_url=BASE, data="nonce=nonce-1").status_code == 403  # JSON only
+    assert post("nonce-1", headers={"Origin": "http://evil.example"}).status_code == 403
+    r = post("nonce-1")
+    assert r.status_code == 200 and r.get_json()["token"] == ui_server._HUD_TOKEN
+    assert post("nonce-1").status_code == 403  # replay
+
+
+def test_settings_changes_need_the_pin_when_set(monkeypatch, fast_pin):
+    from src.config import capabilities
+    monkeypatch.setattr(ui_server, "_APPROVAL_MANAGER", _mgr(fast_pin))
+    monkeypatch.setattr(ui_server, "_HUD_PORT", 5000)
+    monkeypatch.setattr(pin_mod, "configured_hash", lambda: fast_pin)
+    monkeypatch.setattr(ui_server, "update_env_file", MagicMock())
+    monkeypatch.setattr(capabilities, "set_enabled", MagicMock())
+    monkeypatch.setattr("src.services.startup.set_enabled", MagicMock())
+    c = ui_server.flask_app.test_client()
+    h = {"X-HUD-Token": ui_server._HUD_TOKEN}
+    post = lambda p, **b: c.post(p, base_url=BASE, headers=h, json=b).status_code
+    tg = {"action": "save", "bot_token": "123456789:" + "A" * 35, "chat_id": "42"}
+    assert post("/settings/telegram", **tg) == 428
+    assert post("/settings/telegram", **tg, pin="0000") == 403
+    assert post("/settings/telegram", action="disconnect") == 428
+    assert post("/settings/permissions", camera=True) == 428
+    assert post("/settings/startup", enabled=True) == 428
+    assert post("/settings/permissions", camera=False) == 200  # turning OFF is always allowed
+    assert post("/settings/startup", enabled=False) == 200
+    assert post("/settings/permissions", camera=True, pin=PIN) == 200
 
 
 def test_app_js_strips_fragment():

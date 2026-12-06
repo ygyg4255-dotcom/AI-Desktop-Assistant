@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Deque, Optional, Tuple
 
+from src.config import capabilities
 from src.config.log import get_logger
 
 logger = get_logger(__name__)
@@ -107,6 +108,8 @@ class CameraService:
         """Open the camera and start the capture thread. Returns False (never raises) on failure."""
         if self.is_running:
             return True
+        if not capabilities.is_enabled("camera"):
+            return self._fail("Camera access is turned OFF in Altron's Settings.")
         try:
             import cv2
         except ImportError:

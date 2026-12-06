@@ -7,18 +7,15 @@ Security model (audit S1/S2):
   be the HUD's own origin. No CORS headers are ever sent.
 - State-changing JSON endpoints require Content-Type: application/json.
 """
-import os
+import re
 import sys
 import hmac
 import json
 import logging
 import secrets
 import socket
-import shutil
-import subprocess
 import threading
 import time
-import webbrowser
 from pathlib import Path
 from typing import Optional, Callable, Any, Dict
 
@@ -44,6 +41,8 @@ UI_DIR = BASE_DIR / "ui"
 
 # Per-launch secret, delivered only inside the served index.html.
 _HUD_TOKEN: str = secrets.token_urlsafe(32)
+_BOOT_NONCE: Optional[str] = secrets.token_urlsafe(16)  # R-2: single-use; the only secret put on a command line
+_BOOT_LOCK = threading.Lock()
 # Port the server is bound to; set by start_hud_server (used for Host checks).
 _HUD_PORT: int = 5000
 
@@ -55,6 +54,8 @@ _CONFIG_FIELDS = {"api_key", "model", "language", "provider", "base_url"}
 # Registered callbacks
 _COMMAND_HANDLER: Optional[Callable[[str], None]] = None
 _CONFIG_UPDATED_CALLBACK: Optional[Callable[[Dict[str, Any]], None]] = None
+# "telegram" / "microphone" -> zero-arg callbacks the orchestrator registers to apply a change live.
+_SETTINGS_HOOKS: Dict[str, Callable[[], None]] = {}
 # ApprovalManager (src.agent.approvals) used by /approvals and /approve.
 _APPROVAL_MANAGER: Any = None
 
@@ -77,6 +78,20 @@ def set_config_updated_callback(cb: Callable[[Dict[str, Any]], None]) -> None:
     _CONFIG_UPDATED_CALLBACK = cb
 
 
+def set_settings_hook(name: str, hook: Callable[[], None]) -> None:
+    """Register how the orchestrator applies a saved setting ('telegram', 'microphone') without a restart."""
+    _SETTINGS_HOOKS[name] = hook
+
+
+def _fire_hook(name: str) -> None:
+    hook = _SETTINGS_HOOKS.get(name)
+    if hook:
+        try:
+            hook()
+        except Exception:
+            logger.exception("Settings hook %s failed", name)
+
+
 def get_active_config() -> Dict[str, Any]:
     """Retrieve current AI configuration with masked API key."""
     return get_active_config_dict()
@@ -97,62 +112,6 @@ def _get_status_payload_str() -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
-def _get_default_browser() -> tuple[Optional[str], Optional[str]]:
-    """Retrieve default browser ProgId and executable path from Windows registry."""
-    if sys.platform != "win32":
-        return None, None
-    try:
-        import winreg
-        import shlex
-
-        with winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice"
-        ) as key:
-            prog_id, _ = winreg.QueryValueEx(key, "ProgId")
-
-        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf"{prog_id}\shell\open\command") as cmd_key:
-            cmd, _ = winreg.QueryValueEx(cmd_key, "")
-            parts = shlex.split(cmd, posix=False)
-            exe = parts[0].strip('"') if parts else ""
-            return prog_id, exe
-    except Exception as err:
-        logger.debug("Default browser lookup failed: %s", err)
-        return None, None
-
-
-def _is_chromium_browser(prog_id: Optional[str], exe_path: Optional[str]) -> bool:
-    """Check if the browser is Chromium-based (supports native --app mode)."""
-    p = (prog_id or "").lower()
-    e = (exe_path or "").lower()
-    chromium_keywords = (
-        "chrome", "edge", "brave", "vivaldi", "opera", "arc", "chromium", "centbrowser", "yandex"
-    )
-    return any(k in p or k in e for k in chromium_keywords)
-
-
-def open_hud_window(url: str) -> None:
-    """Launch HUD in the user's actual Windows default browser using --app mode if Chromium-based."""
-    # 1. Detect actual default browser on Windows
-    prog_id, exe_path = _get_default_browser()
-
-    # 2. If default browser is Chromium-based, launch with --app mode
-    if exe_path and os.path.isfile(exe_path) and _is_chromium_browser(prog_id, exe_path):
-        try:
-            subprocess.Popen([
-                exe_path,
-                f"--app={url}",
-                "--window-size=1360,820",
-                "--window-name=A.L.T.R.O.N"
-            ])
-            return
-        except Exception as err:
-            logger.warning("Could not open HUD in app mode, using default browser: %s", err)
-
-    # 3. If not Chromium-based (e.g. Firefox) or resolution fails, open directly in default browser
-    webbrowser.open(url)
-
-
 # --- Flask application ---
 # Flask is a hard requirement (requirements.txt): there is exactly one, hardened
 # request path and no http.server fallback.
@@ -170,7 +129,7 @@ def _error(code: int, message: str) -> Response:
 
 
 def _is_api_path() -> bool:
-    return request.path in _API_PATHS or request.path.startswith(("/memories/", "/scheduled", "/gmail/"))
+    return request.path in _API_PATHS or request.path.startswith(("/memories/", "/scheduled", "/gmail/", "/settings"))
 
 
 @flask_app.before_request
@@ -190,7 +149,7 @@ def _enforce_hud_security():
             return _error(401, "missing or invalid HUD token")
         if (
             request.method == "POST"
-            and request.path in _JSON_ONLY_PATHS
+            and (request.path in _JSON_ONLY_PATHS or request.path.startswith("/settings/"))
             and request.mimetype != "application/json"
         ):
             return _error(415, "Content-Type must be application/json")
@@ -268,6 +227,8 @@ def config_route():
     data = _json_object()
     if data is None:
         return _error(400, "body must be a JSON object")
+    if denied := _settings_pin_error(data):  # A-9: pops `pin` before validation
+        return denied
     problem = _validate_config_payload(data)
     if problem:
         return _error(400, problem)
@@ -297,6 +258,9 @@ def test_config_route():
     data = _json_object()
     if data is None:
         return _error(400, "body must be a JSON object")
+    if data.get("provider") == "custom" and (denied := _settings_pin_error(data)):  # A-9: custom endpoints get the stored key
+        return denied
+    data.pop("pin", None)
     problem = _validate_config_payload(data)
     if problem:
         return _error(400, problem)
@@ -479,6 +443,168 @@ def config_pin_route():
     return jsonify({"status": "ok", "pin_enabled": action != "disable"})
 
 
+# --- Settings: Telegram, microphone, permissions, start with Windows ---
+_TG_TOKEN_RE = re.compile(r"^\d{3,}:[A-Za-z0-9_-]{20,}$")
+_TG_CHAT_RE = re.compile(r"^-?\d{1,20}$")
+
+
+def _telegram_view() -> Dict[str, Any]:
+    """Never contains the token, only whether one is saved."""
+    from src.services import telegram_service
+    token, chat = telegram_service.resolve_credentials()
+    return {"token_saved": bool(token), "chat_id": chat, "state": telegram_service.polling_state(),
+            "warning": telegram_service.owner_config_error(chat, get_config_value("TELEGRAM_OWNER_USER_ID"))}
+
+
+def _settings_view() -> Dict[str, Any]:
+    from src.config import capabilities
+    from src.services import startup
+    return {"telegram": _telegram_view(), "permissions": capabilities.get_all(),
+            "startup": {"supported": startup.supported(), "enabled": startup.is_enabled()}}
+
+
+@flask_app.route("/session", methods=["POST"])
+def session_route():
+    """Swap the single-use boot nonce for the HUD token (Host/Origin checks still apply)."""
+    global _BOOT_NONCE
+    data = _json_object() if request.mimetype == "application/json" else None
+    nonce = data.get("nonce") if data else None
+    with _BOOT_LOCK:
+        if (isinstance(nonce, str) and _BOOT_NONCE
+                and hmac.compare_digest(nonce.encode("utf-8"), _BOOT_NONCE.encode("utf-8"))):
+            _BOOT_NONCE = None
+            return jsonify({"token": _HUD_TOKEN})
+    return _error(403, "invalid or used nonce")
+
+
+def _settings_pin_error(data: Dict[str, Any]) -> Optional[Response]:
+    """R-3: with an approval PIN set, security-relevant settings changes need it (shared lockout).
+    Always removes `pin` from `data`; returns an error response, or None when allowed."""
+    pin = data.pop("pin", "")
+    stored = pin_mod.configured_hash()
+    if not stored:
+        return None
+    if not isinstance(pin, str) or not pin:
+        return _error(428, "PIN required")
+    ok, locked_for = (_APPROVAL_MANAGER or _FALLBACK_PIN_GATE).check_pin(pin, stored)
+    if locked_for:
+        return _error(429, f"too many wrong PINs, try again in {int(locked_for) + 1} s")
+    return None if ok else _error(403, "wrong PIN")
+
+
+@flask_app.route("/settings", methods=["GET"])
+def settings_route():
+    return jsonify(_settings_view())
+
+
+@flask_app.route("/settings/telegram", methods=["POST"])
+def settings_telegram_route():
+    from src.services.telegram_service import TelegramBotApi, resolve_credentials, send_telegram_message
+    data = _json_object()
+    if data is None or set(data) - {"action", "bot_token", "chat_id", "pin"}:
+        return _error(400, "invalid request")
+    action, token, chat = data.get("action"), data.get("bot_token", ""), data.get("chat_id", "")
+    if action not in ("save", "test", "disconnect") or not isinstance(token, str) or not isinstance(chat, str):
+        return _error(400, "invalid request")
+    if action != "test" and (denied := _settings_pin_error(data)):  # test changes nothing
+        return denied
+
+    if action == "disconnect":
+        try:
+            update_env_file({"TELEGRAM_BOT_TOKEN": None, "TELEGRAM_CHAT_ID": None})
+        except OSError:
+            return _error(500, "could not write settings to .env")
+        _fire_hook("telegram")
+        return jsonify({"ok": True, "telegram": _telegram_view()})
+
+    token, chat = token.strip(), chat.strip()
+    stored_token, stored_chat = resolve_credentials()
+    if is_masked_key(token):  # empty / masked: keep the saved token
+        token = stored_token
+    chat = chat or stored_chat
+    if not _TG_TOKEN_RE.match(token):
+        return _error(400, "Bot Token looks invalid (expected 123456789:AA...)")
+    if not _TG_CHAT_RE.match(chat):
+        return _error(400, "Chat ID must be a number (a group id starts with -)")
+
+    if action == "test":
+        me = TelegramBotApi(token, timeout=8.0).call("getMe", {})
+        if not me.get("ok"):
+            return jsonify({"ok": False, "message": "Telegram rejected the token or could not be reached."})
+        name = (me.get("result") or {}).get("username", "bot")
+        sent = send_telegram_message("Ultron test message: Telegram is connected.", token=token, chat_id=chat)
+        msg = (f"Connected as @{name}; test message sent." if sent else
+               f"Token is valid (@{name}) but the test message failed: check the Chat ID and press Start in the bot chat.")
+        return jsonify({"ok": bool(sent), "message": msg})
+
+    try:
+        update_env_file({"TELEGRAM_BOT_TOKEN": token, "TELEGRAM_CHAT_ID": chat})
+    except OSError:
+        return _error(500, "could not write settings to .env")
+    _fire_hook("telegram")
+    return jsonify({"ok": True, "telegram": _telegram_view()})
+
+
+@flask_app.route("/settings/microphones", methods=["GET"])
+def settings_microphones_route():
+    from src.services.voice_service import list_microphones
+    return jsonify(list_microphones())
+
+
+@flask_app.route("/settings/microphone", methods=["POST"])
+def settings_microphone_route():
+    from src.services.voice_service import list_microphones
+    data = _json_object()
+    if data is None or set(data) != {"device"} or not isinstance(data["device"], str):
+        return _error(400, "device must be a string ('' = system default)")
+    device = data["device"].strip()
+    if device and device not in {d["name"] for d in list_microphones()["devices"]}:
+        return _error(400, "unknown microphone")
+    try:
+        update_env_file({"ALTRON_MIC_DEVICE": device or None})
+    except (OSError, ValueError):
+        return _error(500, "could not write settings to .env")
+    _fire_hook("microphone")
+    return jsonify({"ok": True, "saved": device})
+
+
+@flask_app.route("/settings/permissions", methods=["POST"])
+def settings_permissions_route():
+    from src.config import capabilities
+    data = _json_object()
+    pin = (data or {}).get("pin", "")
+    body = {k: v for k, v in (data or {}).items() if k != "pin"}
+    if (data is None or not body or set(body) - set(capabilities.CAPABILITIES)
+            or not all(isinstance(v, bool) for v in body.values())):
+        return _error(400, "body must map camera/microphone/files/keyboard to true or false")
+    if any(body.values()) and (denied := _settings_pin_error({"pin": pin})):  # only switching ON needs the PIN
+        return denied
+    data = body
+    try:
+        capabilities.set_enabled(data)
+    except OSError:
+        return _error(500, "could not write settings to .env")
+    if data.get("camera") is False:  # OFF takes effect immediately: release the webcam now
+        from src.services.camera_service import get_camera_service
+        get_camera_service().stop()
+    return jsonify({"permissions": capabilities.get_all()})
+
+
+@flask_app.route("/settings/startup", methods=["POST"])
+def settings_startup_route():
+    from src.services import startup
+    data = _json_object()
+    if data is None or set(data) - {"enabled", "pin"} or not isinstance(data.get("enabled"), bool):
+        return _error(400, "enabled must be true or false")
+    if data["enabled"] and (denied := _settings_pin_error(data)):  # only enabling needs the PIN
+        return denied
+    try:
+        startup.set_enabled(data["enabled"])
+    except OSError as err:
+        return _error(500, f"could not change the startup setting: {type(err).__name__}")
+    return jsonify({"supported": startup.supported(), "enabled": startup.is_enabled()})
+
+
 def _is_port_in_use(host: str, port: int) -> bool:
     """Check if a TCP port is currently in use."""
     try:
@@ -518,7 +644,6 @@ def stop_hud_server(grace: float = 2.0, timeout: float = 5.0) -> None:
 def start_hud_server(
     host: str = "127.0.0.1",
     port: int = 5000,
-    open_browser: bool = False,
     command_handler: Optional[Callable[[str], None]] = None,
     on_config_updated: Optional[Callable[[Dict[str, Any]], None]] = None,
     approval_manager: Any = None,
@@ -555,19 +680,13 @@ def start_hud_server(
     _SERVER_THREAD = thread
     thread.start()
 
-    if open_browser:
-        def _open():
-            time.sleep(0.8)
-            open_hud_window(f"http://{host}:{actual_port}/#token={_HUD_TOKEN}")
-        threading.Thread(target=_open, daemon=True).start()
-
     logger.info("Radar interface online at http://%s:%d", host, actual_port)
     return thread
 
 
 if __name__ == "__main__":
     setup_logging()
-    server_thread = start_hud_server(host="127.0.0.1", port=5000, open_browser=True)
+    server_thread = start_hud_server(host="127.0.0.1", port=5000)
     try:
         while True:
             time.sleep(1)

@@ -517,6 +517,9 @@ def _background(fn: Callable[[], None]) -> None:
     threading.Thread(target=fn, name="AltronTelegramApproval", daemon=True).start()
 
 
+LATE_PIN_WINDOW_S = 600  # how long after a PIN prompt a stray PIN reply is still swallowed
+
+
 class TelegramApprovalBridge:
     """Delivers approval requests as inline keyboards and handles the callbacks.
 
@@ -537,6 +540,7 @@ class TelegramApprovalBridge:
         self._lock = threading.Lock()
         self._messages: dict = {}  # request id -> (message_id, text)
         self._pin_pending: list = []  # request ids awaiting a PIN reply, oldest first
+        self._last_pin_prompt = float("-inf")  # monotonic time of the last PIN prompt (A-6 late-reply window)
 
     @staticmethod
     def request_text(req) -> str:
@@ -554,6 +558,7 @@ class TelegramApprovalBridge:
             text = pin_prompt_ar(req)
             with self._lock:
                 self._pin_pending.append(req.id)
+                self._last_pin_prompt = time.monotonic()
             markup = None
         else:
             markup = {"inline_keyboard": [[
@@ -605,10 +610,19 @@ class TelegramApprovalBridge:
             pending = [r for r in self._pin_pending
                        if getattr(self._manager.get(r), "status", "") == "pending"]
             self._pin_pending[:] = pending
+        text, msg_id = str(message.get("text", "")).strip(), message.get("message_id")
+        if not pending and self._manager.pin_required and time.monotonic() - self._last_pin_prompt < LATE_PIN_WINDOW_S:
+            # A-6: a PIN typed after its request expired/resolved must not reach logs, HUD or the LLM.
+            from src.security import pin as pin_mod  # lazy: keeps module import light
+            # shortcut: a no-space 4-12 char message is treated as a PIN for 10 min; exact hash match covers spaced PINs
+            if (pin_mod.valid_pin_format(text) and " " not in text) or pin_mod.verify_pin(text, self._manager._pin_hash()):
+                if msg_id is not None:
+                    self._dispatch(lambda: self._api.call("deleteMessage", {"chat_id": self._chat_id, "message_id": msg_id}))
+                self._say("لا يوجد طلب موافقة قيد الانتظار.")
+                return True
         if not pending or not self._manager.pin_required:
             return False
-        rid, text = pending[-1], str(message.get("text", "")).strip()
-        msg_id = message.get("message_id")
+        rid = pending[-1]
         if msg_id is not None:
             self._dispatch(lambda: self._api.call("deleteMessage", {"chat_id": self._chat_id, "message_id": msg_id}))
 

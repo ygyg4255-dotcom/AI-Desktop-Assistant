@@ -122,9 +122,11 @@ OLD = [{"role": "user", "content": "I prefer short answers"},
 
 def test_previous_session_goes_into_system_prompt_as_reference(tmp_path, monkeypatch):
     ex, _ = make_agent(tmp_path, monkeypatch, OLD)
+    ctx = ex._previous_context  # A-5: reference rides on the user turn, not the system prompt
+    assert REFERENCE_HEADER in ctx and "I prefer short answers" in ctx
     prompt = ex._get_system_prompt()
-    assert REFERENCE_HEADER in prompt and "I prefer short answers" in prompt
-    assert "NEVER assume" in prompt and "PREVIOUS-SESSION MEMORY" in prompt
+    assert "NEVER assume" in prompt and "PREVIOUS-SESSION MEMORY" in prompt  # the rule stays in the prompt
+    assert "I prefer short answers" not in prompt
 
 
 def test_previous_session_is_not_replayed_as_live_messages(tmp_path, monkeypatch):
@@ -132,7 +134,8 @@ def test_previous_session_is_not_replayed_as_live_messages(tmp_path, monkeypatch
     ai.make_tool_request.return_value = {"content": [{"type": "text", "text": "Hi."}]}
     ex._process_sync("hello")
     sent = ai.make_tool_request.call_args[0][0]["messages"]
-    assert [m["content"] for m in sent] == ["hello"]       # old turns are not conversation state
+    assert len(sent) == 1 and sent[0]["content"].endswith("hello")  # old turns: one untrusted reference block, not live messages
+    assert "<untrusted_reference_data>" in sent[0]["content"] and "I prefer short answers" in sent[0]["content"]
     assert ex.memory.get_recent_messages()[0]["content"] == "hello"
 
 
@@ -150,7 +153,7 @@ def test_turns_are_saved_for_the_next_session(tmp_path, monkeypatch):
     assert GROQ_KEY not in json.dumps(saved)
     # a new executor (restart) sees them only as reference
     ex2, _ = make_agent(tmp_path, monkeypatch)
-    assert "remember I like jazz" in ex2._get_system_prompt()
+    assert "remember I like jazz" in ex2._previous_context
 
 
 def test_clear_history_forgets_the_previous_session(tmp_path, monkeypatch):

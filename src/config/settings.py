@@ -60,15 +60,20 @@ def invalidate_config_cache() -> None:
 def resolve_env_path(data_dir: Optional[Path] = None) -> Path:
     """The single .env location shared by every reader and writer.
 
-    Source checkout: <project root>/.env. Frozen build: next to the exe, or
-    <data dir>/.env when only that one exists.
+    Source checkout: <project root>/.env. Frozen build: <data dir>/.env (always writable, even when
+    the exe sits in Program Files); a legacy .env next to the exe is used only while no data-dir one exists.
     """
     if getattr(sys, "frozen", False):
+        data_dir = data_dir or get_runtime_dir()
+        data_env = data_dir / ".env"
         exe_env = Path(sys.executable).parent / ".env"
-        data_env = (data_dir or get_runtime_dir()) / ".env"
-        if not exe_env.exists() and data_env.exists():
-            return data_env
-        return exe_env
+        if exe_env.exists() and not data_env.exists():
+            return exe_env
+        try:
+            data_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as err:
+            logger.warning("Could not create %s: %s", data_dir, type(err).__name__)
+        return data_env
     return _PROJECT_ROOT / ".env"
 
 
