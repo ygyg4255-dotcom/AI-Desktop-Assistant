@@ -17,12 +17,21 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--hud-popup":
+    # WebView2 host for the island's click-to-open HUD (own process: pywebview owns the main thread).
+    from src.ui.hud_popup import run_popup
+    sys.exit(run_popup())
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--island":
     # Dynamic Island child process: Qt overlay only; skips the orchestrator imports below.
     from src.ui.dynamic_island import run_island
     sys.exit(run_island(int(sys.argv[2]) if len(sys.argv) > 2 else 0))
 
 import subprocess
+
+if getattr(sys, "frozen", False):
+    # Windowed exe: every captured child (powershell, netsh...) would flash a console. run() never launches user-visible apps.
+    _run = subprocess.run
+    subprocess.run = lambda *a, **k: _run(*a, **{"creationflags": subprocess.CREATE_NO_WINDOW, **k})
 
 from src.config import Settings
 from src.config.log import get_logger, setup_logging
@@ -65,7 +74,7 @@ from src.services.reminder_service import format_reminder_speech, get_reminder_s
 from src.services.scheduler import get_scheduler
 from src.services.alarm_chime import play_alarm_chime
 from src.services.desktop_notify import show_desktop_notification
-from ui_server import start_hud_server, stop_hud_server
+from ui_server import set_settings_hook, start_hud_server, stop_hud_server
 
 logger = get_logger("main")
 
@@ -140,8 +149,10 @@ def start_dynamic_island():
     if get_config_value("DYNAMIC_ISLAND_ENABLED", default="true").lower() in ("0", "false", "no", "off"):
         return None
     script = [] if getattr(sys, "frozen", False) else [str(Path(__file__).resolve())]
+    import ui_server  # the island's popup talks to the HUD API with this launch's token
+    env = {**os.environ, "ALTRON_HUD_PORT": str(ui_server._HUD_PORT), "ALTRON_HUD_TOKEN": ui_server._HUD_TOKEN}
     try:
-        return subprocess.Popen([sys.executable, *script, "--island", str(os.getpid())],
+        return subprocess.Popen([sys.executable, *script, "--island", str(os.getpid())], env=env,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError as err:
         logger.warning("Dynamic Island did not start: %s", err)
@@ -398,7 +409,6 @@ def main() -> None:
             start_hud_server(
                 host="127.0.0.1",
                 port=5000,
-                open_browser=True,
                 command_handler=_on_hud_command,
                 on_config_updated=_on_ai_config_updated,
                 approval_manager=approvals,
@@ -497,41 +507,42 @@ def main() -> None:
     # -------------------------------------------------------------
     # 3. Telegram Bot Subsystem Thread
     # -------------------------------------------------------------
-    # Settings already applies the canonical precedence (.env > environment > default).
-    bot_token = settings.telegram_bot_token
-    chat_id = settings.telegram_chat_id
-
-    # Approval callbacks need BOTH the owner's chat id and user id. In a private
-    # chat they are equal; set TELEGRAM_OWNER_USER_ID when using a group chat.
-    explicit_owner = str(get_config_value("TELEGRAM_OWNER_USER_ID") or "").strip()
-    owner_user_id = explicit_owner or chat_id
-    if bot_token and chat_id and str(bot_token).strip() and str(chat_id).strip():
-        tg_bridge[0] = TelegramApprovalBridge(
-            approvals, TelegramBotApi(str(bot_token).strip()),
-            chat_id=str(chat_id).strip(), owner_user_id=str(owner_user_id).strip(),
-        )
+    # Credentials are re-read on every (re)start of the listener, so the HUD can save, change or clear
+    # them live: its "telegram" hook sets tg_reload and stops the running poller.
+    tg_reload = threading.Event()
 
     def _run_telegram():
-        if not bot_token or not chat_id or str(bot_token).strip() == "" or str(chat_id).strip() == "":
-            logger.warning("Telegram bot token or chat ID is not configured; Telegram listener disabled")
-            return
-        config_error = owner_config_error(str(chat_id), explicit_owner)
-        if config_error:  # fail closed, once (the listener refuses too; no 5 s restart loop)
-            logger.error(config_error)
-            return
-
         while not shutdown_event.is_set():
+            tg_reload.clear()
+            bot_token = str(get_config_value("TELEGRAM_BOT_TOKEN")).strip()
+            chat_id = str(get_config_value("TELEGRAM_CHAT_ID")).strip()
+            # Approval callbacks need BOTH the owner's chat id and user id. In a private
+            # chat they are equal; set TELEGRAM_OWNER_USER_ID when using a group chat.
+            explicit_owner = str(get_config_value("TELEGRAM_OWNER_USER_ID") or "").strip()
+            tg_bridge[0] = None
+            config_error = owner_config_error(chat_id, explicit_owner) if chat_id else None
+            if not bot_token or not chat_id or config_error:
+                if config_error:  # fail closed (the listener refuses too)
+                    logger.error(config_error)
+                else:
+                    logger.debug("Telegram not configured; listener idle")
+                tg_reload.wait(5)  # idle until the HUD saves credentials
+                continue
+            tg_bridge[0] = TelegramApprovalBridge(
+                approvals, TelegramBotApi(bot_token),
+                chat_id=chat_id, owner_user_id=explicit_owner or chat_id,
+            )
             try:
                 tg_worker = TelegramRemoteListener(
                     bot_token=bot_token,
                     allowed_chat_id=chat_id,
-                    callback_handler=tg_bridge[0].handle_callback_query if tg_bridge[0] else None,
-                    message_interceptor=tg_bridge[0].handle_message if tg_bridge[0] else None,
+                    callback_handler=tg_bridge[0].handle_callback_query,
+                    message_interceptor=tg_bridge[0].handle_message,
                     owner_user_id=explicit_owner,
                 )
                 active_tg_worker[0] = tg_worker
 
-                def _on_telegram_command(text: str):
+                def _on_telegram_command(text: str, bot_token=bot_token, chat_id=chat_id):
                     if not text or not text.strip():
                         return
                     clean_cmd = text.strip()
@@ -541,7 +552,7 @@ def main() -> None:
                         _reply_control(control_reply, speak=telegram_tts_enabled())
                         return
                     update_hud_status(state="Thinking", log_entry=f"Telegram: {clean_cmd}")
-                    typing = TypingIndicator(TelegramBotApi(str(bot_token).strip()), str(chat_id)).start()
+                    typing = TypingIndicator(TelegramBotApi(bot_token), chat_id).start()
 
                     def _on_complete(res):
                         typing.stop()
@@ -566,11 +577,23 @@ def main() -> None:
 
                 tg_worker.remote_command_received.connect(_on_telegram_command)
                 tg_worker.run()
-                if not shutdown_event.is_set():
+                if not shutdown_event.is_set() and not tg_reload.is_set():
                     shutdown_event.wait(5)  # listener ended on its own: back off before restarting
             except Exception:
                 logger.exception("Telegram subsystem failed; restarting in 5s")
                 time.sleep(5)
+
+    def _reload_telegram() -> None:
+        tg_reload.set()
+        if active_tg_worker[0]:
+            active_tg_worker[0].stop()  # long poll ends within ~10 s; the loop then re-reads credentials
+
+    def _reload_microphone() -> None:
+        if active_voice_worker[0]:
+            active_voice_worker[0].abort()  # the voice loop restarts the listener on the newly saved device
+
+    set_settings_hook("telegram", _reload_telegram)
+    set_settings_hook("microphone", _reload_microphone)
 
     threading.Thread(target=sweep_ephemeral_messages, name="AltronEphemeralSweep", daemon=True).start()
     tg_thread = threading.Thread(target=_run_telegram, name="AltronTelegramThread", daemon=True)

@@ -25,6 +25,7 @@ def qapp():
 @pytest.fixture
 def island(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("ALTRON_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("src.ui.island_panel.spawn_popup", lambda: (_ for _ in ()).throw(OSError("no real popup in tests")))
     w = di.DynamicIsland()
     yield w
     w.close()

@@ -239,7 +239,7 @@ pytest -p no:cacheprovider
 ```bash
 python build_exe.py
 ```
-This builds `dist\AIDesktopAssistant\AIDesktopAssistant.exe` (onedir). The bundle includes the HUD assets, the system prompt, and a `VERSION` file. It never includes `.env`, databases, logs, Gmail or Wi-Fi vault files, or any other personal data. Put your `.env` next to the exe, or in the runtime directory, and run it from there. After a build, `pytest tests/test_release_packaging.py` checks the version, the bundled assets and that no secrets are in the output. Use `python build_exe.py --onefile` for a single file.
+This builds `dist\Ultron\Ultron.exe` (onedir). The bundle includes the HUD assets, the system prompt, and a `VERSION` file. It never includes `.env`, databases, logs, Gmail or Wi-Fi vault files, or any other personal data. Put your `.env` next to the exe, or in the runtime directory, and run it from there. After a build, `pytest tests/test_release_packaging.py` checks the version, the bundled assets and that no secrets are in the output. Use `python build_exe.py --onefile` for a single file.
 
 ---
 

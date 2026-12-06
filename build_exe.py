@@ -21,7 +21,7 @@ from src.config.version import __version__
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("build_exe")
 
-APP_NAME = "AIDesktopAssistant"
+APP_NAME = "Ultron"
 # Written next to the exe so the release check can verify the built version.
 VERSION_FILE_NAME = "VERSION"
 
@@ -89,6 +89,24 @@ EXCLUDES = [
 ]
 
 
+def _write_version_file(build_dir: Path) -> Path:
+    """Windows version resource: ProductName/FileDescription/InternalName = Ultron."""
+    v = tuple(int(x) for x in (__version__.split(".") + ["0"] * 4)[:4])
+    def s(k, val):
+        return f"StringStruct('{k}', '{val}')"
+    text = f"""VSVersionInfo(
+  ffi=FixedFileInfo(filevers={v}, prodvers={v}, mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[StringFileInfo([StringTable('040904B0', [
+    {s('CompanyName', 'Ultron')}, {s('FileDescription', 'Ultron')}, {s('FileVersion', __version__)},
+    {s('InternalName', 'Ultron')}, {s('OriginalFilename', 'Ultron.exe')}, {s('ProductName', 'Ultron')},
+    {s('ProductVersion', __version__)}])]), VarFileInfo([VarStruct('Translation', [1033, 1200])])])
+"""
+    build_dir.mkdir(parents=True, exist_ok=True)
+    path = build_dir / "version_info.txt"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
 def build() -> bool:
     root_dir = Path(__file__).resolve().parent
     entry_point = root_dir / "main.py"
@@ -114,7 +132,9 @@ def build() -> bool:
     args = [
         str(entry_point),
         f"--name={APP_NAME}",
-        "--console",
+        "--windowed",  # console=False; logs go to altron.log
+        f"--icon={root_dir / 'assets' / 'ultron.ico'}",
+        f"--version-file={_write_version_file(build_dir)}",
         "--clean",
         "--noconfirm",
         f"--distpath={dist_dir}",

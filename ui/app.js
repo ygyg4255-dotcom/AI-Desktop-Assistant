@@ -4,11 +4,22 @@
 
   // Per-launch HUD auth token: handed over in the URL fragment (#token=...), never served by the
   // server. Kept in sessionStorage so reloads work, and stripped from the address bar immediately.
-  const fragToken = new URLSearchParams(location.hash.slice(1)).get('token');
-  if (fragToken) {
-    sessionStorage.setItem('hud-token', fragToken);
-    history.replaceState(null, '', location.pathname + location.search);
+  // R-2: the browser command line carries only a single-use boot nonce (#boot=...), which the server
+  // swaps for the real token once (synchronous so the token exists before any request fires).
+  const hashParams = new URLSearchParams(location.hash.slice(1));
+  let fragToken = hashParams.get('token');
+  const bootNonce = hashParams.get('boot');
+  if (bootNonce && !fragToken) {
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/session', false);
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      xhr.send(JSON.stringify({ nonce: bootNonce }));
+      if (xhr.status === 200) fragToken = JSON.parse(xhr.responseText).token;
+    } catch (err) { /* nonce already used: fall back to sessionStorage */ }
   }
+  if (fragToken) sessionStorage.setItem('hud-token', fragToken);
+  if (fragToken || bootNonce) history.replaceState(null, '', location.pathname + location.search);
   const HUD_TOKEN = sessionStorage.getItem('hud-token') || '';
 
   // DOM Elements
@@ -143,7 +154,7 @@
       offlineShown = true;
       document.body.className = 'state-offline';
       if (window.AltronCore) window.AltronCore.setState('offline');
-      document.title = 'A.L.T.R.O.N - Offline';
+      document.title = 'Ultron - Offline';
       if (coreStatusTextEl) coreStatusTextEl.textContent = 'Offline';
     }
     try { window.close(); } catch (e) { /* tab not script-closable; stays on Offline */ }
@@ -454,6 +465,91 @@
     }
   }
 
+  // Telegram / microphone / permissions / startup (token never comes back from the server).
+  const sysEl = (id) => document.getElementById(id);
+  async function sjson(path, body) {
+    const opts = { headers: { 'Content-Type': 'application/json', 'X-HUD-Token': HUD_TOKEN } };
+    if (body !== undefined) { opts.method = 'POST'; opts.body = JSON.stringify(body); }
+    const resp = await fetch(path, opts);
+    const data = await resp.json().catch(() => ({}));
+    if (resp.status === 428 && body !== undefined && !body.pin) {  // R-3: PIN-protected change
+      const pin = window.prompt('Enter your approval PIN to confirm this change');
+      if (pin) return sjson(path, { ...body, pin: pin });
+    }
+    if (!resp.ok) throw new Error(data.error || 'Request failed');
+    return data;
+  }
+  function note(id, text, ok) {
+    const el = sysEl(id);
+    if (el) { el.textContent = text; el.className = 'pin-feedback ' + (ok ? 'ok' : 'err'); }
+  }
+  function renderTelegram(tg) {
+    sysEl('tg-badge').hidden = !tg.token_saved;
+    sysEl('tg-token').value = '';
+    sysEl('tg-token').placeholder = tg.token_saved ? 'Token saved (leave blank to keep)' : 'Bot Token (123456789:AA...)';
+    sysEl('tg-chat').value = tg.chat_id || '';
+    const state = tg.warning ? tg.warning : tg.state === 'polling' ? 'Connected: listening for commands' : (tg.token_saved ? 'Saved, connecting...' : 'Not connected');
+    note('tg-feedback', state, !tg.warning && tg.state === 'polling');
+  }
+  async function tgAction(action) {
+    const body = { action: action, bot_token: sysEl('tg-token').value.trim(), chat_id: sysEl('tg-chat').value.trim() };
+    note('tg-feedback', action === 'test' ? 'Testing...' : 'Working...', true);
+    try {
+      const data = await sjson('/settings/telegram', body);
+      if (action === 'test') { note('tg-feedback', data.message, data.ok); return; }
+      renderTelegram(data.telegram);
+      if (action === 'save') setTimeout(() => sjson('/settings').then((s) => renderTelegram(s.telegram)).catch(() => {}), 3000);
+    } catch (err) { note('tg-feedback', err.message, false); }
+  }
+  async function loadSystemSettings() {
+    try {
+      const s = await sjson('/settings');
+      renderTelegram(s.telegram);
+      Object.entries(s.permissions).forEach(([k, v]) => { sysEl('perm-' + k).checked = v; });
+      const st = sysEl('startup-toggle');
+      st.checked = s.startup.enabled;
+      st.disabled = !s.startup.supported;
+    } catch (err) { note('perm-feedback', err.message, false); }
+    try {
+      const m = await sjson('/settings/microphones');
+      const sel = sysEl('mic-device');
+      sel.textContent = '';
+      const add = (value, label) => { const o = document.createElement('option'); o.value = value; o.textContent = label; sel.appendChild(o); };
+      add('', 'System default' + (m.active && m.active.name && !m.saved ? ' (active: ' + m.active.name + ')' : ''));
+      m.devices.forEach((d) => add(d.name, d.name + (d.default ? ' [default]' : '') + (m.active && m.active.index === d.index ? ' [active]' : '')));
+      sel.value = m.saved_available ? (m.saved || '') : '';
+      note('mic-feedback', m.saved && !m.saved_available ? 'Saved microphone "' + m.saved + '" not found: using the system default.' : '', false);
+    } catch (err) { note('mic-feedback', err.message, false); }
+  }
+  sysEl('btn-tg-toggle').addEventListener('click', () => {
+    const t = sysEl('tg-token'), show = t.type === 'password';
+    t.type = show ? 'text' : 'password';
+    sysEl('btn-tg-toggle').textContent = show ? 'HIDE' : 'SHOW';
+  });
+  sysEl('btn-tg-save').addEventListener('click', () => tgAction('save'));
+  sysEl('btn-tg-test').addEventListener('click', () => tgAction('test'));
+  sysEl('btn-tg-clear').addEventListener('click', () => tgAction('disconnect'));
+  sysEl('btn-mic-save').addEventListener('click', async () => {
+    try {
+      await sjson('/settings/microphone', { device: sysEl('mic-device').value });
+      note('mic-feedback', 'Saved: the microphone restarts in a moment', true);
+    } catch (err) { note('mic-feedback', err.message, false); }
+  });
+  document.querySelectorAll('[data-perm]').forEach((box) => box.addEventListener('change', async () => {
+    try {
+      const r = await sjson('/settings/permissions', { [box.dataset.perm]: box.checked });
+      note('perm-feedback', 'Saved', true);
+      Object.entries(r.permissions).forEach(([k, v]) => { sysEl('perm-' + k).checked = v; });
+    } catch (err) { box.checked = !box.checked; note('perm-feedback', err.message, false); }
+  }));
+  sysEl('startup-toggle').addEventListener('change', async (ev) => {
+    try {
+      const r = await sjson('/settings/startup', { enabled: ev.target.checked });
+      ev.target.checked = r.enabled;
+      note('perm-feedback', r.enabled ? 'Ultron will start with Windows' : 'Start with Windows is off', true);
+    } catch (err) { ev.target.checked = !ev.target.checked; note('perm-feedback', err.message, false); }
+  });
+
   async function openSettingsModal() {
     if (!settingsModalEl) return;
     settingsModalEl.style.display = 'flex';
@@ -476,6 +572,7 @@
     } catch (err) {
       console.error('Failed to load settings:', err);
     }
+    loadSystemSettings();
   }
 
   // Approval PIN management (/config/pin). Raw PINs live only in the inputs and the request body.
@@ -572,14 +669,8 @@
       }
 
       try {
-        const resp = await fetch('/config', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-HUD-Token': HUD_TOKEN },
-          body: JSON.stringify(payload),
-        });
-
-        if (resp.ok) {
-          const updated = await resp.json();
+        {  // sjson prompts for the approval PIN on 428 (A-9) and throws on any other failure
+          const updated = await sjson('/config', payload);
           updateAiConfigDisplay(updated);
           if (btnSaveSettingsEl) btnSaveSettingsEl.textContent = 'SAVED ✓';
           setTimeout(() => {
@@ -589,8 +680,6 @@
               btnSaveSettingsEl.disabled = false;
             }
           }, 500);
-        } else {
-          throw new Error('Save failed');
         }
       } catch (err) {
         console.error('Save settings error:', err);
@@ -620,13 +709,7 @@
       btnTestSettingsEl.textContent = 'TESTING...';
 
       try {
-        const resp = await fetch('/test_config', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-HUD-Token': HUD_TOKEN },
-          body: JSON.stringify(payload),
-        });
-
-        const data = await resp.json();
+        const data = await sjson('/test_config', payload);
         if (testStatusEl) {
           if (data.ok) {
             testStatusEl.className = 'test-status success';

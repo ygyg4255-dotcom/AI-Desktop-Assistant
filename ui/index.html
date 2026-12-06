@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>A.L.T.R.O.N // AI DESKTOP ASSISTANT</title>
+  <title>Ultron</title>
+  <link rel="icon" type="image/png" href="favicon.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body class="state-idle">
@@ -255,6 +256,47 @@
           </div>
         </div>
         <div id="pin-feedback" class="pin-feedback" role="status"></div>
+      </div>
+
+      <!-- Telegram bot -->
+      <div class="modal-body pin-section" id="tg-section">
+        <div class="pin-title"><span>TELEGRAM BOT</span><span id="tg-badge" class="pin-badge" hidden>Token saved</span></div>
+        <div>
+          <div class="secret-row">
+            <input type="password" id="tg-token" class="form-control" placeholder="Bot Token (123456789:AA...)" autocomplete="off" spellcheck="false" />
+            <button type="button" id="btn-tg-toggle" class="btn-secondary" aria-label="Show or hide token">SHOW</button>
+          </div>
+          <input type="text" id="tg-chat" class="form-control" placeholder="Chat ID (e.g. 123456789)" autocomplete="off" inputmode="numeric" />
+          <div class="pin-buttons">
+            <button type="button" id="btn-tg-save" class="btn-primary">SAVE & CONNECT</button>
+            <button type="button" id="btn-tg-test" class="btn-secondary">TEST CONNECTION</button>
+            <button type="button" id="btn-tg-clear" class="btn-secondary">DISCONNECT / CLEAR</button>
+          </div>
+        </div>
+        <div id="tg-feedback" class="pin-feedback" role="status"></div>
+      </div>
+
+      <!-- Microphone device -->
+      <div class="modal-body pin-section" id="mic-section">
+        <div class="pin-title"><span>MICROPHONE DEVICE</span></div>
+        <div>
+          <select id="mic-device" class="form-control"></select>
+          <button type="button" id="btn-mic-save" class="btn-primary">USE THIS MICROPHONE</button>
+        </div>
+        <div id="mic-feedback" class="pin-feedback" role="status"></div>
+      </div>
+
+      <!-- Permissions + startup -->
+      <div class="modal-body pin-section" id="perm-section">
+        <div class="pin-title"><span>PERMISSIONS</span></div>
+        <div>
+          <label class="toggle-row"><input type="checkbox" id="perm-camera" data-perm="camera" /> Camera</label>
+          <label class="toggle-row"><input type="checkbox" id="perm-microphone" data-perm="microphone" /> Microphone</label>
+          <label class="toggle-row"><input type="checkbox" id="perm-files" data-perm="files" /> Files (read / write / delete)</label>
+          <label class="toggle-row"><input type="checkbox" id="perm-keyboard" data-perm="keyboard" /> Keyboard &amp; Input (typing, hotkeys, clicks)</label>
+          <label class="toggle-row"><input type="checkbox" id="startup-toggle" /> Start with Windows</label>
+        </div>
+        <div id="perm-feedback" class="pin-feedback" role="status"></div>
       </div>
     </div>
   </div>

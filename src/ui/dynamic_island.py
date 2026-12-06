@@ -7,21 +7,25 @@ Runs in its own process (``python main.py --island <parent_pid>``) so the orches
 Qt-free. It follows Altron by polling the ``status.json`` snapshot that ``hud_status`` already
 writes, so no thread in ``main.py`` ever touches Qt.
 """
+import ctypes
 import json
 import math
 import random
 import sys
 import time
+from pathlib import Path
 
 import psutil
 from PySide6.QtCore import (Property, QEasingCurve, QPointF, QPropertyAnimation, QRect, QRectF, Qt, QTimer)
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen, QRadialGradient, QRegion
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QRadialGradient, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
 from src.config.log import get_logger
 from src.config.paths import runtime_file
 
 logger = get_logger(__name__)
+# Frozen: bundled assets live under sys._MEIPASS.
+BASE_DIR = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).resolve().parents[2])
 
 COMPACT = (150, 36)  # resting size
 HOVER = (210, 54)  # the single expanded size (hover / done / alert / error)
@@ -97,6 +101,7 @@ class DynamicIsland(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.state = "idle"
+        self.panel = None  # web-HUD popup controller, created on first click
         self._p = 0.0  # 0 = compact, 1 = expanded
         self._v = 0.0
         self._expanded = False
@@ -223,6 +228,17 @@ class DynamicIsland(QWidget):
         self._sync_expand()
         self._sync_frame_timer()
         super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.toggle_panel()
+        super().mousePressEvent(event)
+
+    def toggle_panel(self) -> None:
+        if self.panel is None:
+            from src.ui.island_panel import HudPopup
+            self.panel = HudPopup(self)
+        self.panel.toggle()
 
     def mouseMoveEvent(self, event):
         c = self.island_rect().center()
@@ -371,6 +387,8 @@ class DynamicIsland(QWidget):
         for timer in (self._frame, self._blink, self._revert, self._spring, self._min_show):
             timer.stop()
         self._collapse.stop()
+        if self.panel is not None:
+            self.panel.shutdown()
         super().closeEvent(event)
 
 
@@ -424,7 +442,13 @@ class StatusFollower:
 
 
 def run_island(parent_pid: int = 0) -> int:
+    try:  # before any window so the taskbar uses the Ultron identity/icon
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Ultron.DesktopAssistant")
+    except (AttributeError, OSError) as err:
+        logger.debug("AppUserModelID not set: %s", err)
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    app.setApplicationDisplayName("Ultron")
+    app.setWindowIcon(QIcon(str(BASE_DIR / "assets" / "ultron.ico")))
     island = DynamicIsland()
     follower = StatusFollower(island, parent_pid)
     follower.poll()

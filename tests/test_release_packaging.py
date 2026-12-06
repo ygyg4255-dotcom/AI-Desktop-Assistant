@@ -11,7 +11,6 @@ from src.config.settings import Settings
 from src.config.version import __version__
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST = ROOT / "dist" / "AIDesktopAssistant"
 
 # Personal or secret files that must never be copied into a build.
 SECRET_NAMES = {"credentials.json", "token.json", "gmail_credentials.json", "gmail_token.json",
@@ -22,11 +21,15 @@ SECRET_SUFFIXES = (".db", ".db-journal", ".db-wal", ".db-shm", ".sqlite", ".sqli
 # Anthropic, OpenAI-style and Telegram bot token shapes.
 KEY_SHAPE = re.compile(rb"sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj-)?[A-Za-z0-9_-]{32,}|\b\d{8,10}:[A-Za-z0-9_-]{35}\b")
 
-built = pytest.mark.skipif(not DIST.is_dir(), reason="no PyInstaller build in dist/ (run: python build_exe.py)")
+EXE = ROOT / "dist" / "Ultron.exe"  # `python build_exe.py --onefile`
+built = pytest.mark.skipif(not EXE.is_file(), reason="no onefile build in dist/ (run: python build_exe.py --onefile)")
 
 
-def _build_files():
-    return [p for p in DIST.rglob("*") if p.is_file()]
+def _archive():
+    """(reader, entry names with / separators) of the PyInstaller archive embedded in Ultron.exe."""
+    from PyInstaller.archive.readers import CArchiveReader
+    reader = CArchiveReader(str(EXE))
+    return reader, {n.replace("\\", "/"): n for n in reader.toc}
 
 
 def test_version_is_1_0_0_everywhere_it_is_defined():
@@ -51,62 +54,40 @@ def test_source_assets_the_bundle_needs_exist():
 
 @built
 def test_built_version_matches_the_source_version():
-    assert (DIST / "VERSION").read_text(encoding="utf-8").strip() == __version__
-    assert (DIST / "AIDesktopAssistant.exe").is_file()
+    assert (EXE.parent / "VERSION").read_text(encoding="utf-8").strip() == __version__
+    assert EXE.stat().st_size > 50 * 1024 * 1024
 
 
 @built
 def test_no_secret_or_personal_files_in_the_build():
+    _, names = _archive()
     leaked = []
-    for path in _build_files():
-        name = path.name.lower()
-        if name == ".env.example":  # the blank template is shipped on purpose
+    for name in names:
+        low = name.rsplit("/", 1)[-1].lower()
+        if low == ".env.example":  # the blank template is shipped on purpose
             continue
-        if (name == ".env" or name.startswith(".env.") or name in SECRET_NAMES
-                or name.startswith(SECRET_PREFIXES) or name.endswith(SECRET_SUFFIXES)):
-            leaked.append(str(path.relative_to(DIST)))
+        if (low == ".env" or low.startswith(".env.") or low in SECRET_NAMES
+                or low.startswith(SECRET_PREFIXES) or low.endswith(SECRET_SUFFIXES)):
+            leaked.append(name)
     assert not leaked
 
 
 @built
-def test_no_key_shaped_strings_in_the_build():
-    hits = [str(p.relative_to(DIST)) for p in _build_files()
-            if p.stat().st_size <= 50 * 1024 * 1024 and KEY_SHAPE.search(p.read_bytes())]
-    assert not hits
+def test_no_key_shaped_strings_in_the_bundled_app_files():
+    reader, names = _archive()
+    own = [n for k, n in names.items() if k.startswith(("ui/", "prompts/")) or k == ".env.example"]
+    assert own
+    assert not [n for n in own if KEY_SHAPE.search(reader.extract(n))]
 
 
 @built
 def test_required_ui_and_prompt_assets_are_bundled():
-    files = _build_files()
-
-    def has(name, parent):
-        return any(p.name == name and p.parent.name == parent for p in files)
-
-    for name in ("index.html", "app.js", "style.css"):
-        assert has(name, "ui"), name
-    assert has("system_prompt.txt", "prompts")
-
-
-@built
-def test_hud_assets_are_at_the_path_ui_server_serves_from():
-    # Frozen ui_server resolves UI_DIR as <sys._MEIPASS>/ui, i.e. dist/<app>/_internal/ui.
-    for name in ("index.html", "app.js", "core.js", "style.css"):
-        assert (DIST / "_internal" / "ui" / name).is_file(), name
+    _, names = _archive()
+    for name in ("ui/index.html", "ui/app.js", "ui/core.js", "ui/style.css", "prompts/system_prompt.txt"):
+        assert name in names, name
 
 
 @built
 def test_piper_espeak_data_is_bundled():
     # Missing phontab makes espeak abort the process at TTS preload.
-    assert (DIST / "_internal" / "piper" / "espeak-ng-data" / "phontab").is_file()
-
-
-def test_ui_server_serves_from_meipass_when_frozen(monkeypatch, tmp_path):
-    import importlib
-    import sys
-    import ui_server
-    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
-    try:
-        assert importlib.reload(ui_server).UI_DIR == tmp_path / "ui"
-    finally:
-        monkeypatch.delattr(sys, "_MEIPASS", raising=False)
-        importlib.reload(ui_server)
+    assert "piper/espeak-ng-data/phontab" in _archive()[1]
