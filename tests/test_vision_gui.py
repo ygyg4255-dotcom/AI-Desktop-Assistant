@@ -68,15 +68,27 @@ def test_capture_tool_returns_compressed_image_block_outside_output(fake_screen)
 
 
 def test_capture_tool_still_sends_to_telegram(fake_screen, monkeypatch):
-    sent = MagicMock()
-    monkeypatch.setattr(tools_mod.media, "send_telegram_photo_async", sent)
+    sent = MagicMock(return_value=True)
+    monkeypatch.setattr(tools_mod.media, "send_telegram_photo", sent)
     monkeypatch.setattr(tools_mod.media, "_telegram_credentials", lambda: ("tok", "123"))
 
     result = tools_mod.handle_capture_and_inspect_screen({"send_to_telegram": True})
 
     assert result.output["sent_to_telegram"] is True
+    assert "Screenshot sent to your Telegram." in result.output["message"]
     sent.assert_called_once()
     assert sent.call_args.kwargs["image_path"].endswith(".png")  # full-res original, unchanged
+
+
+def test_capture_tool_reports_failed_telegram_send(fake_screen, monkeypatch):
+    monkeypatch.setattr(tools_mod.media, "send_telegram_photo", MagicMock(return_value=False))
+    monkeypatch.setattr(tools_mod.media, "_telegram_credentials", lambda: ("tok", "123"))
+
+    result = tools_mod.handle_capture_and_inspect_screen({"send_to_telegram": True})
+
+    assert result.output["sent_to_telegram"] is False
+    assert "failed to send screenshot to Telegram" in result.output["message"]
+    assert "Screenshot sent to your Telegram." not in result.output["message"]
 
 
 # ------------------------------------------------- executor + persistent history

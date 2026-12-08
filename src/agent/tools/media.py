@@ -7,7 +7,7 @@ import urllib.request
 import urllib.parse
 from pathlib import Path
 import html
-from src.services.telegram_service import send_telegram_photo_async
+from src.services.telegram_service import send_telegram_photo
 from src.config.log import get_logger
 import src.agent.screen_geometry as geo
 from src.agent.vision import CameraError, capture_camera_jpeg, compress_image_file, image_block, jpeg_dimensions
@@ -391,14 +391,16 @@ def handle_capture_and_inspect_screen(params: Dict[str, Any]) -> ToolResult:
         bot_token, chat_id = _telegram_credentials()
         photo_caption = caption or f"🖥️ Live Screen: {active_window}"
         if bot_token and chat_id:
-            send_telegram_photo_async(
+            sent_telegram = send_telegram_photo(
                 image_path=str(screenshot_path),
                 caption=photo_caption,
                 token=bot_token,
                 chat_id=chat_id
             )
-            sent_telegram = True
-            telegram_status = " Screenshot sent to your Telegram."
+            telegram_status = (
+                " Screenshot sent to your Telegram." if sent_telegram else
+                " Captured screen, but failed to send screenshot to Telegram: upload failed or timed out (see altron.log)."
+            )
         else:
             telegram_status = " (Telegram not configured: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env)"
 

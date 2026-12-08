@@ -239,6 +239,7 @@ class FakeUser32:
 
     def __init__(self, hwnd=100):
         self.down, self.cursor, self.rect, self.fg, self.roots, self.owners = False, (0, 0), (500, 100, 1700, 820), 0, {}, {}
+        self.rects = {200: (800, 0, 1060, 54)}  # island HWND: physical rect, differs from the static fallback below
 
     def GetAsyncKeyState(self, vk):
         return 0x8000 if self.down and vk == 1 else 0
@@ -248,7 +249,8 @@ class FakeUser32:
 
     def GetWindowRect(self, hwnd, ref):
         r = ref._obj
-        r.left, r.top, r.right, r.bottom = self.rect
+        r.left, r.top, r.right, r.bottom = self.rects.get(hwnd, self.rect)
+        return 1
 
     def GetForegroundWindow(self):
         return self.fg
@@ -261,7 +263,7 @@ class FakeUser32:
 
 
 def _watcher(u, clock=lambda: 10.0):
-    return hud_popup.OutsideClickWatcher(u, 100, (800, 0, 260, 54), island_hwnd=200, now=clock)
+    return hud_popup.OutsideClickWatcher(u, 100, (0, 0, 1, 1), island_hwnd=200, now=clock)
 
 
 @pytest.mark.parametrize("cursor,dismiss", [
@@ -270,8 +272,9 @@ def _watcher(u, clock=lambda: 10.0):
     ((900, 20), False),      # on the island: its own click toggles, no double-toggle
 ])
 def test_outside_click_dismisses_only_outside_popup_and_island(cursor, dismiss):
-    u = FakeUser32()
-    w = _watcher(u)
+    u, t = FakeUser32(), [0.0]
+    w = _watcher(u, lambda: t[0])
+    t[0] = 1.0
     u.down, u.cursor = True, cursor
     assert w.should_dismiss() is dismiss
 
@@ -282,16 +285,58 @@ def test_button_already_held_at_show_is_not_a_click():
     assert _watcher(u).should_dismiss() is False
 
 
-def test_foreground_change_dismisses_after_grace_but_not_for_own_windows():
+def test_fresh_press_needs_release_first_and_waits_out_grace():
     u, t = FakeUser32(), [0.0]
-    w = _watcher(u, lambda: t[0])
-    u.fg = 7
-    assert w.should_dismiss() is False  # inside the post-show grace period
+    u.down, u.cursor = True, (50, 50)
+    w = _watcher(u, lambda: t[0])  # opened while the button is held
     t[0] = 1.0
-    assert w.should_dismiss() is True   # foreign window (e.g. VS Code)
+    assert w.should_dismiss() is False  # still the same press
+    u.down = False
+    assert w.should_dismiss() is False
+    u.down = True
+    t[0] = 0.1
+    assert w.should_dismiss() is False  # fresh press, but inside the 250 ms grace
+    u.down = False
+    w.should_dismiss()
+    u.down, t[0] = True, 1.0
+    assert w.should_dismiss() is True
+
+
+def test_island_hit_test_uses_live_physical_window_rect():
+    u, t = FakeUser32(), [1.0]
+    w = _watcher(u, lambda: t[0])  # static island_rect (0, 0, 1, 1) is stale, GetWindowRect says 800..1060
+    t[0] = 2.0
+    u.down, u.cursor = True, (900, 20)
+    assert w.should_dismiss() is False
+    u.down = False
+    w.should_dismiss()
+    u.down, u.cursor = True, (1100, 20)
+    assert w.should_dismiss() is True
+
+
+def test_foreground_change_dismisses_only_after_popup_had_focus():
+    u = FakeUser32()
+    w = _watcher(u)
+    u.fg = 7
+    assert w.should_dismiss() is False  # Windows never gave us the foreground: do not auto-hide
+    u.fg, u.roots = 100, {}
+    assert w.should_dismiss() is False and w.had_focus
+    u.fg = 7
+    assert w.should_dismiss() is True   # focus gained, then lost to a foreign window (e.g. VS Code)
     for roots, owners in (({7: 100}, {}), ({7: 200}, {}), ({}, {7: 100})):  # popup child, island, owned dialog
         u.roots, u.owners = roots, owners
         assert w.should_dismiss() is False
+
+
+def test_child_stderr_is_logged_on_exit(caplog):
+    class P:
+        stderr = iter(["Traceback", "boom"])
+
+        def poll(self):
+            return 1
+    with caplog.at_level("WARNING"):
+        ip.HudPopup._read_err(None, P())
+    assert "exit 1" in caplog.text and "boom" in caplog.text
 
 
 def test_hide_emits_hidden_json_event(capsys):

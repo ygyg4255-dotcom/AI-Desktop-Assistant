@@ -309,6 +309,8 @@ def sweep_ephemeral_messages(api=None, reschedule: bool = True) -> int:
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 _CAPTION_LIMIT = 1024
+UPLOAD_TIMEOUT = (10, 30)  # (connect, read/write) seconds; uploads need far more than the 2 s API connect
+UPLOAD_ATTEMPTS = 2  # one automatic retry on timeout / connection error
 
 
 def _post_file(
@@ -339,19 +341,25 @@ def _post_file(
     if caption:
         data["caption"] = caption if len(caption) <= _CAPTION_LIMIT else caption[:_CAPTION_LIMIT - 3] + "..."
 
-    try:
-        with open(path, "rb") as fh:
-            file_tuple = (path.name, fh, content_type) if content_type else (path.name, fh)
-            resp = _session().post(
-                f"https://api.telegram.org/bot{bot_token}/{method}",
-                data=data,
-                files={field: file_tuple},
-                timeout=(CONNECT_TIMEOUT, 30),
-            )
-        return bool(resp.json().get("ok"))
-    except Exception as err:
-        logger.warning("%s failed: %s", method, redact_secrets(err, bot_token))
-        return False
+    for attempt in range(UPLOAD_ATTEMPTS):
+        try:
+            with open(path, "rb") as fh:
+                file_tuple = (path.name, fh, content_type) if content_type else (path.name, fh)
+                resp = _session().post(
+                    f"https://api.telegram.org/bot{bot_token}/{method}",
+                    data=data,
+                    files={field: file_tuple},
+                    timeout=UPLOAD_TIMEOUT,
+                )
+            return bool(resp.json().get("ok"))
+        except (TimeoutError, requests.Timeout, requests.ConnectionError) as err:
+            # shortcut: a retry after a write timeout can rarely duplicate the upload; accepted over losing it
+            logger.warning("%s failed (attempt %d/%d): %s", method, attempt + 1, UPLOAD_ATTEMPTS,
+                           redact_secrets(err, bot_token))
+        except Exception as err:
+            logger.warning("%s failed: %s", method, redact_secrets(err, bot_token))
+            return False
+    return False
 
 
 def send_telegram_document(
@@ -414,7 +422,23 @@ def send_telegram_photo(
     """Send an image to the Telegram chat via sendPhoto (max 10 MB)."""
     ext = Path(image_path).suffix.lower()
     content_type = "image/png" if ext == ".png" else "image/jpeg" if ext in (".jpg", ".jpeg") else None
-    return _post_file("sendPhoto", "photo", image_path, caption, token, chat_id, MAX_PHOTO_BYTES, content_type)
+    tmp = None
+    try:  # multi-MB PNGs time out on slow links: upload a JPEG (q85, <=1920 px) instead
+        from PIL import Image
+        with Image.open(image_path) as img:
+            img = img.convert("RGB")
+            if img.width > 1920:
+                img = img.resize((1920, max(1, round(img.height * 1920 / img.width))), Image.LANCZOS)
+            tmp = runtime_file(f"tg_upload_{os.getpid()}_{threading.get_ident()}.jpg")
+            img.save(tmp, format="JPEG", quality=85, optimize=True)
+        image_path, content_type = str(tmp), "image/jpeg"
+    except Exception as err:
+        logger.debug("photo compression skipped: %s", err)
+    try:
+        return _post_file("sendPhoto", "photo", image_path, caption, token, chat_id, MAX_PHOTO_BYTES, content_type)
+    finally:
+        if tmp is not None:
+            Path(tmp).unlink(missing_ok=True)
 
 
 def send_telegram_photo_async(

@@ -87,3 +87,37 @@ def test_long_caption_truncated(tmp_path):
     with mock.patch("requests.Session.post", return_value=_resp()) as post:
         tg.send_telegram_document(str(f), caption="y" * 3000, token=TOKEN, chat_id="5")
     assert len(post.call_args.kwargs["data"]["caption"]) == 1024
+
+
+def test_photo_upload_uses_long_timeout_and_retries_once_on_timeout(tmp_path):
+    f = tmp_path / "a.png"
+    f.write_bytes(b"\x89PNG")
+    with mock.patch("requests.Session.post", side_effect=[TimeoutError("write timed out"), _resp()]) as post:
+        assert tg.send_telegram_photo(str(f), token=TOKEN, chat_id="5") is True
+    assert post.call_count == 2
+    assert post.call_args.kwargs["timeout"] == tg.UPLOAD_TIMEOUT
+    assert tg.UPLOAD_TIMEOUT[1] >= 30
+
+
+def test_photo_upload_gives_up_after_one_retry(tmp_path):
+    f = tmp_path / "a.png"
+    f.write_bytes(b"\x89PNG")
+    with mock.patch("requests.Session.post", side_effect=TimeoutError("t")) as post:
+        assert tg.send_telegram_photo(str(f), token=TOKEN, chat_id="5") is False
+    assert post.call_count == 2
+
+
+def test_photo_is_converted_to_small_jpeg(tmp_path):
+    from PIL import Image
+    f = tmp_path / "big.png"
+    Image.new("RGB", (3000, 1600), (10, 120, 200)).save(f)
+    seen = {}
+
+    def fake_post(url, data, files, timeout):
+        name, fh, ctype = files["photo"]
+        seen.update(ctype=ctype, width=Image.open(fh).width)
+        return _resp()
+
+    with mock.patch("requests.Session.post", side_effect=fake_post):
+        assert tg.send_telegram_photo(str(f), token=TOKEN, chat_id="5") is True
+    assert seen == {"ctype": "image/jpeg", "width": 1920}
