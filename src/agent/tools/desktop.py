@@ -36,26 +36,11 @@ def handle_window_control(params: Dict[str, Any]) -> ToolResult:
 
     try:
         import ctypes
-        from ctypes import wintypes
 
         user32 = ctypes.windll.user32
 
         if action == "list":
-            windows = []
-            WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-            def enum_proc(hwnd, lParam):
-                if user32.IsWindowVisible(hwnd):
-                    length = user32.GetWindowTextLengthW(hwnd)
-                    if length > 0:
-                        buff = ctypes.create_unicode_buffer(length + 1)
-                        user32.GetWindowTextW(hwnd, buff, length + 1)
-                        title = buff.value.strip()
-                        if title and title != "Program Manager":
-                            windows.append({"hwnd": hwnd, "title": title})
-                return True
-
-            user32.EnumWindows(WNDENUMPROC(enum_proc), 0)
+            windows = [{"hwnd": h, "title": t} for h, t in _visible_windows()]
 
             if target_title:
                 windows = [w for w in windows if target_title in w["title"].lower()]
@@ -73,23 +58,9 @@ def handle_window_control(params: Dict[str, Any]) -> ToolResult:
             except ValueError:
                 return ToolResult(success=False, output=None, error=f"Invalid hwnd: {target_hwnd}")
         elif target_title:
-            WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-            candidates = []
-
-            def find_proc(h, lParam):
-                if user32.IsWindowVisible(h):
-                    length = user32.GetWindowTextLengthW(h)
-                    if length > 0:
-                        buff = ctypes.create_unicode_buffer(length + 1)
-                        user32.GetWindowTextW(h, buff, length + 1)
-                        title = buff.value.strip()
-                        if target_title in title.lower():
-                            candidates.append((h, title))
-                return True
-
-            user32.EnumWindows(WNDENUMPROC(find_proc), 0)
+            candidates = [h for h, t in _visible_windows() if target_title in t.lower()]
             if candidates:
-                hwnd = candidates[0][0]
+                hwnd = candidates[0]
 
         if not hwnd or not user32.IsWindow(hwnd):
             return ToolResult(
@@ -152,23 +123,16 @@ def find_matching_window(query: str) -> Optional[tuple]:
         return None
 
     candidates = []
-
-    def enum_cb(hwnd, lparam):
-        if win32gui.IsWindowVisible(hwnd):
-            title = win32gui.GetWindowText(hwnd).strip()
-            if title and title not in ("Default IME", "MSCTFIME UI", "Program Manager", "Windows Shell Experience Host"):
-                proc_name = ""
-                try:
-                    import psutil
-                    _, pid = win32process.GetWindowThreadProcessId(hwnd)
-                    if pid:
-                        proc_name = psutil.Process(pid).name().lower()
-                except Exception:
-                    logger.debug("enum_cb: ignored error", exc_info=True)
-                candidates.append((hwnd, title, proc_name))
-        return True
-
-    win32gui.EnumWindows(enum_cb, None)
+    for hwnd, title in _visible_windows():
+        proc_name = ""
+        try:
+            import psutil
+            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            if pid:
+                proc_name = psutil.Process(pid).name().lower()
+        except Exception:
+            logger.debug("find_matching_window: process lookup failed", exc_info=True)
+        candidates.append((hwnd, title, proc_name))
 
     # 1. Exact or substring match in window title
     for hwnd, title, proc_name in candidates:
@@ -208,14 +172,50 @@ def find_matching_window(query: str) -> Optional[tuple]:
     return None
 
 
+DWMWA_CLOAKED = 14
+_IGNORED_TITLES = {"Program Manager", "Default IME", "MSCTFIME UI", "Windows Shell Experience Host",
+                   "Windows Input Experience"}
+
+
+def _is_cloaked(hwnd: int) -> bool:
+    """True for windows DWM hides (suspended UWP apps, other virtual desktops). Fails open if the API is unavailable."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        value = wintypes.DWORD(0)
+        hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(wintypes.HWND(hwnd), DWMWA_CLOAKED,
+                                                        ctypes.byref(value), ctypes.sizeof(value))
+        return hr == 0 and value.value != 0
+    except Exception:
+        logger.debug("DwmGetWindowAttribute unavailable", exc_info=True)
+        return False
+
+
+def _is_background_tool_window(hwnd: int) -> bool:
+    """Tool windows that are not taskbar apps (WS_EX_TOOLWINDOW without WS_EX_APPWINDOW)."""
+    try:
+        import win32con
+        import win32gui
+        ex = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+        return bool(ex & win32con.WS_EX_TOOLWINDOW) and not ex & win32con.WS_EX_APPWINDOW
+    except Exception:
+        logger.debug("exstyle lookup failed", exc_info=True)
+        return False
+
+
 def _visible_windows() -> List[tuple]:
-    """(hwnd, title) of visible, titled top-level windows in z-order."""
+    """(hwnd, title) of real, visible, uncloaked, titled top-level user windows in z-order.
+
+    The ONE enumerator behind window list/focus/close/move/find, so they never disagree.
+    """
     import win32gui
     out: List[tuple] = []
 
     def cb(hwnd, _):
-        title = win32gui.GetWindowText(hwnd).strip() if win32gui.IsWindowVisible(hwnd) else ""
-        if title and title not in ("Program Manager", "Default IME", "MSCTFIME UI"):
+        if not win32gui.IsWindowVisible(hwnd):
+            return True
+        title = win32gui.GetWindowText(hwnd).strip()
+        if title and title not in _IGNORED_TITLES and not _is_cloaked(hwnd) and not _is_background_tool_window(hwnd):
             out.append((hwnd, title))
         return True
 
