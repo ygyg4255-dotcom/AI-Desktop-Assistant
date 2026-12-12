@@ -120,6 +120,11 @@ class PermissionGate:
         "youtube_play_and_summarize",
         "capture_and_inspect_screen",
         "whatsapp_read",
+        # Manual model switch, on-demand archive search, habit log: local, reversible, no side effects.
+        "set_active_model", "update_user_profile",
+        "search_conversation_archive",
+        "log_habit",
+        "get_user_habits",
     }
 
     # Tools that auto-run only for low-risk inputs; the handler decides per call

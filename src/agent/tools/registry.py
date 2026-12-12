@@ -4,7 +4,7 @@ import inspect
 from src.agent.tools.base import Tool, ToolCategory, ToolParameter, ToolResult
 from src.agent.tools.files import handle_code_edit, handle_file_copy, handle_file_delete, handle_file_list, handle_file_move, handle_file_open, handle_file_read, handle_file_restore, handle_file_search, handle_file_write, handle_terminal_command
 from src.agent.tools.apps import handle_app_close, handle_app_open, handle_browser_open, handle_claude_code_run, handle_steam_add_to_cart, handle_steam_launch_game, handle_steam_library, handle_steam_list_installed, handle_steam_open_store_page, handle_steam_search_store
-from src.agent.tools.system import POWER_ACTIONS, handle_battery_alert, handle_load_tool_pack, handle_network_control, handle_power_control, handle_process_list, handle_remember, handle_system_control, handle_system_info, handle_usage_summary
+from src.agent.tools.system import POWER_ACTIONS, handle_battery_alert, handle_load_tool_pack, handle_network_control, handle_power_control, handle_process_list, handle_remember, handle_set_active_model, handle_update_user_profile, handle_search_conversation_archive, handle_log_habit, handle_get_user_habits, handle_system_control, handle_system_info, handle_usage_summary
 from src.agent.tools.desktop import _GUI_BUTTONS, handle_clipboard_manager, handle_desktop_icon_position, handle_gui_click, handle_gui_hotkey, handle_gui_scroll, handle_gui_type, handle_move_application_window, handle_window_close, handle_window_control
 from src.agent.tools.web import handle_browser_close_tab, handle_browser_list_tabs, handle_browser_open_url, handle_browser_read_page, handle_browser_switch_tab, handle_browser_video_control, handle_open_url, handle_web_fetch, handle_web_search
 from src.agent.tools.media import handle_camera_start, handle_camera_stop, handle_capture_and_inspect_screen, handle_capture_camera, handle_media_control, handle_play_music, handle_youtube_play, handle_youtube_play_and_summarize
@@ -735,6 +735,53 @@ def create_default_registry() -> ToolRegistry:
         ],
         handler=handle_remember,
         requires_permission=True,
+    ))
+    registry.register(Tool(
+        name="update_user_profile",
+        description="Save a permanent user fact, path or preference to the profile ONLY when the user explicitly asks to remember it ('remember that...', 'احفظ في ذاكرتك...'). Keep it one short line. Capped at 1500 chars; replace=true rewrites the whole profile (use to condense).",
+        category=ToolCategory.UTILITY,
+        parameters=[ToolParameter("text", "string", "Short fact to remember"),
+                    ToolParameter("replace", "boolean", "Replace the whole profile instead of appending", required=False, default=False)],
+        handler=handle_update_user_profile,
+        requires_permission=False,
+    ))
+    registry.register(Tool(
+        name="set_active_model",
+        description="Switch the AI model ONLY when the user explicitly asks (e.g. 'switch to sonnet'). Never call it on your own. Conversation history is kept; confirm the new model in the reply.",
+        category=ToolCategory.UTILITY,
+        parameters=[ToolParameter("model_name", "string", "haiku (fast) or sonnet (default)", enum=["haiku", "sonnet"])],
+        handler=handle_set_active_model,
+        requires_permission=False,
+    ))
+    registry.register(Tool(
+        name="search_conversation_archive",
+        description="Search the full archive of past chats. Use ONLY when the user asks to check past conversations or refers to an earlier chat.",
+        category=ToolCategory.UTILITY,
+        parameters=[
+            ToolParameter("query", "string", "Words to look for"),
+            ToolParameter("limit", "integer", "Max matches (default 10)", required=False, default=10),
+        ],
+        handler=handle_search_conversation_archive,
+        requires_permission=False,
+    ))
+    registry.register(Tool(
+        name="log_habit",
+        description="Record a recurring habit or routine the user states or clearly repeats (apps, commands, time-of-day patterns, preferences). Repeats raise its count.",
+        category=ToolCategory.UTILITY,
+        parameters=[
+            ToolParameter("habit", "string", "Short description, e.g. 'opens VS Code every morning'"),
+            ToolParameter("kind", "string", "routine, app, command or preference", required=False, default="routine"),
+        ],
+        handler=handle_log_habit,
+        requires_permission=False,
+    ))
+    registry.register(Tool(
+        name="get_user_habits",
+        description="List the user's recorded habits, most frequent first. Use when habits are relevant or asked about.",
+        category=ToolCategory.UTILITY,
+        parameters=[ToolParameter("limit", "integer", "Max habits (default 20)", required=False, default=20)],
+        handler=handle_get_user_habits,
+        requires_permission=False,
     ))
     registry.register(Tool(
         name="todo_add",

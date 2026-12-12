@@ -31,10 +31,12 @@ from src.agent.approvals import (
 )
 from src.agent.history import HISTORY_FILENAME, PersistentHistory
 from src.agent.vision import CAMERA_PLACEHOLDER, SCREENSHOT_PLACEHOLDER, strip_image_data
-from src.agent.memory import ConversationMemory
+from src.agent.memory import ACTIVE_WINDOW, ConversationMemory
 import src.agent.memory_store as memory_store
-from src.services import scheduler
-from src.agent.verifiers import verify_result
+from src.services import memory_service, scheduler
+from src.services.user_profile import read_profile
+from src.agent.tools.system import register_model_client
+from src.agent.verifiers import VERIFIERS, verify_result
 from src.agent.tool_prompts import strip_action_tag, tag_reply, tool_result_prompt
 from src.services.ai_client import AIClient, Message
 from src.services.hud_status import get_hud_status, update_hud_status
@@ -794,6 +796,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         history: Optional[PersistentHistory] = None,
     ):
         self._ai_client = ai_client
+        register_model_client(ai_client)  # for the manual set_active_model tool
         # When set, gated tool calls become non-blocking approval requests instead
         # of an in-process blocking prompt (required for HUD / voice / Telegram).
         self._approvals: Optional[ApprovalManager] = None
@@ -866,11 +869,15 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         persona = self._persona_cache = persona or ""
         nl = chr(10) * 2
         prompt = f"{persona}{nl}{self.SYSTEM_PROMPT}" if persona else self.SYSTEM_PROMPT
+        profile = read_profile()
+        if profile:  # right after the persona, inside the cached prefix; only changes when the user saves a fact
+            prompt = f"{persona}{nl}User profile (permanent facts the user asked to remember):{chr(10)}{profile}{nl}{self.SYSTEM_PROMPT}" if persona else f"{profile}{nl}{prompt}"
         # Injected here (not in the persona file) to stay under the 6900-char persona cap.
         prompt += (f"{nl}Primary Desktop path: {get_desktop_dir()}. 'desktop' / 'سطح المكتب' always means this "
                    "folder (also in terminal_execute), never C:\\Users\\<user>\\Desktop.")
         prompt += f"{nl}{self._approval_summary()}"
-        return prompt
+        model = getattr(getattr(self, "_ai_client", None), "model", None)
+        return f"{prompt}{nl}Current active model: {model}" if model else prompt
 
     def _approval_summary(self) -> str:
         """Live gated-tool list from permissions.py, so the model never quotes a stale one."""
@@ -918,6 +925,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         stored = tag_reply(content, outcomes or []) if role == "assistant" else content
         self._memory.add_message(role, stored)
         self._history.append(role, stored)
+        memory_service.append_turn(role, stored, self._memory.path.parent / memory_service.ARCHIVE_FILENAME)
 
     @staticmethod
     def _log_outcome(user_message: str, tool_outcomes: List[str]) -> None:
@@ -1071,6 +1079,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             detail = verify_result(tool_name, tool_input, result)
             if detail:
                 result.success, result.error = False, detail
+            if tool_name in VERIFIERS and isinstance(result.output, dict):
+                result.output["verified"] = not detail  # the model must not claim more than this
         if result.success:
             self._working_state.update(tool_name, tool_input, result.output)
             if tool_name == "load_tool_pack":
@@ -1494,8 +1504,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._tool_router.observe(user_message)
         update_hud_status(state="Thinking", channel=origin)
 
-        # Include last 10 messages from memory.json as conversation context
-        recent = self._memory.get_recent_messages(limit=10)
+        # Include the active window (ACTIVE_WINDOW messages) from memory.json as conversation context
+        recent = self._memory.get_recent_messages(limit=ACTIVE_WINDOW)
         self._messages = [
             Message(role=m["role"], content=m["content"], timestamp=time.time())
             for m in recent

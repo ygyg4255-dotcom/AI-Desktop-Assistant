@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
-from src.agent.tools.apps import APP_URI_MAP
+from src.agent.tools.apps import APP_URI_MAP, _process_name
 from src.agent.tools.base import ToolResult
 from src.agent.tools.files import resolve_user_path
 from src.config.log import get_logger
@@ -56,6 +56,23 @@ def _app_open(inp: Dict[str, Any], res: ToolResult) -> Optional[str]:
         time.sleep(0.25)
 
 
+def _app_close(inp: Dict[str, Any], res: ToolResult) -> Optional[str]:
+    import psutil
+    pid, name = inp.get("pid"), str(inp.get("app_name") or "").strip()
+    if not pid and not name:
+        return None
+    exe = _process_name(name) if name else ""
+    deadline = time.time() + 1.5
+    while True:
+        running = psutil.pid_exists(int(pid)) if pid else any(
+            (p.info["name"] or "").lower() == exe for p in psutil.process_iter(["name"]))
+        if not running:
+            return None
+        if time.time() >= deadline:
+            return f"Verification failed: '{pid or name}' is still running after close."
+        time.sleep(0.25)
+
+
 def _volume(inp: Dict[str, Any], res: ToolResult) -> Optional[str]:
     # Readback needs pycaw; without it (or on any API mismatch) the check is skipped, not failed.
     if str(inp.get("action")) != "set_volume":
@@ -75,6 +92,7 @@ VERIFIERS: Dict[str, Callable[[Dict[str, Any], ToolResult], Optional[str]]] = {
     "file_move": _file_move,
     "file_delete": _file_delete,
     "app_open": _app_open,
+    "app_close": _app_close,
     "system_control": _volume,
 }
 

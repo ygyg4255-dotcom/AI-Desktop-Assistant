@@ -40,7 +40,7 @@ def panel_rect(anchor: QRect, size: tuple, screen: QRect, gap: int = GAP) -> QRe
 def spawn_popup() -> subprocess.Popen:
     script = [] if getattr(sys, "frozen", False) else [str(Path(__file__).resolve().parents[2] / "main.py")]
     return subprocess.Popen([sys.executable, *script, "--hud-popup"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            text=True, bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                            stderr=subprocess.PIPE, text=True, bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 class HudPopup(QObject):
@@ -64,7 +64,17 @@ class HudPopup(QObject):
             self._proc = None
             return False
         threading.Thread(target=self._read, args=(self._proc,), daemon=True).start()
+        threading.Thread(target=self._read_err, args=(self._proc,), daemon=True).start()
         return True
+
+    def _read_err(self, proc) -> None:
+        """Drain the child's stderr (also keeps the pipe from filling) and log it; a crash is never silent."""
+        tail = []
+        for line in getattr(proc, "stderr", None) or ():
+            tail = (tail + [line.rstrip()])[-20:]
+        code = proc.poll() if hasattr(proc, "poll") else None
+        if code or tail:
+            logger.warning("HUD popup process ended (exit %s): %s", code, " | ".join(tail) or "no stderr")
 
     def _read(self, proc) -> None:
         for line in proc.stdout:

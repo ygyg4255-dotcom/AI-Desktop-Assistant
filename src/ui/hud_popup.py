@@ -20,6 +20,7 @@ logger = get_logger(__name__)
 GRACE_S = 0.4  # ignore the blur that can arrive while the window is still taking focus
 DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND = 33, 2
 GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW = -20, 0x80, 0x40000
+SW_SHOW, HWND_TOPMOST, SWP_SHOWWINDOW = 5, -1, 0x40
 SWP_FLAGS = 0x1 | 0x2 | 0x4 | 0x10 | 0x20  # NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED
 _DISMISS_JS = """
 (function () {
@@ -59,7 +60,7 @@ def hide(api: _Api) -> None:
 
 
 VK_LBUTTON, VK_RBUTTON, GA_ROOT, GW_OWNER = 0x01, 0x02, 2, 4
-POLL_S, FOCUS_GRACE_S = 0.03, 0.2
+POLL_S, CLICK_GRACE_S = 0.03, 0.25
 
 
 def point_in(pt, rect) -> bool:
@@ -73,6 +74,7 @@ class OutsideClickWatcher:
         self.u, self.hwnd, self.island_rect, self.island_hwnd, self.now = user32, hwnd, island_rect, island_hwnd, now
         self.t0 = now()
         self.was_down = self._down()
+        self.had_focus = False  # Windows may refuse the foreground to a tool window: only a lost focus counts
 
     def _down(self) -> bool:
         return any(self.u.GetAsyncKeyState(vk) & 0x8000 for vk in (VK_LBUTTON, VK_RBUTTON))
@@ -83,25 +85,34 @@ class OutsideClickWatcher:
         self.u.GetCursorPos(ctypes.byref(p))
         return p.x, p.y
 
-    def _popup_rect(self):
+    def _rect(self, hwnd):
+        """Physical screen pixels, same space as GetCursorPos (never Qt's logical coordinates)."""
         from ctypes import wintypes
         r = wintypes.RECT()
-        self.u.GetWindowRect(self.hwnd, ctypes.byref(r))
+        if not hwnd or not self.u.GetWindowRect(hwnd, ctypes.byref(r)):
+            return None
         return r.left, r.top, r.right - r.left, r.bottom - r.top
+
+    def _popup_rect(self):
+        return self._rect(self.hwnd)
 
     def should_dismiss(self) -> bool:
         down = self._down()
-        pressed, self.was_down = down and not self.was_down, down  # edge only: the opening click is still held
+        pressed, self.was_down = down and not self.was_down, down  # fresh press only: the opening click may still be held
         if pressed:
+            if self.now() - self.t0 < CLICK_GRACE_S:
+                return False
             pt = self._cursor()
-            return not point_in(pt, self._popup_rect()) and not point_in(pt, self.island_rect)
-        if self.now() - self.t0 < FOCUS_GRACE_S:
-            return False
+            island = self._rect(self.island_hwnd) or self.island_rect
+            return not point_in(pt, self._popup_rect()) and not point_in(pt, island)
         fg = self.u.GetForegroundWindow()
         if not fg:
             return False
         root = self.u.GetAncestor(fg, GA_ROOT)
-        return root not in (self.hwnd, self.island_hwnd) and self.u.GetWindow(root, GW_OWNER) != self.hwnd
+        if root == self.hwnd or self.u.GetWindow(root, GW_OWNER) == self.hwnd:
+            self.had_focus = True
+            return False
+        return self.had_focus and root != self.island_hwnd
 
     def run(self, api: "_Api") -> None:
         while api.visible and api.watcher is self:
@@ -137,27 +148,36 @@ def _place(api: _Api, x: int, y: int, w: int, h: int, island_rect=None, island_h
 
     def go():
         form.Location, form.Size = Point(x, y), Size(w, h)
-    form.Invoke(Action(go))
+    # A hidden pywebview form has no handle yet and Invoke would raise: set bounds directly, show() creates it.
+    form.Invoke(Action(go)) if form.IsHandleCreated else go()
+    api.window.show()
+    for _ in range(50):
+        if form.IsHandleCreated:
+            break
+        time.sleep(0.04)
+    api.shown_at = time.monotonic()
+    hwnd = int(form.Handle.ToInt64())
     try:
-        hide_from_taskbar(int(form.Handle.ToInt64()))
+        hide_from_taskbar(hwnd)
     except (OSError, AttributeError, ValueError) as err:
         logger.debug("Taskbar hiding not applied: %s", err)
-    api.window.show()
-    api.shown_at = time.monotonic()
 
     def focus():
         form.TopMost = True
         form.Activate()
     form.Invoke(Action(focus))
     try:
-        hwnd = int(form.Handle.ToInt64())
-        ctypes.windll.user32.SetForegroundWindow(hwnd)
+        user32 = ctypes.windll.user32
+        user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_int] * 5
+        user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.ShowWindow(hwnd, SW_SHOW)
+        user32.SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW)  # visible, on top, exact physical rect
+        user32.SetForegroundWindow(hwnd)  # best effort: the watcher no longer depends on getting it
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
                                                    ctypes.byref(ctypes.c_int(DWMWCP_ROUND)), 4)
     except (OSError, AttributeError, ValueError) as err:  # Windows 10: square corners
         logger.debug("DWM rounding/foreground not applied: %s", err)
     try:
-        hwnd = int(form.Handle.ToInt64())
         user32 = ctypes.windll.user32
         user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         user32.GetCursorPos.argtypes = [ctypes.c_void_p]

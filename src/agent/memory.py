@@ -10,11 +10,13 @@ from src.agent.vision import scrub_image_data
 
 logger = get_logger(__name__)
 
+ACTIVE_WINDOW = 20  # live messages sent to the model; older turns live in conversations_archive.jsonl
+
 
 class ConversationMemory:
     """Thread-safe short-term conversation memory storing the last N messages."""
 
-    def __init__(self, memory_file: Optional[Union[str, Path]] = None, max_messages: int = 10):
+    def __init__(self, memory_file: Optional[Union[str, Path]] = None, max_messages: int = ACTIVE_WINDOW):
         if memory_file is None:
             self._file_path = runtime_file("memory.json")
         else:
@@ -76,13 +78,13 @@ class ConversationMemory:
             messages.append({"role": role, "content": content})
             self._write_messages(messages)
 
-    def get_recent_messages(self, limit: int = 10) -> List[Dict[str, str]]:
+    def get_recent_messages(self, limit: int = ACTIVE_WINDOW) -> List[Dict[str, str]]:
         """Retrieve recent conversation messages up to limit."""
         with self._lock:
             messages = self._read_messages()
             return messages[-limit:]
 
-    def format_for_prompt(self, limit: int = 10) -> str:
+    def format_for_prompt(self, limit: int = ACTIVE_WINDOW) -> str:
         """Format recent messages into a prompt-friendly transcript string."""
         msgs = self.get_recent_messages(limit=limit)
         if not msgs:
