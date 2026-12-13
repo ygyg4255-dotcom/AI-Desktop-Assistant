@@ -471,3 +471,84 @@ def handle_claude_code_run(params: Dict[str, Any], approved: bool = False) -> To
     )
     return ToolResult(success=result["ok"], output=result,
                       error=None if result["ok"] else result["output"])
+
+
+# --- Workspace routines: structured open_app / open_folder / open_url steps only -------------------
+
+def _routine_step_problem(step: Dict[str, Any]) -> Optional[str]:
+    """Why a step may not auto-run (None = fine). Same rules as the standalone tools, minus approval."""
+    from src.agent.permissions import is_sensitive_path
+    from src.agent.tools.files import resolve_user_path
+    from src.agent.tools.web import _validate_web_url
+    kind = step["type"]
+    if kind == "open_app":
+        name = APP_NAME_ALIASES.get(step["app"].lower(), step["app"])
+        return "needs approval (not a plain app name)" if needs_approval_app_open(name, "") else None
+    if kind == "open_url":
+        return _validate_web_url(step["url"])
+    try:
+        path = resolve_user_path(step["path"])
+    except ValueError:
+        return "network paths are not allowed"
+    if is_sensitive_path(str(path)):
+        return "sensitive location"
+    return None if path.is_dir() else "folder not found"
+
+
+def _routine_launchers() -> Dict[str, Any]:
+    from src.agent.tools.files import resolve_user_path
+    from src.agent.tools.web import handle_open_url
+
+    def guarded(fn):
+        return lambda step: _routine_step_problem(step) or fn(step)
+
+    def result(res: ToolResult) -> Optional[str]:
+        return None if res.success else (res.error or "could not be opened")
+
+    def open_folder(step):
+        path = resolve_user_path(step["path"])
+        if step.get("in_editor"):
+            code = shutil.which("code")
+            if not code:
+                return "VS Code was not found"
+            subprocess.Popen([code, str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, close_fds=True)
+        else:
+            os.startfile(str(path))
+        return None
+
+    return {
+        "open_app": guarded(lambda s: result(handle_app_open({"app_name": s["app"]}))),
+        "open_folder": guarded(open_folder),
+        "open_url": guarded(lambda s: result(handle_open_url({"url": s["url"]}))),
+    }
+
+
+def handle_workspace_routine(params: Dict[str, Any]) -> ToolResult:
+    from src.services import routines
+    action = str(params.get("action") or "list").strip().lower()
+    try:
+        if action == "list":
+            return ToolResult(success=True, output={"routines": routines.list_routines()})
+        if action == "save":
+            steps = routines.clean_steps(params.get("steps"))
+            for i, step in enumerate(steps, 1):
+                problem = _routine_step_problem(step)
+                if problem:
+                    return _tool_error(f"Step {i} rejected: {problem}")
+            name, steps = routines.save_routine(params.get("name"), steps)
+            return ToolResult(success=True, output={"message": f"Saved routine '{name}' ({len(steps)} steps)."})
+        if action == "delete":
+            ok = routines.delete_routine(params.get("name"))
+            return ToolResult(success=ok, output={"message": "Routine deleted."} if ok else None,
+                              error=None if ok else "No routine with that name.")
+        if action == "run":
+            found = routines.get_routine(params.get("name"))
+            if not found:
+                return _tool_error("No routine with that name.")
+            report = routines.run_steps(found[1], _routine_launchers())
+            return ToolResult(success=bool(report["opened"]), output=report,
+                              error=None if report["opened"] else "No step could be opened.")
+    except routines.RoutineError as err:
+        return _tool_error(str(err))
+    return _tool_error("action must be run, save, list or delete.")

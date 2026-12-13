@@ -65,28 +65,6 @@ def clean_text_for_speech(text: str) -> str:
     return cleaned
 
 
-WAKE_WORDS_PATTERN = re.compile(
-    r'\b(?:altron|ultron|eltron|oltron|al\s+tron|el\s+tron|ul\s+tron|الترون|ألترون|إلترون|آلترون|أولترون|اولترون)\b',
-    re.IGNORECASE
-)
-
-
-def parse_wake_word(text: str) -> tuple[bool, str]:
-    """Check for wake word 'altron' (and phonetic variations) in transcribed speech.
-
-    Returns:
-        tuple[bool, str]: (has_wake_word, remaining_command)
-        If wake word found, remaining_command contains everything after the wake word.
-    """
-    if not text:
-        return False, ""
-    match = WAKE_WORDS_PATTERN.search(text)
-    if not match:
-        return False, ""
-    remainder = text[match.end():].lstrip(" ,.:;!?،؟\t\n")
-    return True, remainder
-
-
 class _AudioSlot:
     """Hand-off cell between the prefetch thread (fills ``audio``) and the player."""
 

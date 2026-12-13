@@ -8,8 +8,6 @@ import time
 import socket
 import urllib.request
 import urllib.error
-import threading
-from concurrent.futures import Future
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional, List, Dict, Any, Callable, Union, Tuple
@@ -129,15 +127,6 @@ class Message:
             "content": self.content,
             "timestamp": self.timestamp
         }
-
-    @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "Message":
-        """Create from dictionary."""
-        return cls(
-            role=data["role"],
-            content=data["content"],
-            timestamp=data.get("timestamp", time.time())
-        )
 
 
 @dataclass
@@ -473,31 +462,6 @@ class AIClient:
             usage=raw_resp.get("usage", {}),
             raw_response=raw_resp
         )
-
-    def send_message(
-        self,
-        messages: List[Message],
-        system: Optional[str] = None,
-        on_complete: Optional[Callable[[AIResponse], None]] = None,
-        on_error: Optional[Callable[[Exception], None]] = None
-    ) -> Future:
-        """Send a message asynchronously and return a Future."""
-        future: Future = Future()
-
-        def _worker():
-            try:
-                response = self.chat(messages, system)
-                future.set_result(response)
-                if on_complete:
-                    on_complete(response)
-            except Exception as e:
-                future.set_exception(e)
-                if on_error:
-                    on_error(e)
-
-        thread = threading.Thread(target=_worker, daemon=True)
-        thread.start()
-        return future
 
     def cancel(self) -> None:
         """Cancel pending request."""

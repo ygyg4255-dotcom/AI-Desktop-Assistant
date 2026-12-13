@@ -65,11 +65,6 @@ def pick_input_device(devices: Sequence[Dict], preferred: str = "",
     return real[0]["index"] if real else None
 
 
-def frame_rms(frame_bytes: bytes) -> float:
-    samples = np.frombuffer(frame_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-    return float(np.sqrt(np.mean(samples ** 2))) if samples.size else 0.0
-
-
 def active_speech_rms(pcm: bytes, frame_samples: int = FRAME_SAMPLES) -> float:
     """RMS of the loud 30 ms frames (within ~6 dB of the peak), so silence padding is ignored."""
     samples = np.frombuffer(pcm[: len(pcm) - (len(pcm) % 2)], dtype=np.int16).astype(np.float32) / 32768.0

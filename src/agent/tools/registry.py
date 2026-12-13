@@ -1,10 +1,11 @@
 """ToolRegistry and create_default_registry(): every built-in tool, its schema and permission tier."""
 from typing import Dict, Any, List, Optional
 import inspect
+from src.services import adb_service
 from src.agent.tools.base import Tool, ToolCategory, ToolParameter, ToolResult
 from src.agent.tools.files import handle_code_edit, handle_file_copy, handle_file_delete, handle_file_list, handle_file_move, handle_file_open, handle_file_read, handle_file_restore, handle_file_search, handle_file_write, handle_terminal_command
-from src.agent.tools.apps import handle_app_close, handle_app_open, handle_browser_open, handle_claude_code_run, handle_steam_add_to_cart, handle_steam_launch_game, handle_steam_library, handle_steam_list_installed, handle_steam_open_store_page, handle_steam_search_store
-from src.agent.tools.system import POWER_ACTIONS, handle_battery_alert, handle_load_tool_pack, handle_network_control, handle_power_control, handle_process_list, handle_remember, handle_set_active_model, handle_update_user_profile, handle_search_conversation_archive, handle_log_habit, handle_get_user_habits, handle_system_control, handle_system_info, handle_usage_summary
+from src.agent.tools.apps import handle_app_close, handle_app_open, handle_browser_open, handle_claude_code_run, handle_steam_add_to_cart, handle_steam_launch_game, handle_steam_library, handle_steam_list_installed, handle_steam_open_store_page, handle_steam_search_store, handle_workspace_routine
+from src.agent.tools.system import POWER_ACTIONS, handle_battery_alert, handle_lockdown_mode, handle_phone_control, handle_load_tool_pack, handle_network_control, handle_power_control, handle_process_list, handle_remember, handle_set_active_model, handle_update_user_profile, handle_search_conversation_archive, handle_log_habit, handle_get_user_habits, handle_system_control, handle_system_info, handle_usage_summary
 from src.agent.tools.desktop import _GUI_BUTTONS, handle_clipboard_manager, handle_desktop_icon_position, handle_gui_click, handle_gui_hotkey, handle_gui_scroll, handle_gui_type, handle_move_application_window, handle_window_close, handle_window_control
 from src.agent.tools.web import handle_browser_close_tab, handle_browser_list_tabs, handle_browser_open_url, handle_browser_read_page, handle_browser_switch_tab, handle_browser_video_control, handle_open_url, handle_web_fetch, handle_web_search
 from src.agent.tools.media import handle_camera_start, handle_camera_stop, handle_capture_and_inspect_screen, handle_capture_camera, handle_media_control, handle_play_music, handle_youtube_play, handle_youtube_play_and_summarize
@@ -713,6 +714,40 @@ def create_default_registry() -> ToolRegistry:
         ],
         handler=handle_network_control,
         requires_permission=False,
+    ))
+    registry.register(Tool(
+        name="workspace_routine",
+        description="Launch a saved workspace (coding/study setup) in one go. action=run (name), save (name + steps), list, delete (name). Each step is {type:'open_app', app}, {type:'open_folder', path, in_editor?:true} or {type:'open_url', url:'https://...'}; max 10 steps, 20 routines. No commands.",
+        category=ToolCategory.SYSTEM,
+        parameters=[
+            ToolParameter("action", "string", "run, save, list or delete", enum=["run", "save", "list", "delete"]),
+            ToolParameter("name", "string", "Routine name (run/save/delete)", required=False, default=""),
+            ToolParameter("steps", "array", "Steps for save", required=False, default=None),
+        ],
+        handler=handle_workspace_routine,
+        requires_permission=False,
+    ))
+    registry.register(Tool(
+        name="lockdown_mode",
+        description="Guard mode: arm locks the PC and sends the owner a Telegram photo + alert if anyone touches it; disarm stops it (asks approval); status reports.",
+        category=ToolCategory.SYSTEM,
+        parameters=[ToolParameter("action", "string", "arm, disarm or status", enum=["arm", "disarm", "status"])],
+        handler=handle_lockdown_mode,
+        requires_permission=True,
+    ))
+    registry.register(Tool(
+        name="phone_control",
+        description="Android phone over ADB: status, connect (ip:port), battery, media (key), push_file (PC to phone), pull_file (phone to Downloads), reboot, power_off. File transfer, reboot and power_off ask approval.",
+        category=ToolCategory.SYSTEM,
+        parameters=[
+            ToolParameter("action", "string", "Phone action", enum=list(adb_service.ACTIONS)),
+            ToolParameter("key", "string", "For media", required=False, default="", enum=list(adb_service.MEDIA_KEYS)),
+            ToolParameter("address", "string", "For connect: ip:port", required=False, default=""),
+            ToolParameter("local_path", "string", "For push_file: PC file", required=False, default=""),
+            ToolParameter("remote_path", "string", "Phone path under /sdcard/ (push_file default /sdcard/Download/; required for pull_file)", required=False, default=""),
+        ],
+        handler=handle_phone_control,
+        requires_permission=True,
     ))
     registry.register(Tool(
         name="power_control",

@@ -15,6 +15,9 @@ TOOLS (no approval needed; call directly):
 - Media: `play_music`; `media_control` for pause/skip/stop/what's playing.
 - `network_control`: Wi-Fi/Bluetooth status, on/off, saved networks, `wifi_connect` (ssid). Wi-Fi passwords only: `wifi_get_password` (ssid) reads a saved one into the vault; `wifi_forget` (ssid) backs it up then removes the profile; `wifi_connect_new` (ssid, optional password) joins a new network, reusing the vault's if none given. Never extend this: never read, store, type or reveal account, website, app or sign-in passwords.
 - `power_control`: lock, sleep, shutdown, restart, cancel_shutdown. Call shutdown/restart only when clearly asked.
+- `lockdown_mode` (arm/disarm/status): guard the PC; arm locks it and alerts Telegram on any input.
+- `phone_control` (status/connect/battery/media/push_file/pull_file/reboot/power_off): Android phone via ADB; transfers and power ask approval.
+- `workspace_routine` (run/save/list/delete): one-command coding/study setups of apps, folders and URLs.
 - `todo_*` and `note_*` tools for to-dos and notes.
 - `web_search` for live facts (answer from snippets, name the source); `browser_open_url` opens a site.
 - `update_user_profile` (text): only when the user explicitly asks you to remember something permanent.

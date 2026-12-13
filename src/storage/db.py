@@ -222,23 +222,6 @@ class Database:
             )
         return None
 
-    def list_conversations(self, limit: int = 50) -> List[Conversation]:
-        """List recent conversations."""
-        cursor = self._connection.cursor()
-        cursor.execute(
-            "SELECT * FROM conversations ORDER BY updated_at DESC LIMIT ?",
-            (limit,)
-        )
-        return [
-            Conversation(
-                id=row["id"],
-                title=row["title"],
-                created_at=row["created_at"],
-                updated_at=row["updated_at"]
-            )
-            for row in cursor.fetchall()
-        ]
-
     def update_conversation(self, conversation_id: int, title: str = None) -> None:
         """Update a conversation."""
         cursor = self._connection.cursor()
@@ -253,14 +236,6 @@ class Database:
                 "UPDATE conversations SET updated_at = ? WHERE id = ?",
                 (now, conversation_id)
             )
-        self._connection.commit()
-
-    def delete_conversation(self, conversation_id: int) -> None:
-        """Delete a conversation and its messages."""
-        cursor = self._connection.cursor()
-        cursor.execute("DELETE FROM messages WHERE conversation_id = ?", (conversation_id,))
-        cursor.execute("DELETE FROM tool_executions WHERE conversation_id = ?", (conversation_id,))
-        cursor.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
         self._connection.commit()
 
     # === Messages ===
@@ -395,42 +370,6 @@ class Database:
             ))
         return executions
 
-    def get_all_tool_executions(self, limit: int = 150) -> List[ToolExecution]:
-        """Get all tool executions across all conversations, newest first."""
-        cursor = self._connection.cursor()
-        cursor.execute(
-            "SELECT * FROM tool_executions ORDER BY id DESC LIMIT ?",
-            (limit,)
-        )
-        executions = []
-        for row in cursor.fetchall():
-            tool_input = {}
-            tool_output = {}
-            try:
-                tool_input = json.loads(row["tool_input"])
-            except (json.JSONDecodeError, TypeError):
-                pass
-            try:
-                tool_output = json.loads(row["tool_output"])
-            except (json.JSONDecodeError, TypeError):
-                pass
-            executions.append(ToolExecution(
-                id=row["id"],
-                conversation_id=row["conversation_id"],
-                tool_name=row["tool_name"],
-                tool_input=tool_input,
-                tool_output=tool_output,
-                status=row["status"],
-                created_at=row["created_at"]
-            ))
-        return executions
-
-    def clear_tool_executions(self) -> None:
-        """Clear all tool execution logs."""
-        cursor = self._connection.cursor()
-        cursor.execute("DELETE FROM tool_executions")
-        self._connection.commit()
-
     # === Permissions ===
 
     def get_tool_permission(self, tool_name: str) -> str:
@@ -452,12 +391,6 @@ class Database:
             (tool_name, mode, now)
         )
         self._connection.commit()
-
-    def get_all_permissions(self) -> Dict[str, str]:
-        """Get all tool permissions."""
-        cursor = self._connection.cursor()
-        cursor.execute("SELECT tool_name, permission_mode FROM permissions")
-        return {row["tool_name"]: row["permission_mode"] for row in cursor.fetchall()}
 
     def close(self) -> None:
         """Close the database connection."""

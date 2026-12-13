@@ -380,10 +380,6 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
     # Only explicit "take/send a screenshot" requests skip the LLM. Questions about what is
     # ON the screen ("can you see my screen", "what's on my screen", "read this error") go
     # to the model, which calls capture_and_inspect_screen and looks at the attached image.
-    screen_cap_en = {
-        "screenshot", "take a screenshot", "take screenshot", "capture screen",
-        "capture the screen", "screen capture", "send screenshot"
-    }
     negated = bool(re.search(r"\b(?:no|not|dont|don't|without|never)\b|(?:^|\s)(?:لا|ما|بدون|مو|مش)\s", clean_p_norm.lower()))
     # Compound requests ("turn on bluetooth AND send a screenshot") must reach the LLM, not drop half.
     compound = len(tokens) > 4 or bool(set(norm_ar.split()) & {"و", "ثم", "and", "then", "after", "بعدين"})

@@ -8,9 +8,10 @@ import subprocess
 import platform
 import json
 from src.config.log import get_logger, redact_secrets
-from src.services import network_service, secret_reveal
+from src.services import adb_service, network_service, secret_reveal
 from src.services.battery_monitor import get_battery_monitor
-from src.agent.permissions import needs_approval_power_control
+from src.services.lockdown_service import get_lockdown_service
+from src.agent.permissions import needs_approval_lockdown, needs_approval_phone, needs_approval_power_control
 from src.agent.tools.base import ToolResult, _tool_error
 from src.agent.tools.desktop import _get_clipboard_unicode, _set_clipboard_unicode, mark_clipboard_secret
 
@@ -600,6 +601,31 @@ def handle_power_control(params: Dict[str, Any], approved: bool = False) -> Tool
     except (OSError, subprocess.SubprocessError) as err:
         logger.debug("power action %s failed: %s", action, err)
         return _tool_error(f"Could not run '{action}' on this PC.")
+
+
+def handle_lockdown_mode(params: Dict[str, Any], approved: bool = False) -> ToolResult:
+    action = str(params.get("action") or "status").strip().lower()
+    if action not in ("arm", "disarm", "status"):
+        return _tool_error("action must be arm, disarm or status.")
+    if not approved and needs_approval_lockdown(action):
+        return ToolResult(success=False, output=None, requires_permission=True, is_dangerous=True,
+                          permission_message="Lockdown: disarm")
+    service = get_lockdown_service()
+    status = {"arm": service.arm, "disarm": service.disarm, "status": service.status}[action]()
+    return ToolResult(success=True, output=status)
+
+
+def handle_phone_control(params: Dict[str, Any], approved: bool = False) -> ToolResult:
+    action = str(params.get("action") or "").strip().lower()
+    if not approved and needs_approval_phone(action):
+        if action not in adb_service.ACTIONS:
+            return _tool_error(f"action must be one of: {', '.join(adb_service.ACTIONS)}.")
+        return ToolResult(success=False, output=None, requires_permission=True, is_dangerous=True,
+                          permission_message=f"Phone: {action}")
+    try:
+        return ToolResult(success=True, output=adb_service.run(params))
+    except adb_service.PhoneError as err:
+        return _tool_error(str(err))
 
 
 def handle_battery_alert(params: Dict[str, Any]) -> ToolResult:

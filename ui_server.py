@@ -31,7 +31,7 @@ from src.services.openai_compat import OpenAICompatClient, private_target_error,
 from src.config.health import check_config
 from src.config.version import __version__
 from src.services.service_health import approval_view, effective_phase, get_services
-from src.services.hud_status import get_hud_status, clear_hud_logs, update_hud_status
+from src.services.hud_status import get_hud_status, clear_hud_logs, update_hud_status, get_system_metrics
 
 logger = get_logger("hud")
 
@@ -45,9 +45,15 @@ _BOOT_NONCE: Optional[str] = secrets.token_urlsafe(16)  # R-2: single-use; the o
 _BOOT_LOCK = threading.Lock()
 # Port the server is bound to; set by start_hud_server (used for Host checks).
 _HUD_PORT: int = 5000
+# Phone remote (opt-in via ALTRON_REMOTE_ENABLED): its own per-launch token, never the HUD token.
+_REMOTE_TOKEN: str = secrets.token_urlsafe(24)
+_REMOTE_ON: bool = False
+_LAN_IP: str = "127.0.0.1"
+_REMOTE_PATHS = {"/remote", "/remote/status", "/remote/command", "/remote/approvals", "/remote/approve"}
+_LOOPBACK = {"127.0.0.1", "::1"}
 
 _API_PATHS = {"/status", "/status.json", "/config", "/test_config", "/command", "/clear_logs",
-              "/approvals", "/approve", "/config/pin", "/memories", "/reveal"}
+              "/approvals", "/approve", "/config/pin", "/memories", "/reveal", "/remote_qr"}
 _JSON_ONLY_PATHS = {"/command", "/config", "/test_config", "/approve", "/config/pin", "/memories", "/reveal"}
 _CONFIG_FIELDS = {"api_key", "model", "language", "provider", "base_url"}
 
@@ -119,7 +125,10 @@ flask_app = Flask(__name__, static_folder=None)
 
 
 def _allowed_hosts() -> set:
-    return {f"127.0.0.1:{_HUD_PORT}", f"localhost:{_HUD_PORT}"}
+    hosts = {f"127.0.0.1:{_HUD_PORT}", f"localhost:{_HUD_PORT}"}
+    if _REMOTE_ON:
+        hosts.add(f"{_LAN_IP}:{_HUD_PORT}")
+    return hosts
 
 
 def _error(code: int, message: str) -> Response:
@@ -143,6 +152,18 @@ def _enforce_hud_security():
     if origin is not None and origin.lower() != f"http://{host}":
         return _error(403, "forbidden origin")
 
+    is_remote = _REMOTE_ON and request.path in _REMOTE_PATHS
+    # LAN peers may only reach the token-gated /remote* routes, never the HUD API or static files.
+    if request.remote_addr not in _LOOPBACK and not is_remote:
+        return _error(403, "forbidden")
+    if is_remote:
+        supplied = request.headers.get("X-Remote-Token") or (request.args.get("token", "") if request.path == "/remote" else "")
+        if not hmac.compare_digest(supplied.encode("utf-8"), _REMOTE_TOKEN.encode("utf-8")):
+            return _error(401, "missing or invalid remote token")
+        if request.method == "POST" and request.mimetype != "application/json":
+            return _error(415, "Content-Type must be application/json")
+        return None
+
     if _is_api_path():
         supplied = request.headers.get("X-HUD-Token", "")
         if not hmac.compare_digest(supplied.encode("utf-8"), _HUD_TOKEN.encode("utf-8")):
@@ -159,8 +180,9 @@ def _enforce_hud_security():
 @flask_app.after_request
 def _security_headers(resp: Response) -> Response:
     resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "no-referrer"  # the remote token travels in the QR URL
     resp.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
-    if _is_api_path():
+    if _is_api_path() or request.path in _REMOTE_PATHS:
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     return resp
 
@@ -310,6 +332,51 @@ def command_route():
     return jsonify({"status": "ok", "command": cmd})
 
 
+# --- Phone remote (opt-in): token-gated, reuses the HUD command/approval handlers ---
+@flask_app.route("/remote")
+def remote_page():
+    html = (UI_DIR / "remote.html").read_text(encoding="utf-8")
+    return Response(html, mimetype="text/html")
+
+
+@flask_app.route("/remote/status")
+def remote_status_route():
+    data = get_hud_status()
+    pending = _APPROVAL_MANAGER.list_pending() if _APPROVAL_MANAGER is not None else []
+    m = get_system_metrics()  # read-only whitelist: no paths, hostnames or process info
+    stats = {k: m.get(k) for k in ("cpu_percent", "ram_percent", "battery_percent", "battery_plugged", "net_online")}
+    return jsonify({"phase": effective_phase(data.get("phase", "idle"), pending),
+                    "logs": data.get("logs", [])[-30:], "stats": stats})
+
+
+@flask_app.route("/remote/command", methods=["POST"])
+def remote_command_route():
+    return command_route()
+
+
+@flask_app.route("/remote/approvals")
+def remote_approvals_route():
+    return approvals_route()
+
+
+@flask_app.route("/remote/approve", methods=["POST"])
+def remote_approve_route():
+    data = _json_object() or {}
+    if "pin" not in data:  # a token alone must never approve: PIN only
+        return _error(403, "approving from the phone requires the PIN")
+    return approve_route()
+
+
+@flask_app.route("/remote_qr")
+def remote_qr_route():
+    """Desktop HUD only (HUD token + loopback): the phone URL and its offline QR code."""
+    if not _REMOTE_ON:
+        return jsonify({"enabled": False})
+    from src.services.remote_access import qr_data_uri
+    url = f"http://{_LAN_IP}:{_HUD_PORT}/remote?token={_REMOTE_TOKEN}"
+    return jsonify({"enabled": True, "url": url, "qr": qr_data_uri(url)})
+
+
 @flask_app.route("/clear_logs", methods=["POST"])
 def clear_logs_route():
     clear_hud_logs()
@@ -388,12 +455,6 @@ def memory_delete_route(mem_id: int):
     if not memory_store.get_store().delete(mem_id):
         return _error(404, "unknown memory")
     return jsonify({"status": "ok"})
-
-
-@flask_app.route("/gmail/status", methods=["GET"])
-def gmail_status_route():
-    from src.services import gmail_service
-    return jsonify(gmail_service.status())
 
 
 @flask_app.route("/scheduled", methods=["GET"])
@@ -658,11 +719,16 @@ def start_hud_server(
 
     global _HUD_PORT
     actual_port = port
+    global _REMOTE_ON, _LAN_IP
+    from src.services.remote_access import lan_ip, remote_enabled
     if _is_port_in_use(host, actual_port):
         fallback_port = actual_port + 1
         logger.warning("Port %d is already in use; falling back to port %d", actual_port, fallback_port)
         actual_port = fallback_port
     _HUD_PORT = actual_port
+    if host == "127.0.0.1" and remote_enabled():
+        _REMOTE_ON, _LAN_IP, host = True, lan_ip(), "0.0.0.0"
+        logger.info("Phone remote enabled: HUD listens on the LAN (token-gated /remote only)")
 
     global _SERVER, _SERVER_THREAD
     logging.getLogger("werkzeug").setLevel(logging.ERROR)

@@ -976,14 +976,6 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         """Get the tool registry."""
         return self._registry
 
-    def _intercept_raw_code_or_payload(self, text: str, user_message: str) -> Optional[tuple]:
-        """Intercept raw JSON tool calls, raw code leaks, or 'Using tool: ...' text."""
-        return intercept_raw_code_or_payload(text, user_message, self)
-
-    def _sanitize_final_reply(self, content: str, user_message: str) -> str:
-        """Sanitize final assistant reply to prevent any technical leaks."""
-        return sanitize_final_reply(content, user_message)
-
     def start_conversation(self, title: str = "") -> int:
         """Start a new conversation."""
         if self._database:
@@ -993,32 +985,6 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._messages = []
         self._steps = []
         return self._conversation_id
-
-    def load_conversation(self, conversation_id: int) -> None:
-        """Load an existing conversation."""
-        self._conversation_id = conversation_id
-        self._messages = []
-
-        if self._database:
-            db_messages = self._database.get_messages(conversation_id)
-            for msg in db_messages:
-                self._messages.append(Message(
-                    role=msg.role,
-                    content=msg.content,
-                    timestamp=time.time()
-                ))
-
-    def _build_messages_with_tools(self, user_message: str) -> List[Dict[str, Any]]:
-        """Build messages including tool definitions and history."""
-        messages = []
-
-        for msg in self._messages:
-            messages.append(msg.to_api_format())
-
-        if user_message:
-            messages.append({"role": "user", "content": user_message})
-
-        return messages
 
     def _parse_tool_use(self, response_data: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Extract tool use blocks from API response."""
@@ -1625,6 +1591,11 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             if mem_block and iteration == 1 and 0 <= turn_idx < len(messages) and isinstance(messages[turn_idx].get("content"), str):
                 messages[turn_idx] = {**messages[turn_idx], "content": mem_block + messages[turn_idx]["content"]}
 
+            summary = self._memory.rolling_summary
+            if summary and messages and isinstance(messages[0].get("content"), str):
+                # After the cached system prompt: only the first message changes, never system/tools/profile.
+                messages[0] = {**messages[0], "content": f"[Earlier conversation summary, reference only]\n{summary}\n[End summary]\n\n" + messages[0]["content"]}
+
             if ctx_block and 0 <= turn_idx < len(messages) and isinstance(messages[turn_idx].get("content"), str):
                 messages[turn_idx] = {**messages[turn_idx], "content": ctx_block + messages[turn_idx]["content"]}
 
@@ -2035,21 +2006,6 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                     time.sleep(backoff)
                     continue
                 raise
-
-    def respond_to_permission(self, approved: bool, remember: bool = False, session_allow: bool = False) -> None:
-        """Respond to a pending permission request."""
-        if self._pending_permission:
-            tool_name = self._pending_permission.tool_name
-            if approved:
-                self._pending_permission.approve(session_allow=session_allow)
-                if session_allow:
-                    self._gate.set_session_permission(tool_name, PermissionLevel.ALLOW)
-                elif remember and self._database:
-                    self._database.set_tool_permission(tool_name, "allow")
-            else:
-                self._pending_permission.reject()
-                if remember and self._database:
-                    self._database.set_tool_permission(tool_name, "deny")
 
     def cancel(self) -> None:
         """Cancel current execution."""

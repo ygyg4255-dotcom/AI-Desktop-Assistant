@@ -168,6 +168,7 @@
           <div class="card-header">
             <span class="card-tag">CONVERSATION</span>
             <div class="card-actions">
+              <button id="btn-remote-qr" class="header-btn" type="button" title="Control Altron from your phone">Phone Remote (QR)</button>
               <button id="btn-memories" class="header-btn" type="button" title="View and edit saved memories">Memories</button>
               <button id="btn-clear-chat" class="header-btn" type="button" title="Clear conversation logs">Clear</button>
               <button id="btn-export-chat" class="header-btn" type="button" title="Export conversation as .txt">Export Chat</button>
@@ -302,6 +303,16 @@
   </div>
 
   <!-- Memories Modal -->
+  <div id="remote-modal" class="modal-backdrop" style="display: none;">
+    <div class="modal-window">
+      <div class="modal-header">
+        <span class="modal-title">PHONE REMOTE</span>
+        <button type="button" id="btn-close-remote" class="modal-close-btn" title="Close">✕</button>
+      </div>
+      <div class="modal-body" id="remote-body" style="text-align:center"></div>
+    </div>
+  </div>
+
   <div id="memories-modal" class="modal-backdrop" style="display: none;">
     <div class="modal-window">
       <div class="modal-header">

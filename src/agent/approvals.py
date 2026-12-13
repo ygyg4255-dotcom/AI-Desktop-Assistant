@@ -153,6 +153,12 @@ def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") ->
         return {"shutdown": "Shut down the PC", "restart": "Restart the PC", "sleep": "Put the PC to sleep",
                 "lock": "Lock the PC", "cancel_shutdown": "Cancel the scheduled shutdown"
                 }.get(str(a.get("action")), "Change the PC power state")
+    if tool_name == "phone_control":
+        return {"push_file": "Send a file from the PC to the phone", "pull_file": "Copy a file from the phone to Downloads",
+                "reboot": "Reboot the phone", "power_off": "Power off the phone"
+                }.get(str(a.get("action")), "Control the phone")
+    if tool_name == "lockdown_mode":
+        return "Turn off Lockdown (guard) mode"
     if tool_name == "gmail_send_email":
         body = str(a.get("body") or "")
         body = "".join(c for c in body if unicodedata.category(c) != "Cf")

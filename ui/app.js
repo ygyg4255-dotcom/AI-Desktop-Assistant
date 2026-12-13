@@ -400,7 +400,6 @@
 
   // 9. AI Configuration Modal & Hot-Reloading
   const settingsModalEl = document.getElementById('settings-modal');
-  const btnSettingsEl = document.getElementById('btn-settings');
   const cardAiConfigEl = document.getElementById('card-ai-config');
   const btnCloseModalEl = document.getElementById('btn-close-modal');
   const btnCancelSettingsEl = document.getElementById('btn-cancel-settings');
@@ -642,9 +641,6 @@
     }
   }
 
-  if (btnSettingsEl) {
-    btnSettingsEl.addEventListener('click', openSettingsModal);
-  }
   if (cardAiConfigEl) {
     cardAiConfigEl.addEventListener('click', openSettingsModal);
   }
@@ -955,6 +951,28 @@
       textEl.value = '';
       loadMemories();
     });
+  }
+
+  // Phone Remote (QR): the QR is an inline SVG data URI built locally (works offline on the LAN).
+  const remoteModalEl = document.getElementById('remote-modal');
+  const btnRemoteEl = document.getElementById('btn-remote-qr');
+  if (btnRemoteEl && remoteModalEl) {
+    btnRemoteEl.addEventListener('click', async function () {
+      const body = document.getElementById('remote-body');
+      body.textContent = 'Loading…';
+      remoteModalEl.style.display = 'flex';
+      try {
+        const d = await (await fetch('/remote_qr', { headers: { 'X-HUD-Token': HUD_TOKEN } })).json();
+        body.textContent = '';
+        if (!d.enabled) { body.textContent = 'Phone remote is off. Set ALTRON_REMOTE_ENABLED=true in .env and restart Altron.'; return; }
+        const img = document.createElement('img');
+        img.src = d.qr; img.alt = 'QR code'; img.style.cssText = 'width:240px;background:#fff;border-radius:6px';
+        const cap = document.createElement('div');
+        cap.textContent = 'Scan on the same Wi-Fi. Anyone with this code can send commands until Altron restarts.';
+        body.append(img, cap);
+      } catch (err) { body.textContent = 'Could not load the QR code.'; }
+    });
+    document.getElementById('btn-close-remote').addEventListener('click', function () { remoteModalEl.style.display = 'none'; });
   }
 
   // Initial fetch and 1-second interval polling

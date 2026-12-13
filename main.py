@@ -51,6 +51,7 @@ from src.agent.approvals import (
 )
 from src.config.health import check_config, lang_from_setting
 from src.services.battery_monitor import get_battery_monitor
+from src.services.lockdown_service import get_lockdown_service
 from src.services.hud_status import init_hud_status, push_hud_toast, update_hud_status
 from src.services.voice_service import (
     TTSManager,
@@ -269,6 +270,8 @@ def main() -> None:
     approvals = ApprovalManager()
     router = ModelRouter(ai_client)
     executor = AgentExecutor(ai_client=router, database=database, approvals=approvals)
+    from src.agent.memory import haiku_summarizer
+    executor.memory.summarizer = haiku_summarizer
     tg_bridge = [None]
     approvals.add_listener(make_approval_listener(tg_bridge))
 
@@ -292,6 +295,9 @@ def main() -> None:
 
     battery_monitor = get_battery_monitor()  # its polling thread starts only when an alert is set
     battery_monitor.notify = lambda text: (push_hud_toast(text), send_telegram_message_async(text))
+
+    lockdown = get_lockdown_service()
+    lockdown.speak = tts_manager.speak
 
     camera_service = get_camera_service()
     shutdown_event = threading.Event()
@@ -636,6 +642,7 @@ def main() -> None:
     except Exception as err:
         logger.warning("Executor/approvals did not stop cleanly: %s", err)
     battery_monitor.stop()
+    lockdown.disarm()
     try:
         scheduler.stop()
     except Exception as err:

@@ -1,9 +1,7 @@
 """Permission Gate for Human-in-the-Loop safety."""
 import os
 import re
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 from enum import Enum
 
 from src.config.log import get_logger
@@ -19,14 +17,6 @@ class PermissionLevel(Enum):
     DENY = "deny"         # Auto-deny
 
 
-@dataclass
-class PermissionRule:
-    """Rule for tool permission."""
-    tool_name: str
-    level: PermissionLevel
-    conditions: Optional[dict] = None
-
-
 class PermissionGate:
     """Manages permission decisions for tool execution."""
 
@@ -38,6 +28,7 @@ class PermissionGate:
         "usage_summary",
         "load_tool_pack",
         "system_info",
+        "workspace_routine",  # only structured open_app/open_folder/open_url steps, re-checked per step
         "battery_alert",  # only schedules a notification to the owner
         "browser_open",
         # Closing apps/windows: the owner asked for no approval/PIN (handlers verify the result).
@@ -140,6 +131,8 @@ class PermissionGate:
         "telegram_send_file",  # sensitive paths (secrets, Wi-Fi vault, browser data) ask
         "remember",  # secret-looking text asks (memory_store.looks_secret)
         "schedule_task",  # kind=action that needs approval (shutdown, DANGEROUS tools) asks at scheduling time
+        "lockdown_mode",  # only disarm asks (needs_approval_lockdown); arm/status run
+        "phone_control",  # only status/battery/connect/media run (needs_approval_phone); transfers and power ask
         "power_control",  # shutdown/restart ask (needs_approval_power_control); lock/sleep/cancel run
         # PIN policy: only power, file move/delete and uninstall always ask. These run directly
         # unless the call is destructive (overwrite, sensitive/launchable target, or a terminal
@@ -320,6 +313,16 @@ def needs_approval_file_open(path: str) -> bool:
 def needs_approval_power_control(action: str) -> bool:
     """Shutdown and restart always need approval (PIN when set); lock, sleep and cancel do not."""
     return str(action or "").strip().lower() in ("shutdown", "restart")
+
+
+def needs_approval_lockdown(action: str) -> bool:
+    """Disarming drops the guard, so it asks (voice and injected text can never approve); arm/status run."""
+    return str(action or "").strip().lower() not in ("arm", "status")
+
+
+def needs_approval_phone(action: str) -> bool:
+    """Phone file transfers, reboot and power-off ask (PIN when set); read-only/media actions run. Unknown asks."""
+    return str(action or "").strip().lower() not in ("status", "battery", "connect", "media")
 
 
 def needs_approval_file_write(path: str, exists: bool) -> bool:
