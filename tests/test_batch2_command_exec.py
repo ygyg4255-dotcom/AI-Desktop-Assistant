@@ -72,7 +72,7 @@ def test_m2_gui_type_enter_into_shell_or_command_asks(monkeypatch):
     assert desktop.handle_gui_type({"text": "calc", "press_enter": True}).requires_permission
     monkeypatch.setattr(desktop, "_foreground_window_title", lambda: "Notepad")
     assert desktop.handle_gui_type({"text": "del /q x", "press_enter": True}).requires_permission
-    assert not perm.needs_approval_gui_type("hello", True, "Notepad")
+   assert not perm.needs_approval_gui_type("hello", True, "Notepad", process_name="notepad")
     assert not perm.needs_approval_gui_type("del x", False, "Notepad")  # no Enter: nothing executes
 
 
