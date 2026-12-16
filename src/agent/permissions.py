@@ -43,6 +43,7 @@ class PermissionGate:
         "gui_click",
         "gui_scroll",
         "capture_camera",
+        "camera_send_to_telegram",  # photo goes only to the owner's own configured chat, in memory
         "camera_start",  # turning the camera on/off is the user's explicit request;
         "camera_stop",   # frames stay in RAM and never go to Claude unless asked
         # Reminders only schedule text to be spoken / logged / sent to the owner's own chat.

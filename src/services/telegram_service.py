@@ -441,6 +441,32 @@ def send_telegram_photo(
             Path(tmp).unlink(missing_ok=True)
 
 
+def send_photo(
+    image_bytes: bytes,
+    caption: str = "",
+    token: Optional[str] = None,
+    chat_id: Optional[str] = None
+) -> bool:
+    """Send in-memory JPEG bytes via sendPhoto (nothing touches disk)."""
+    bot_token, target_chat_id = resolve_credentials(token, chat_id)
+    if not image_bytes or not bot_token or not target_chat_id or len(image_bytes) > MAX_PHOTO_BYTES:
+        return False
+    data = {"chat_id": str(target_chat_id)}
+    if caption:
+        data["caption"] = caption[:_CAPTION_LIMIT]
+    try:
+        resp = _session().post(
+            f"https://api.telegram.org/bot{bot_token}/sendPhoto",
+            data=data,
+            files={"photo": ("camera.jpg", image_bytes, "image/jpeg")},
+            timeout=UPLOAD_TIMEOUT,
+        )
+        return bool(resp.json().get("ok"))
+    except Exception as err:
+        logger.warning("sendPhoto failed: %s", redact_secrets(err, bot_token))
+        return False
+
+
 def send_telegram_photo_async(
     image_path: str,
     caption: str = "",

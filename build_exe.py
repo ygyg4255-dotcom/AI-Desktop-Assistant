@@ -37,6 +37,11 @@ HIDDEN_IMPORTS = [
     "src.config.log",
     "src.services.signals",
     "src.services.hud_status",
+    # lazy / runtime imports
+    "segno",
+    "src.services.remote_access",
+    "webview",
+    "ddgs",
     # Windows / automation
     "sqlite3",
     "psutil",
@@ -118,7 +123,7 @@ def build() -> bool:
     build_dir = root_dir / "build"
     onefile = "--onefile" in sys.argv
 
-    for required in ("index.html", "app.js", "style.css"):
+    for required in ("index.html", "app.js", "style.css", "remote.html", "core.js"):
         if not (ui_dir / required).is_file():
             log.error("[FAIL] Missing HUD asset: %s", ui_dir / required)
             return False

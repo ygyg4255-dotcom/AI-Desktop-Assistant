@@ -21,6 +21,10 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--hud-popup"
     # WebView2 host for the island's click-to-open HUD (own process: pywebview owns the main thread).
     from src.ui.hud_popup import run_popup
     sys.exit(run_popup())
+if __name__ == "__main__" and len(sys.argv) > 3 and sys.argv[1] == "--render-pdf":
+    from src.services.pdf_render import run_render
+    sys.exit(run_render(sys.argv[2], sys.argv[3]))
+
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--island":
     # Dynamic Island child process: Qt overlay only; skips the orchestrator imports below.
     from src.ui.dynamic_island import run_island

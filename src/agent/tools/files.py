@@ -110,7 +110,7 @@ def handle_file_read(params: Dict[str, Any], approved: bool = False) -> ToolResu
     if is_network_path(file_path):
         return ToolResult(success=False, output=None, error="Network (UNC) and device paths are not allowed; use a local path.")
 
-    if not approved and needs_approval_file_read(file_path):
+    if not approved and needs_approval_file_read(str(resolve_user_path(file_path))):  # resolve first: no OneDrive/relative bypass
         return ToolResult(
             success=False,
             output=None,

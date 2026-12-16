@@ -1,6 +1,10 @@
 """Telegram, Gmail and WhatsApp Desktop tools."""
 from typing import Dict, Any, Optional
+import atexit
 import os
+import shutil
+import sys
+import tempfile
 import time
 import subprocess
 import re
@@ -24,6 +28,19 @@ def _telegram_credentials() -> tuple:
     return get_config_value("TELEGRAM_BOT_TOKEN"), get_config_value("TELEGRAM_CHAT_ID")
 
 
+_WA_TMP_DIR: Optional[Path] = None
+
+
+def _wa_tmp(name: str) -> Path:
+    """Scratch path in a private temp dir (never the working dir; S8), removed at exit."""
+    global _WA_TMP_DIR
+    if _WA_TMP_DIR is None:
+        _WA_TMP_DIR = Path(tempfile.mkdtemp(prefix="altron_wa_"))
+        atexit.register(shutil.rmtree, str(_WA_TMP_DIR), True)
+    return _WA_TMP_DIR / name
+
+
+
 def handle_create_and_send_pdf(params: Dict[str, Any], approved: bool = False) -> ToolResult:
     """Generate a clean styled PDF supporting Arabic/English and deliver to Desktop + Telegram."""
     title = params.get("title", "Report").strip() or "Report"
@@ -37,8 +54,6 @@ def handle_create_and_send_pdf(params: Dict[str, Any], approved: bool = False) -
     send_to_phone = bool(params.get("send_to_phone", True))
 
     try:
-        from PySide6.QtGui import QPdfWriter, QTextDocument, QPageSize
-        from PySide6.QtCore import QMarginsF
 
         desktop_dir = get_desktop_dir()
         desktop_dir.mkdir(parents=True, exist_ok=True)
@@ -119,13 +134,15 @@ def handle_create_and_send_pdf(params: Dict[str, Any], approved: bool = False) -
 </body>
 </html>"""
 
-        writer = QPdfWriter(str(out_path))
-        writer.setPageSize(QPageSize(QPageSize.A4))
-        writer.setPageMargins(QMarginsF(15, 15, 15, 15))
-
-        document = QTextDocument()
-        document.setHtml(html_doc)
-        document.print_(writer)
+        # Qt text rendering needs a GUI app, which must not live on this worker thread: render in a child process.
+        script = [] if getattr(sys, "frozen", False) else [str(Path(__file__).resolve().parents[3] / "main.py")]
+        with tempfile.TemporaryDirectory(prefix="altron_pdf_") as tmp:
+            html_file = Path(tmp) / "doc.html"
+            html_file.write_text(html_doc, encoding="utf-8")
+            proc = subprocess.run([sys.executable, *script, "--render-pdf", str(html_file), str(out_path)],
+                                  capture_output=True, text=True, timeout=60)
+        if proc.returncode != 0 or not out_path.exists():
+            raise RuntimeError(redact_secrets((proc.stderr or "renderer failed").strip()[-300:]))
 
         sent_telegram = False
         telegram_status = ""
@@ -389,8 +406,8 @@ def _find_contact_element_uia(hwnd: int, win_left: int, win_width: int, recipien
     import json
     from pathlib import Path
 
-    ps_file = Path("inspect_wa_contact.ps1")
-    out_file = Path("inspect_wa_contact_out.json")
+    ps_file = _wa_tmp("inspect_wa_contact.ps1")
+    out_file = _wa_tmp("inspect_wa_contact_out.json")
     out_resolved = str(out_file.resolve()).replace("\\", "\\\\").replace("'", "''")
 
     ps_script = f"""[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;
@@ -496,8 +513,8 @@ def _open_whatsapp_chat(recipient: str) -> bool:
     _simulate_keybd(0x1B, ctrl=False)
     time.sleep(0.1)
 
-    search_ps = Path("inspect_wa_search.ps1")
-    search_out = Path("inspect_wa_search_out.json")
+    search_ps = _wa_tmp("inspect_wa_search.ps1")
+    search_out = _wa_tmp("inspect_wa_search_out.json")
     search_out_resolved = str(search_out.resolve()).replace("\\", "\\\\").replace("'", "''")
 
     search_script = f"""[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;
@@ -721,21 +738,6 @@ def handle_whatsapp_read(
     import win32gui
     import win32con
 
-    # Clean up any leftover temporary inspection files
-    for tmp_file in (
-        Path("inspect_wa.ps1"), Path("inspect_wa_out.json"),
-        Path("inspect_ocr.ps1"), Path("inspect_ocr_out.json"),
-        Path("inspect_wa_contact.ps1"), Path("inspect_wa_contact_out.json"),
-        Path("inspect_wa_search.ps1"), Path("inspect_wa_search_out.json"),
-        Path("inspect_wa_res.ps1"), Path("inspect_wa_res_out.json"),
-        Path("inspect_wa_messages.ps1"), Path("inspect_wa_messages_out.json")
-    ):
-        try:
-            if tmp_file.exists():
-                tmp_file.unlink()
-        except Exception:
-            logger.debug("handle_whatsapp_read: ignored error", exc_info=True)
-
     # Step 1: Open chat or bring WhatsApp to foreground
     if contact_or_chat:
         _open_whatsapp_chat(contact_or_chat)
@@ -756,8 +758,7 @@ def handle_whatsapp_read(
         elif w > 0 and h > 0:
             chat_rect = (win_left, win_top, win_right, win_bottom)
 
-    screenshot_path = Path.home() / ".altron" / "whatsapp_chat.png"
-    screenshot_path.parent.mkdir(parents=True, exist_ok=True)
+    screenshot_path = _wa_tmp("whatsapp_chat.png")
     has_screenshot = False
 
     try:
@@ -788,8 +789,8 @@ def handle_whatsapp_read(
         hwnd, (win_left, win_top, win_right, win_bottom) = hwnd_rect
         win_width = win_right - win_left
 
-        ps_read_file = Path("inspect_wa_messages.ps1")
-        ps_read_out = Path("inspect_wa_messages_out.json")
+        ps_read_file = _wa_tmp("inspect_wa_messages.ps1")
+        ps_read_out = _wa_tmp("inspect_wa_messages_out.json")
         ps_read_out_resolved = str(ps_read_out.resolve()).replace("\\", "\\\\").replace("'", "''")
 
         read_script = f"""[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;
@@ -920,8 +921,8 @@ $collected | ConvertTo-Json -Compress | Set-Content -Path '{ps_read_out_resolved
 
     # Step 3: Windows OCR Fallback on cropped right-side chat screenshot if UIA found no message
     if not latest_reply and has_screenshot and screenshot_path.exists():
-        ocr_ps_file = Path("inspect_ocr.ps1")
-        ocr_out_file = Path("inspect_ocr_out.json")
+        ocr_ps_file = _wa_tmp("inspect_ocr.ps1")
+        ocr_out_file = _wa_tmp("inspect_ocr_out.json")
         img_resolved = str(screenshot_path.resolve()).replace("\\", "\\\\").replace("'", "''")
         ocr_out_resolved = str(ocr_out_file.resolve()).replace("\\", "\\\\").replace("'", "''")
 

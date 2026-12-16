@@ -2,6 +2,7 @@
 from typing import Dict, Any, Optional
 import os
 import shutil
+import tempfile
 import time
 import subprocess
 import platform
@@ -393,10 +394,10 @@ def _steam_locate_add_to_cart() -> Optional[Dict[str, Any]]:
     from src.services.ai_client import AIClient
     from src.config.settings import DEFAULT_FAST_MODEL
 
-    path = Path.home() / ".ai-desktop-assistant" / "screenshots" / f"steam_cart_{int(time.time())}.png"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    ImageGrab.grab(all_screens=True).save(str(path), format="PNG")
-    jpeg = compress_image_file(path)
+    with tempfile.TemporaryDirectory(prefix="altron_steam_") as tmp:
+        path = Path(tmp) / f"steam_cart_{int(time.time())}.png"
+        ImageGrab.grab(all_screens=True).save(str(path), format="PNG")
+        jpeg = compress_image_file(path)  # bytes; the PNG is removed with the temp dir
     geo.record_screenshot(jpeg_dimensions(jpeg))
     client = AIClient(
         api_key=get_config_value("AI_API_KEY", "ANTHROPIC_API_KEY", default=""),

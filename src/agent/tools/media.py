@@ -7,7 +7,7 @@ import urllib.request
 import urllib.parse
 from pathlib import Path
 import html
-from src.services.telegram_service import send_telegram_photo
+from src.services.telegram_service import send_photo, send_telegram_photo
 from src.config.log import get_logger
 import src.agent.screen_geometry as geo
 from src.agent.vision import CameraError, capture_camera_jpeg, compress_image_file, image_block, jpeg_dimensions
@@ -510,6 +510,23 @@ def handle_capture_camera(params: Dict[str, Any]) -> ToolResult:
         image=image_block(jpeg),
         image_kind="camera",
     )
+
+
+def handle_camera_send_to_telegram(params: Dict[str, Any]) -> ToolResult:
+    """Capture a fresh webcam frame in memory and send it to the owner's Telegram chat."""
+    bot_token, chat_id = _telegram_credentials()
+    if not bot_token or not chat_id:
+        return ToolResult(success=False, output=None,
+                          error="Telegram is not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID first.")
+    service = get_camera_service()
+    try:
+        jpeg = service.get_latest_jpeg() if service.is_running else capture_camera_jpeg()
+    except (CameraError, CameraServiceError) as e:
+        logger.info("Camera photo for Telegram failed: %s", e)
+        return ToolResult(success=False, output=None, error=str(e))
+    if not send_photo(jpeg, "Altron camera photo", bot_token, chat_id):
+        return ToolResult(success=False, output=None, error="Telegram rejected or failed to receive the photo.")
+    return ToolResult(success=True, output={"message": "Camera photo sent to Telegram."})
 
 
 def handle_camera_start(params: Dict[str, Any]) -> ToolResult:

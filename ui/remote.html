@@ -48,7 +48,12 @@ button:active{background:var(--red)}
 <form id="f"><button type="button" id="mic" title="Voice">🎤</button>
 <input id="t" placeholder="Command…" autocomplete="off" dir="auto"><button title="Send">➤</button></form>
 <script>
-const TOKEN = new URLSearchParams(location.search).get('token') || '';
+let _memToken = '';
+const TOKEN = (() => {
+  const t = new URLSearchParams(location.search).get('token');
+  if (t) { _memToken = t; try { sessionStorage.setItem('remote_token', t); } catch (e) {} }
+  try { return sessionStorage.getItem('remote_token') || _memToken; } catch (e) { return _memToken; }
+})();
 history.replaceState(null, '', '/remote');  // keep the token out of history/screenshots
 const H = {'X-Remote-Token': TOKEN, 'Content-Type': 'application/json'};
 const $ = id => document.getElementById(id);

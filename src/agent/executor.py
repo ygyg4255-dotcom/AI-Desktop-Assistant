@@ -50,7 +50,7 @@ APPROVED_OUTCOME_MAX_CHARS = 300
 DIRECT_ACTION_TOOLS = frozenset({
     "system_control", "app_open", "browser_open", "browser_search", "youtube_play", "create_and_send_pdf",
     "send_to_telegram", "desktop_icon_position", "move_application_window", "capture_and_inspect_screen",
-    "capture_camera", "camera_start", "camera_stop", "whatsapp_send", "whatsapp_read", "clipboard_manager",
+    "capture_camera", "camera_send_to_telegram", "camera_start", "camera_stop", "whatsapp_send", "whatsapp_read", "clipboard_manager",
 })
 # Read-only tools that are safe to run twice; retried once on a transient error. Mutating tools are never listed.
 RETRYABLE_TOOLS = frozenset({"file_search", "file_list", "system_info", "process_list", "note_list",

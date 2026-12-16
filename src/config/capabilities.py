@@ -11,7 +11,7 @@ _OFF = ("0", "false", "no", "off")
 
 # Tools gated by a capability. Anything not listed is not covered by a toggle.
 TOOL_CAPABILITY: Dict[str, Tuple[str, ...]] = {
-    **dict.fromkeys(("capture_camera", "camera_start", "camera_stop"), ("camera",)),
+    **dict.fromkeys(("capture_camera", "camera_send_to_telegram", "camera_start", "camera_stop"), ("camera",)),
     **dict.fromkeys(("file_search", "file_list", "file_read", "file_write", "file_delete", "file_restore",
                      "file_copy", "file_move", "file_open", "code_edit", "terminal_execute", "claude_code_run",
                      "telegram_send_file", "create_and_send_pdf", "note_save", "note_list", "note_read",

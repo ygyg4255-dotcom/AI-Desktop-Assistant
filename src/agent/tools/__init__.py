@@ -151,6 +151,7 @@ from src.agent.tools.media import (  # noqa: F401
     _camera_compare_result,
     extract_youtube_video_id,
     fetch_youtube_transcript_text,
+    handle_camera_send_to_telegram,
     handle_camera_start,
     handle_camera_stop,
     handle_capture_and_inspect_screen,
