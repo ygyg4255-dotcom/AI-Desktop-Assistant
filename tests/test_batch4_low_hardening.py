@@ -49,9 +49,9 @@ def test_l2_launch_later_files_ask(path):
     assert perm.needs_approval_file_write(path, False)
 
 
-def test_l2_plain_new_file_still_runs_and_open_unchanged():
+def test_l2_plain_new_file_still_runs_and_html_open_now_asks():
     assert not perm.needs_approval_file_write(r"C:\Users\u\Desktop\notes.txt", False)
-    assert not perm.needs_approval_file_open(r"C:\Users\u\Desktop\page.html")
+    assert perm.needs_approval_file_open(r"C:\Users\u\Desktop\page.html")  # N-19: open list is a superset
 
 
 # --- L-3 ---------------------------------------------------------------------------

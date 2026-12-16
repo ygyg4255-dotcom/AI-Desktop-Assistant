@@ -266,11 +266,18 @@ def is_sensitive_path(path: str) -> bool:
     return False
 
 
+# Files that run or load later (L-2): also opened by file_open (N-19: RISKY_OPEN_EXTENSIONS is a superset).
+_WRITE_TRIGGER_EXTENSIONS = {".pth", ".dll", ".rdp", ".theme", ".library-ms", ".docm", ".xll", ".sct", ".html", ".htm",
+                             ".svg", ".chm", ".wsc", ".xlam", ".pptm", ".application", ".settingcontent-ms"}
 RISKY_OPEN_EXTENSIONS = {
     ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".msi", ".lnk",
     # same class of launchable/scriptable targets
     ".com", ".scr", ".pif", ".vbe", ".jse", ".wsf", ".wsh", ".hta", ".reg",
     ".msc", ".cpl", ".jar", ".msp", ".psm1", ".url", ".appref-ms", ".py", ".pyw",
+}
+RISKY_OPEN_EXTENSIONS |= _WRITE_TRIGGER_EXTENSIONS | {
+    ".scf", ".search-ms", ".appinstaller", ".appx", ".msix", ".msixbundle", ".iso", ".vhd",
+    ".vhdx", ".diagcab", ".xlsm", ".dotm", ".potm", ".ppam",
 }
 
 
@@ -331,9 +338,6 @@ def needs_approval_file_write(path: str, exists: bool) -> bool:
     return exists or is_sensitive_path(path) or _has_risky_extension(path) or _is_write_trigger_path(path)
 
 
-# Files that run or load later (L-2): not "open" targets, so kept apart from RISKY_OPEN_EXTENSIONS.
-_WRITE_TRIGGER_EXTENSIONS = {".pth", ".dll", ".rdp", ".theme", ".library-ms", ".docm", ".xll", ".sct", ".html", ".htm",
-                             ".svg", ".chm", ".wsc", ".xlam", ".pptm", ".application", ".settingcontent-ms"}
 _WRITE_TRIGGER_DIR_PAIRS = {(".git", "hooks")}
 _STARTUP_PARTS = {"startup", "start menu"}
 
@@ -351,7 +355,8 @@ def _is_write_trigger_path(path: str) -> bool:
 
 
 def needs_approval_file_copy(src: str, dst: str, dst_exists: bool) -> bool:
-    return dst_exists or is_sensitive_path(src) or is_sensitive_path(dst) or _has_risky_extension(dst)
+    return (dst_exists or is_sensitive_path(src) or is_sensitive_path(dst) or _has_risky_extension(dst)
+            or _is_write_trigger_path(dst) or _is_write_trigger_path(src))
 
 
 # The three PIN categories, as seen in a shell command line. Matched over the whole string so
@@ -366,7 +371,7 @@ _TERMINAL_ASK = re.compile(
     r"|format-volume|clear-disk|remove-partition|diskpart|robocopy\b[^\n]*/(?:mir|purge|mov)"  # mass delete / move
     r"|os\.(?:remove|rename|replace|unlink|rmdir)|clear-content|set-content|add-content|out-file"  # overwrite
     r"|copy-item\b[^\n]*-force|reg(?:\.exe)?(?=\s)|schtasks|mklink|set-mppreference|netsh|taskkill|start-process"
-    r"|mshta|wmic|certutil|bitsadmin|rundll32|wsl|cipher|takeown"      # R-1: other move/exec/admin
+    r"|env(?=:)|getenvironmentvariables?|mshta|wmic|certutil|bitsadmin|rundll32|wsl|cipher|takeown"      # R-1: other move/exec/admin
     r"|stop-service|stop-process|set-itemproperty|\.delete\("
     # R-1: write-and-run scripts, persistence, installs, process command lines (HUD token in argv)
     r"|new-item|tee-object|export-\w+|new-itemproperty|invoke-item|add-type|new-service|compress-archive|regsvr32"
@@ -379,6 +384,7 @@ _TERMINAL_ASK = re.compile(
     # powershell -e/-ec/-enc... (prefixes of -EncodedCommand; not -Encoding, not robocopy /E)
     r"|\b(?:powershell|pwsh)\b[^\n]*\s[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c\w*)?)?)?)?)?)?)?(?=\s|$)"
     r"|\bformat\s+[a-z]:"
+    r"|(?:^|[;&|(\n]|\s[-/](?:c|k|command)\s)\s*set(?![-\w.])"  # N-31: bare `set` dumps the environment
     # short words only as the command itself (line/pipe start or after cmd /c, powershell -c), never inside args/paths
     r"|(?:^|[;&|(\n]|\s[-/](?:c|k|command)\s)\s*(?:copy|xcopy|cpi|ni|cp|sp|kill|spps|ii|saps|start|tee|ssh|scp"
     r"|ac|clc|sc(?=\s+(?!(?:query|queryex|qc|qdescription|enumdepend)\b)\S)|net\s+(?:user|localgroup|group|share|stop|start|use|accounts))\b"
@@ -402,6 +408,7 @@ _ARG_SPLIT = re.compile(r"""[\s"'`|;&,<>()=]+""")
 _ARG_PREFIX = re.compile(r"^(?:-\w+:|[\w.\\]+::)")  # -Path:<unc>, FileSystem::<unc>
 _HOME_ANCHOR = re.compile(r"^(?:~|%|\$)")
 _DYNAMIC = re.compile(r"[*?\[$]")
+_QUOTED = re.compile(r'"([^"]+)"|\'([^\']+)\'')  # R-2: quoted paths with spaces survive intact
 
 
 def _risky_terminal_arg(token: str) -> bool:
@@ -419,7 +426,8 @@ def needs_approval_terminal_command(command: str) -> bool:
     text = str(command or "")
     folded = _QUOTE_CONCAT.sub("", text).translate({ord(c): None for c in "^`'\""})
     return (not text.strip() or bool(_TERMINAL_ASK.search(text) or _TERMINAL_ASK.search(folded))
-            or any(_risky_terminal_arg(t) for t in _ARG_SPLIT.split(text) + _ARG_SPLIT.split(folded)))
+            or any(_risky_terminal_arg(t) for t in _ARG_SPLIT.split(text) + _ARG_SPLIT.split(folded))
+            or any(_risky_terminal_arg(q.strip()) for m in _QUOTED.findall(text) for q in m if q))
 
 
 _PLAIN_APP_NAME = re.compile(r"^\w[\w .+\-()]{0,63}$")

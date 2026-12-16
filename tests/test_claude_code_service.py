@@ -65,7 +65,8 @@ def test_command_flags_and_no_shell(env):
     svc.run_claude_code("do it", project_path="p")
     cmd = env.run.call_args.args[0]
     kw = env.run.call_args.kwargs
-    assert cmd[:2] == ["C:/bin/claude.cmd", "-p"] and cmd[2] == "do it"
+    assert cmd[:2] == ["C:/bin/claude.cmd", "-p"] and "do it" not in cmd  # N-30: .cmd gets the prompt on stdin
+    assert kw["input"] == "do it"
     assert "--permission-mode" in cmd and cmd[cmd.index("--permission-mode") + 1] == "acceptEdits"
     assert cmd[cmd.index("--output-format") + 1] == "text"
     assert not kw.get("shell")

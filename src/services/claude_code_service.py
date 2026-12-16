@@ -116,13 +116,16 @@ def run_claude_code(prompt: str, project_path: Optional[str] = None,
         except OSError as err:
             return _result(False, f"Could not create project folder: {err}", None, target)
 
-    cmd = [binary, "-p", str(prompt), "--permission-mode", "acceptEdits",
-           "--output-format", "text"]
+    flags = ["--permission-mode", "acceptEdits", "--output-format", "text"]
+    # N-30: a .cmd/.bat shim runs via cmd.exe, which re-parses & | < > ^ % ! in argv; send the prompt on stdin.
+    via_cmd = binary.lower().endswith((".cmd", ".bat"))
+    cmd = [binary, "-p", *flags] if via_cmd else [binary, "-p", str(prompt), *flags]
     try:
         proc = subprocess.run(
             cmd, cwd=str(target), capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=timeout_seconds,
-            stdin=subprocess.DEVNULL, env=build_cli_env(),
+            **({"input": str(prompt)} if via_cmd else {"stdin": subprocess.DEVNULL}),
+            env=build_cli_env(),
         )
     except subprocess.TimeoutExpired:
         return _result(False, f"Claude Code timed out after {timeout_seconds}s.", None, target)

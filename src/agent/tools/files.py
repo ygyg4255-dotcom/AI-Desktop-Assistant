@@ -392,7 +392,8 @@ def handle_file_open(params: Dict[str, Any], approved: bool = False) -> ToolResu
     if is_network_path(path_str):
         return ToolResult(success=False, output=None, error="Network (UNC) and device paths are not allowed; use a local path.")
 
-    if not approved and needs_approval_file_open(path_str):
+    path = resolve_user_path(path_str)
+    if not approved and needs_approval_file_open(str(path)):
         return ToolResult(
             success=False,
             output=None,
@@ -401,7 +402,6 @@ def handle_file_open(params: Dict[str, Any], approved: bool = False) -> ToolResu
             permission_message=f"Open executable/script file: {path_str}"
         )
 
-    path = resolve_user_path(path_str)
     if not path.exists():
         return ToolResult(success=False, output=None, error=f"File not found: {path_str}")
 
@@ -460,16 +460,16 @@ def handle_terminal_command(params: Dict[str, Any], approved: bool = False) -> T
         return ToolResult(
             success=(proc.returncode == 0),
             output={
-                "stdout": proc.stdout.strip()[:_TERMINAL_MAX_CHARS],
-                "stderr": proc.stderr.strip()[:_TERMINAL_MAX_CHARS],
+                "stdout": redact_secrets(proc.stdout.strip()[:_TERMINAL_MAX_CHARS]),
+                "stderr": redact_secrets(proc.stderr.strip()[:_TERMINAL_MAX_CHARS]),
                 "exit_code": proc.returncode
             },
-            error=proc.stderr.strip()[:_TERMINAL_MAX_CHARS] if proc.returncode != 0 else None
+            error=redact_secrets(proc.stderr.strip()[:_TERMINAL_MAX_CHARS]) if proc.returncode != 0 else None
         )
     except subprocess.TimeoutExpired:
         return ToolResult(success=False, output=None, error="Command execution timed out")
     except Exception as e:
-        return ToolResult(success=False, output=None, error=str(e))
+        return ToolResult(success=False, output=None, error=redact_secrets(str(e)))
 
 
 def handle_code_edit(params: Dict[str, Any], approved: bool = False) -> ToolResult:
