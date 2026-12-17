@@ -1,4 +1,4 @@
-// A.L.T.R.O.N Sci-Fi HUD Client Script
+// U.L.T.R.O.N Sci-Fi HUD Client Script
 (function () {
   'use strict';
 
@@ -381,7 +381,7 @@
     btnExportChatEl.addEventListener('click', function () {
       const logsToExport = currentLogs.length > 0 ? currentLogs : ['[SYSTEM] No conversation logs recorded.'];
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const content = `A.L.T.R.O.N // Conversation Log Export\nExported: ${new Date().toLocaleString()}\n` +
+      const content = `U.L.T.R.O.N // Conversation Log Export\nExported: ${new Date().toLocaleString()}\n` +
         `============================================================\n\n` +
         logsToExport.join('\n\n') +
         `\n\n============================================================\n`;

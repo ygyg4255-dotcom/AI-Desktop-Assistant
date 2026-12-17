@@ -12,7 +12,7 @@ recorded speech (STT only) to Groq Whisper.
 - `main.py`: orchestrator. It calls `setup_logging()`, then starts the HUD server, the voice
   listener and the Telegram listener on **plain `threading.Thread`s** and supervises them.
   It must not import PySide6.
-  When `DYNAMIC_ISLAND_ENABLED` is true (default), it also spawns `main.py --island <pid>` (frozen: `Altron.exe --island`):
+  When `DYNAMIC_ISLAND_ENABLED` is true (default), it also spawns `main.py --island <pid>` (frozen: `Ultron.exe --island`):
   `src/ui/dynamic_island.py`, a PySide6 top-center notch with reactive eyes. One fixed 260x54 translucent canvas (geometry never set during animation); the black island is painted inside it: 150x36 at rest, spring-expanded (210x54, the single expanded size) on hover or on alert/done/error: eyes only, **no text is ever rendered in any state**, eyes centered and scaled with the animated island, 340 ms bezier collapse, min-show and hold timers (done 5 s, error 8 s), per-state bottom Alert Wash, `setMask` click-through. Eye colour: white idle, blue listening/thinking/executing, green done, amber alert, red error. Timers stop when settled (0% idle CPU). It runs in its own process. It follows
   Ultron by polling `status.json` (phase, toast, last log), exits when the parent pid dies and is terminated on shutdown.
   `src/ui/` also holds `hud_popup.py` (embedded WebView2 HUD popup, `main.py --hud-popup`; hidden from taskbar/Alt+Tab, dismissed by outside click) and `island_panel.py` (island-side popup launcher/toggle). There is no external-browser HUD launcher; the legacy PySide6 capsule UI was removed.
