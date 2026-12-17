@@ -919,7 +919,7 @@ class SpeechRecognitionListener:
             warmup_pcm = np.zeros(1600, dtype=np.float32)
             list(self._whisper_model.transcribe(warmup_pcm, beam_size=1)[0])
         except Exception as e:
-            print(f"[STT] faster-whisper unavailable ({e}), using standard fallback.")
+            logger.warning("faster-whisper unavailable (%s), using standard fallback.", e)
             self._whisper_model = None
 
         # 2. Initialize VAD (30ms frames at 16kHz)
@@ -964,7 +964,7 @@ class SpeechRecognitionListener:
                 stream.start()
                 stream_type = "sounddevice"
             except Exception as sd_err:
-                print(f"[Voice] Low-latency mic open failed: PyAudio ({pa_err}), sounddevice ({sd_err}).")
+                logger.warning("Low-latency mic open failed: PyAudio (%s), sounddevice (%s).", pa_err, sd_err)
 
         # If native low-latency stream unavailable, run legacy fallback loop
         if stream_type is None:

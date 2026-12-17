@@ -155,5 +155,5 @@ def _remove_installed_handlers() -> None:
             try:
                 handler.close()
             except Exception:
-                pass
+                logging.getLogger(__name__).debug("handler close failed", exc_info=True)
     _INSTALLED.clear()

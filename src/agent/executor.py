@@ -1359,7 +1359,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             try:
                 def _announce_long_task_reminder():
                     reminder_text = "Sir, this may take a moment. Perhaps you should step away from the keyboard and take a short break."
-                    print(f"\n[Ultron Reminder] {reminder_text}\n")
+                    logger.info("Reminder: %s", reminder_text)
                     if on_step:
                         try:
                             on_step(AgentStep(
@@ -1373,7 +1373,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                         tts = TTSManager(enabled=True)
                         tts.speak(reminder_text)
                     except Exception as tts_err:
-                        print(f"[Ultron Reminder TTS Error] {tts_err}")
+                        logger.warning("Reminder TTS failed: %s", tts_err)
 
                 reminder_timer = threading.Timer(60.0, _announce_long_task_reminder)
                 reminder_timer.daemon = True
