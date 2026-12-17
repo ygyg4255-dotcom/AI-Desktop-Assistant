@@ -4,7 +4,7 @@ One fixed-size translucent canvas; the black island is painted inside it (spring
 collapse), so the window geometry never changes while animating.
 
 Runs in its own process (``python main.py --island <parent_pid>``) so the orchestrator stays
-Qt-free. It follows Altron by polling the ``status.json`` snapshot that ``hud_status`` already
+Qt-free. It follows Ultron by polling the ``status.json`` snapshot that ``hud_status`` already
 writes, so no thread in ``main.py`` ever touches Qt.
 """
 import ctypes
@@ -408,7 +408,7 @@ class StatusFollower:
 
     def poll(self) -> None:
         if self.parent_pid and not psutil.pid_exists(self.parent_pid):
-            logger.info("Altron exited; closing the Dynamic Island")
+            logger.info("Ultron exited; closing the Dynamic Island")
             self.timer.stop()
             QApplication.quit()
             return

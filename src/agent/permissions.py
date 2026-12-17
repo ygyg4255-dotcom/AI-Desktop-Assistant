@@ -128,7 +128,7 @@ class PermissionGate:
         "file_open",
         "app_open",
         "send_to_telegram",
-        "claude_code_run",  # edits files autonomously: only Desktop project folders outside Altron auto-run
+        "claude_code_run",  # edits files autonomously: only Desktop project folders outside Ultron auto-run
         "telegram_send_file",  # sensitive paths (secrets, Wi-Fi vault, browser data) ask
         "remember",  # secret-looking text asks (memory_store.looks_secret)
         "schedule_task",  # kind=action that needs approval (shutdown, DANGEROUS tools) asks at scheduling time
@@ -243,7 +243,7 @@ def is_sensitive_path(path: str) -> bool:
     runtime = os.path.realpath(get_runtime_dir()).lower()
     for resolved in _canonical_candidates(path):
         if resolved == runtime or resolved.startswith(runtime.rstrip("\\/") + os.sep):
-            return True  # Altron's own state: Gmail OAuth files, history, logs, DBs, Wi-Fi vault
+            return True  # Ultron's own state: Gmail OAuth files, history, logs, DBs, Wi-Fi vault
 
         parts = list(Path(resolved).parts)
         # Drop NTFS alternate-data-stream suffixes and trailing dots/spaces Windows ignores.
@@ -298,17 +298,17 @@ def needs_approval_telegram_send_file(path: str) -> bool:
 
 
 def needs_approval_claude_code(project_path: str = "") -> bool:
-    """Auto-run only inside a Desktop project folder that is not Altron's own code."""
+    """Auto-run only inside a Desktop project folder that is not Ultron's own code."""
     from src.config.paths import get_desktop_dir
     from src.services.claude_code_service import resolve_project_path
     try:
         target = Path(os.path.realpath(resolve_project_path(project_path or None)))
         desktop = Path(os.path.realpath(get_desktop_dir()))
-        altron = Path(os.path.realpath(Path(__file__).resolve().parents[2]))
+        ultron = Path(os.path.realpath(Path(__file__).resolve().parents[2]))
         if is_sensitive_path(str(target)):
             return True
         inside = lambda base: target == base or base in target.parents
-        return inside(altron) or not inside(desktop) or target == desktop
+        return inside(ultron) or not inside(desktop) or target == desktop
     except (OSError, ValueError):
         return True
 
@@ -499,7 +499,7 @@ def needs_approval_gui_type(text: str, press_enter: bool, window_title: str = ""
 
 
 # Processes app_close / window_close must never touch (hard refusal, not an approval prompt).
-_PROTECTED_PROC = re.compile(r"^(?:csrss|winlogon|lsass|explorer|altron|piper|pythonw?[\d.]*|py)$")
+_PROTECTED_PROC = re.compile(r"^(?:csrss|winlogon|lsass|explorer|ultron|piper|pythonw?[\d.]*|py)$")
 
 
 _DETACHED_BROWSERS = {"chrome", "msedge", "brave", "firefox"}
@@ -509,21 +509,21 @@ def _own_tree_pids() -> set:
     import psutil
     try:
         me = psutil.Process(os.getpid())
-        # Children are not listed: user apps Altron launched are closable; its own helpers
-        # (python/pythonw/py/piper/altron) are refused by name in _PROTECTED_PROC.
+        # Children are not listed: user apps Ultron launched are closable; its own helpers
+        # (python/pythonw/py/piper/ultron) are refused by name in _PROTECTED_PROC.
         return {me.pid} | {p.pid for p in me.parents()}
     except psutil.Error:
         return {os.getpid()}
 
 
 def protected_process_reason(name: str = "", pid=None, allow_explorer: bool = False) -> str:
-    """Non-empty refusal text if the process is system-critical or part of Altron's own tree."""
+    """Non-empty refusal text if the process is system-critical or part of Ultron's own tree."""
     stem = re.sub(r"\.exe$", "", str(name or "").strip().lower())
     if _PROTECTED_PROC.match(stem) and not (allow_explorer and stem == "explorer"):
         return f"'{stem}' is a protected process and cannot be closed."
-    # Detached user apps may sit in Altron's tree (explorer is an ancestor; the HUD browser is detached).
+    # Detached user apps may sit in Ultron's tree (explorer is an ancestor; the HUD browser is detached).
     if stem in _DETACHED_BROWSERS or (allow_explorer and stem == "explorer"):
         return ""
     if pid is not None and int(pid) in _own_tree_pids():
-        return "That process belongs to Altron itself and cannot be closed."
+        return "That process belongs to Ultron itself and cannot be closed."
     return ""

@@ -15,7 +15,7 @@ MAX_OUTPUT_CHARS = 3500
 MAX_LOGGED_STDERR_CHARS = 1500
 _TRUNCATION_NOTE = "\n...[output truncated]"
 
-# Altron's own Anthropic overrides (loaded from its .env) must not leak into the
+# Ultron's own Anthropic overrides (loaded from its .env) must not leak into the
 # Claude Code CLI: ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN pointing at an Ollama
 # or proxy endpoint make it fail (ECONNREFUSED) or bypass its claude.ai login, and
 # ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_*_MODEL override its model choice. Every

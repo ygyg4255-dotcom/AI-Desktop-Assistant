@@ -42,6 +42,6 @@ def refusal(tool_name: str) -> Optional[str]:
     """Clear refusal message when the tool's capability is switched off, else None."""
     cap = next((c for c in TOOL_CAPABILITY.get(tool_name, ()) if not is_enabled(c)), None)  # any group OFF refuses
     if cap:
-        return (f"{_LABEL[cap]} access is turned OFF in Altron's Settings, so {tool_name} cannot run. "
+        return (f"{_LABEL[cap]} access is turned OFF in Ultron's Settings, so {tool_name} cannot run. "
                 f"Ask the user to switch {_LABEL[cap]} ON in the HUD settings if they want this.")
     return None

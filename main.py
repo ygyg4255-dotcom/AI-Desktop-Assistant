@@ -1,6 +1,6 @@
-"""Unified Altron Entry Point.
+"""Unified Ultron Entry Point.
 
-Launches and coordinates all Altron subsystems concurrently with full fault isolation:
+Launches and coordinates all Ultron subsystems concurrently with full fault isolation:
 - HUD Web Interface Server (Flask on 127.0.0.1, port 5000 or 5001 if busy)
 - Continuous Voice Listener Loop (FastVAD + faster-whisper + TTS playback)
 - Telegram Remote Control Bot Listener
@@ -138,7 +138,7 @@ def make_approval_listener(bridge_ref: list, notify_telegram=send_telegram_messa
             else:
                 err = getattr(res, "error", None) or req.meta.get("run_error") or "unknown"
                 text = f"تعذر تنفيذ الإجراء: {err}"
-            update_hud_status(log_entry=f"Altron: {text}")
+            update_hud_status(log_entry=f"Ultron: {text}")
             if req.channel == CHANNEL_TELEGRAM and bridge is not None:
                 notify_telegram(text)
     return _listener
@@ -198,13 +198,13 @@ def make_reminder_handler(tts, notify_telegram=send_telegram_message_async,
     def _in_background(label: str, fn, *args) -> None:
         if run_async:
             threading.Thread(target=_run_guarded, args=(label, fn, *args), daemon=True,
-                             name=f"AltronReminder-{label}").start()
+                             name=f"UltronReminder-{label}").start()
         else:
             _run_guarded(label, fn, *args)
 
     def _alarm(rem, text: str, silenced: bool) -> None:
         # The toast blocks for its display time, so it runs on its own thread while the chime plays.
-        _in_background("notification", notify_desktop, "Altron reminder", rem.message)
+        _in_background("notification", notify_desktop, "Ultron reminder", rem.message)
         if silenced:
             return
         _run_guarded("chime", chime)  # blocks for the chime's length, then speech follows it
@@ -214,7 +214,7 @@ def make_reminder_handler(tts, notify_telegram=send_telegram_message_async,
         text = format_reminder_speech(rem)
         silenced = (not tts.is_enabled) or tts.is_muted
         logger.info("Reminder fired: %s", text)
-        log_text = f"Altron: {text}"
+        log_text = f"Ultron: {text}"
         if silenced:
             log_text += " (muted: alarm sound and voice skipped)"
         update_hud_status(log_entry=log_text)
@@ -224,13 +224,13 @@ def make_reminder_handler(tts, notify_telegram=send_telegram_message_async,
 
 
 def main() -> None:
-    """Coordinate and supervise all Altron subsystems concurrently."""
+    """Coordinate and supervise all Ultron subsystems concurrently."""
     # Per-monitor DPI awareness before any screen metrics are read, so GUI clicks and screenshots
     # share physical pixel coordinates on scaled displays.
     from src.agent.screen_geometry import ensure_dpi_aware
     ensure_dpi_aware()
     log_path = setup_logging()
-    logger.info("Starting Altron %s (log file: %s)", __version__, log_path)
+    logger.info("Starting Ultron %s (log file: %s)", __version__, log_path)
 
     # Initialize shared HUD status
     init_hud_status()
@@ -280,7 +280,7 @@ def main() -> None:
     approvals.add_listener(make_approval_listener(tg_bridge))
 
     def _on_resume_complete(res, origin):
-        update_hud_status(state="Idle", log_entry=f"Altron: {res.content}")
+        update_hud_status(state="Idle", log_entry=f"Ultron: {res.content}")
         if origin == CHANNEL_TELEGRAM:
             send_telegram_message_async(res.content)
     executor.on_resume_complete = _on_resume_complete
@@ -326,7 +326,7 @@ def main() -> None:
             while is_speaking_event.is_set() and time.monotonic() < deadline:
                 time.sleep(0.1)
             shutdown_event.set()
-        threading.Thread(target=_later, name="AltronShutdown", daemon=True).start()
+        threading.Thread(target=_later, name="UltronShutdown", daemon=True).start()
 
     control = ControlHandler(
         clear_memory=executor.clear_history,
@@ -364,8 +364,8 @@ def main() -> None:
     hotkey.start()
 
     def _reply_control(reply: str, speak: bool = True) -> None:
-        logger.info("Altron: %s", reply)
-        update_hud_status(state="Idle", log_entry=f"Altron: {reply}")
+        logger.info("Ultron: %s", reply)
+        update_hud_status(state="Idle", log_entry=f"Ultron: {reply}")
         send_telegram_message_async(reply)
         if speak and tts_manager.is_enabled and not tts_manager.is_muted:
             tts_manager.speak(reply)
@@ -392,8 +392,8 @@ def main() -> None:
 
         def _on_complete(res):
             if res and res.content:
-                logger.info("Altron: %s", res.content)
-                update_hud_status(state="Idle", log_entry=f"Altron: {res.content}")
+                logger.info("Ultron: %s", res.content)
+                update_hud_status(state="Idle", log_entry=f"Ultron: {res.content}")
                 mirror_to_telegram(res)
                 # Sentences were already queued for speech while streaming.
                 if (tts_manager.is_enabled and not tts_manager.is_muted
@@ -426,7 +426,7 @@ def main() -> None:
         except Exception:
             logger.exception("HUD server subsystem failed")
 
-    hud_thread = threading.Thread(target=_run_hud, name="AltronHUDThread", daemon=True)
+    hud_thread = threading.Thread(target=_run_hud, name="UltronHUDThread", daemon=True)
     hud_thread.start()
 
     # -------------------------------------------------------------
@@ -481,8 +481,8 @@ def main() -> None:
                         agent_time = time.perf_counter() - t_agent_start
 
                         if response and response.content:
-                            logger.info("Altron: %s", response.content)
-                            update_hud_status(log_entry=f"Altron: {response.content}")
+                            logger.info("Ultron: %s", response.content)
+                            update_hud_status(log_entry=f"Ultron: {response.content}")
                             mirror_to_telegram(response)
 
                             t_tts_start = time.perf_counter()
@@ -511,7 +511,7 @@ def main() -> None:
                 logger.exception("Voice subsystem failed; restarting in 2s")
                 time.sleep(2)
 
-    voice_thread = threading.Thread(target=_run_voice, name="AltronVoiceThread", daemon=True)
+    voice_thread = threading.Thread(target=_run_voice, name="UltronVoiceThread", daemon=True)
     voice_thread.start()
 
     # -------------------------------------------------------------
@@ -567,8 +567,8 @@ def main() -> None:
                     def _on_complete(res):
                         typing.stop()
                         if res and res.content:
-                            logger.info("Altron (Telegram reply): %s", res.content)
-                            update_hud_status(state="Idle", log_entry=f"Altron: {res.content}")
+                            logger.info("Ultron (Telegram reply): %s", res.content)
+                            update_hud_status(state="Idle", log_entry=f"Ultron: {res.content}")
                             if not is_duplicate_approval_reply(res, tg_bridge[0]):
                                 send_telegram_message_async(res.content)
                             if telegram_tts_enabled() and tts_manager.is_enabled and not tts_manager.is_muted:
@@ -605,8 +605,8 @@ def main() -> None:
     set_settings_hook("telegram", _reload_telegram)
     set_settings_hook("microphone", _reload_microphone)
 
-    threading.Thread(target=sweep_ephemeral_messages, name="AltronEphemeralSweep", daemon=True).start()
-    tg_thread = threading.Thread(target=_run_telegram, name="AltronTelegramThread", daemon=True)
+    threading.Thread(target=sweep_ephemeral_messages, name="UltronEphemeralSweep", daemon=True).start()
+    tg_thread = threading.Thread(target=_run_telegram, name="UltronTelegramThread", daemon=True)
     tg_thread.start()
 
     # -------------------------------------------------------------
@@ -614,7 +614,7 @@ def main() -> None:
     # -------------------------------------------------------------
     update_hud_status(state="Idle")
     island = start_dynamic_island()
-    logger.info("Altron is online.")
+    logger.info("Ultron is online.")
 
     try:
         while not shutdown_event.is_set():

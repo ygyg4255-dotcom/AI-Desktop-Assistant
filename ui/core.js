@@ -1,4 +1,4 @@
-/* Altron reactive core: canvas HUD ring set driven by window.AltronCore.setState(). */
+/* Ultron reactive core: canvas HUD ring set driven by window.UltronCore.setState(). */
 (function () {
   'use strict';
   const canvas = document.getElementById('core-canvas');
@@ -134,7 +134,7 @@
     ctx.font = '700 15px Consolas, "Courier New", monospace';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     if ('letterSpacing' in ctx) ctx.letterSpacing = '3px';
-    ctx.fillText('ALTRON', C + 1.5, C);
+    ctx.fillText('ULTRON', C + 1.5, C);
     ctx.shadowBlur = 0;
   }
 
@@ -157,7 +157,7 @@
     if (document.hidden) running = false; else start();
   });
 
-  window.AltronCore = {
+  window.UltronCore = {
     setState: function (name) {
       const n = PRESETS[name] ? name : 'idle';
       stateName = n; target = PRESETS[n];

@@ -73,7 +73,7 @@ def test_single_dedicated_worker_thread(tts):
     for i in range(4):
         tts.enqueue(f"Sentence number {i}.")
     assert wait_for(lambda: tts.finished)
-    assert names == {"AltronTTSWorker"}
+    assert names == {"UltronTTSWorker"}
 
 
 def test_stop_discards_pending_and_interrupts_current(tts):

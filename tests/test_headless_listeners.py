@@ -90,7 +90,7 @@ def test_speech_listener_signals_work_without_qt():
     listener = vs.SpeechRecognitionListener(model_size="tiny")
     got = []
     listener.text_recognized.connect(got.append)
-    listener.text_recognized.emit("altron open notepad")
-    assert got == ["altron open notepad"]
+    listener.text_recognized.emit("ultron open notepad")
+    assert got == ["ultron open notepad"]
     listener.abort()
     assert listener._is_aborted

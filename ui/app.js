@@ -110,7 +110,7 @@
     if (toast.id === lastToastId) return;
     lastToastId = toast.id;
     const el = document.createElement('div');
-    el.className = 'altron-toast';
+    el.className = 'ultron-toast';
     el.textContent = toast.text;
     document.body.appendChild(el);
     setTimeout(() => el.remove(), 8000);
@@ -153,7 +153,7 @@
     if (!offlineShown) {
       offlineShown = true;
       document.body.className = 'state-offline';
-      if (window.AltronCore) window.AltronCore.setState('offline');
+      if (window.UltronCore) window.UltronCore.setState('offline');
       document.title = 'Ultron - Offline';
       if (coreStatusTextEl) coreStatusTextEl.textContent = 'Offline';
     }
@@ -177,7 +177,7 @@
     const state = rawState.trim();
     const stateLower = state.toLowerCase();
     let normalized = 'idle';
-    let subtitle = 'System Standby (Say "Altron")';
+    let subtitle = 'System Standby (Say "Ultron")';
 
     if (stateLower.includes('listen')) {
       normalized = 'listening';
@@ -191,7 +191,7 @@
     }
 
     document.body.className = `state-${normalized}`;
-    if (window.AltronCore) window.AltronCore.setState(normalized);
+    if (window.UltronCore) window.UltronCore.setState(normalized);
     if (coreStatusTextEl && coreStatusTextEl.textContent !== subtitle) {
       coreStatusTextEl.textContent = subtitle;
     }
@@ -252,7 +252,7 @@
       chatMessagesEl.innerHTML = `
         <div class="msg-bubble system">
           <span class="bubble-sender">[SYSTEM]</span>
-          <span class="bubble-text">Altron is online. Listening for voice and commands.</span>
+          <span class="bubble-text">Ultron is online. Listening for voice and commands.</span>
         </div>`;
       return;
     }
@@ -284,10 +284,10 @@
         const text = trimmed.slice(colonIdx + 1).trim();
 
         bubble.innerHTML = `<span class="bubble-sender">${sender}:</span> <span class="bubble-text">${escapeHtml(text)}</span>`;
-      } else if (lower.startsWith('altron:')) {
-        bubble.classList.add('altron');
+      } else if (lower.startsWith('ultron:')) {
+        bubble.classList.add('ultron');
         const text = trimmed.slice(7).trim();
-        bubble.innerHTML = `<span class="bubble-sender">Altron:</span> <span class="bubble-text">${escapeHtml(text)}</span>`;
+        bubble.innerHTML = `<span class="bubble-sender">Ultron:</span> <span class="bubble-text">${escapeHtml(text)}</span>`;
       } else {
         bubble.classList.add('system');
         bubble.innerHTML = `<span class="bubble-text">${escapeHtml(trimmed)}</span>`;
@@ -390,7 +390,7 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `altron_chat_${timestamp}.txt`;
+      a.download = `ultron_chat_${timestamp}.txt`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -964,11 +964,11 @@
       try {
         const d = await (await fetch('/remote_qr', { headers: { 'X-HUD-Token': HUD_TOKEN } })).json();
         body.textContent = '';
-        if (!d.enabled) { body.textContent = 'Phone remote is off. Set ALTRON_REMOTE_ENABLED=true in .env and restart Altron.'; return; }
+        if (!d.enabled) { body.textContent = 'Phone remote is off. Set ALTRON_REMOTE_ENABLED=true in .env and restart Ultron.'; return; }
         const img = document.createElement('img');
         img.src = d.qr; img.alt = 'QR code'; img.style.cssText = 'width:240px;background:#fff;border-radius:6px';
         const cap = document.createElement('div');
-        cap.textContent = 'Scan on the same Wi-Fi. Anyone with this code can send commands until Altron restarts.';
+        cap.textContent = 'Scan on the same Wi-Fi. Anyone with this code can send commands until Ultron restarts.';
         body.append(img, cap);
       } catch (err) { body.textContent = 'Could not load the QR code.'; }
     });

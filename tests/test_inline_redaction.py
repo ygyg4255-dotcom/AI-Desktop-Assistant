@@ -58,7 +58,7 @@ def test_sqlite_redacts(tmp_path):
 
 
 def test_log_formatter_redacts():
-    rec = logging.LogRecord("altron.x", logging.INFO, __file__, 1, "HUD command received: %r", (SAMPLES[3],), None)
+    rec = logging.LogRecord("ultron.x", logging.INFO, __file__, 1, "HUD command received: %r", (SAMPLES[3],), None)
     assert SECRET not in RedactingFormatter("%(message)s").format(rec)
 
 

@@ -1,6 +1,6 @@
 """Application settings and configuration (Anthropic Claude only).
 
-Config precedence (the only order used anywhere in Altron; see get_config_value):
+Config precedence (the only order used anywhere in Ultron; see get_config_value):
     1. the .env file at resolve_env_path()
     2. the process environment
     3. the built-in default
@@ -315,7 +315,7 @@ class Settings:
     ai_model: str = DEFAULT_MODEL
     ai_fast_model: str = DEFAULT_FAST_MODEL
     ai_api_key: str = ""
-    altron_language: str = "English"
+    ultron_language: str = "English"
 
     # Legacy aliases
     anthropic_api_key: str = ""
@@ -331,7 +331,7 @@ class Settings:
     groq_api_key: str = ""
 
     # Optional microphone override: input device index or name fragment ("" = auto).
-    altron_mic_device: str = ""
+    ultron_mic_device: str = ""
 
     # Startup settings
     start_with_windows: bool = False
@@ -360,7 +360,7 @@ class Settings:
         self.ai_model = DEFAULT_MODEL if model == "serve" else model
         self.ai_fast_model = cfg("AI_FAST_MODEL", default=DEFAULT_FAST_MODEL)
         self.ai_api_key = cfg("AI_API_KEY", "ANTHROPIC_API_KEY")
-        self.altron_language = cfg("ALTRON_LANGUAGE", default="English")
+        self.ultron_language = cfg("ALTRON_LANGUAGE", default="English")
 
         # Legacy backward-compatibility mapping
         self.anthropic_api_key = self.ai_api_key
@@ -370,9 +370,9 @@ class Settings:
         self.telegram_chat_id = cfg("TELEGRAM_CHAT_ID")
         self.groq_api_key = cfg("GROQ_API_KEY")
         self.approval_pin_hash = cfg("APPROVAL_PIN_HASH")
-        self.altron_mic_device = cfg("ALTRON_MIC_DEVICE")
+        self.ultron_mic_device = cfg("ALTRON_MIC_DEVICE")
         # Keep the webcam warm in RAM for instant capture (frames never leave the machine
-        # unless the user asks Altron to look). Missing camera/cv2 degrades to a warning.
+        # unless the user asks Ultron to look). Missing camera/cv2 degrades to a warning.
         self.camera_autostart = str(
             cfg("ALTRON_CAMERA_AUTOSTART", default="true") or "true"
         ).strip().lower() not in ("0", "false", "no", "off")
@@ -426,6 +426,6 @@ class Settings:
             "has_api_key": bool(key),
             "base_url": provs[active]["base_url"],
             "providers": provs,
-            "language": self.altron_language,
+            "language": self.ultron_language,
             "pin_enabled": bool(self.approval_pin_hash),  # never the hash itself
         }

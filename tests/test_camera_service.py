@@ -78,7 +78,7 @@ def _wait_for(predicate, timeout=3.0):
 def test_start_runs_a_daemon_thread_and_fills_latest_frame(service, fake_cv2):
     assert service.start() is True
     assert service.is_running
-    thread = next(t for t in threading.enumerate() if t.name == "AltronCameraService")
+    thread = next(t for t in threading.enumerate() if t.name == "UltronCameraService")
     assert thread.daemon
     assert service.wait_for_frame(2.0) and service.latest_frame is not None
     fake_cv2.VideoCapture.assert_called_once_with(0, 700)
@@ -98,7 +98,7 @@ def test_stop_joins_thread_and_releases_camera(service, fake_cv2):
     assert not service.is_running
     assert fake_cv2.cap.released
     assert fake_cv2.cap.release_calls == 1
-    assert not any(t.name == "AltronCameraService" for t in threading.enumerate())
+    assert not any(t.name == "UltronCameraService" for t in threading.enumerate())
     assert service.latest_frame is None and service.snapshot_count == 0  # RAM dropped
 
 
@@ -330,7 +330,7 @@ def test_camera_start_tool_reports_missing_camera(tool_service, fake_cv2):
 
 
 @pytest.mark.parametrize("phrase,expected", [
-    ("start camera", CAMERA_START), ("Altron, turn on the camera please", CAMERA_START),
+    ("start camera", CAMERA_START), ("Ultron, turn on the camera please", CAMERA_START),
     ("stop camera", CAMERA_STOP), ("turn off the webcam", CAMERA_STOP),
     ("can you start the camera and tell me what you see", None),  # strict whole-utterance match
     ("the camera is on the desk", None),

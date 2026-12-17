@@ -1,4 +1,4 @@
-"""Altron Sci-Fi Radar HUD Web Server & Standalone Desktop Window Host.
+"""Ultron Sci-Fi Radar HUD Web Server & Standalone Desktop Window Host.
 
 Security model (audit S1/S2):
 - A random per-launch token is embedded only in the served HUD page and must be
@@ -709,7 +709,7 @@ def start_hud_server(
     on_config_updated: Optional[Callable[[Dict[str, Any]], None]] = None,
     approval_manager: Any = None,
 ) -> threading.Thread:
-    """Start the Altron HUD server in a background daemon thread with safe port fallback."""
+    """Start the Ultron HUD server in a background daemon thread with safe port fallback."""
     if command_handler:
         set_command_handler(command_handler)
     if approval_manager is not None:
@@ -742,7 +742,7 @@ def start_hud_server(
         except Exception:
             logger.exception("HUD server loop failed")
 
-    thread = threading.Thread(target=_run, name="AltronHUDServer", daemon=True)
+    thread = threading.Thread(target=_run, name="UltronHUDServer", daemon=True)
     _SERVER_THREAD = thread
     thread.start()
 

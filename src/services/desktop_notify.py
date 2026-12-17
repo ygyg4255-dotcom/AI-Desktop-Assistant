@@ -55,7 +55,7 @@ def show_desktop_notification(title: str, message: str) -> bool:
         logger.debug("No PowerShell found; desktop notification skipped")
         return False
     env = dict(os.environ)
-    env["ALTRON_TOAST_TITLE"] = _clip(redact_secrets(title or "Altron"), TITLE_MAX)
+    env["ALTRON_TOAST_TITLE"] = _clip(redact_secrets(title or "Ultron"), TITLE_MAX)
     env["ALTRON_TOAST_TEXT"] = _clip(redact_secrets(message or ""), TEXT_MAX)
     args = [exe, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", _SCRIPT]
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)

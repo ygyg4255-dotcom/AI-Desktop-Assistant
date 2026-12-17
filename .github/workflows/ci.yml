@@ -2,7 +2,7 @@ name: tests
 on: [push, pull_request]
 jobs:
   pytest:
-    runs-on: windows-latest   # Altron is Windows-only (win32clipboard, DPAPI, netsh)
+    runs-on: windows-latest   # Ultron is Windows-only (win32clipboard, DPAPI, netsh)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -28,4 +28,4 @@ def test_remote_html_moves_token_out_of_url():
 
 def test_no_relative_whatsapp_scratch_files():
     src = (ROOT / "src" / "agent" / "tools" / "comms.py").read_text(encoding="utf-8")
-    assert 'Path("inspect_' not in src and ".altron" not in src and "QPdfWriter" not in src
+    assert 'Path("inspect_' not in src and ".ultron" not in src and "QPdfWriter" not in src

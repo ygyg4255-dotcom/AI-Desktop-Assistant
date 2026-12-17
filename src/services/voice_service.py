@@ -145,7 +145,7 @@ class TTSManager:
         self._piper_rate = 22050
         self._synth_timing: dict = {}
         if warm_up and enabled:
-            threading.Thread(target=self._warm_up, name="AltronTTSWarmup", daemon=True).start()
+            threading.Thread(target=self._warm_up, name="UltronTTSWarmup", daemon=True).start()
 
     def _warm_up(self) -> None:
         """Init pygame.mixer once at startup so the first sentence doesn't pay for it."""
@@ -247,10 +247,10 @@ class TTSManager:
             self._prefetch_q.put((self._gen, cleaned, slot))
             if self._prefetch_thread is None or not self._prefetch_thread.is_alive():
                 self._prefetch_thread = threading.Thread(
-                    target=self._prefetch_loop, name="AltronTTSPrefetch", daemon=True)
+                    target=self._prefetch_loop, name="UltronTTSPrefetch", daemon=True)
                 self._prefetch_thread.start()
             if self._worker is None or not self._worker.is_alive():
-                self._worker = threading.Thread(target=self._worker_loop, name="AltronTTSWorker", daemon=True)
+                self._worker = threading.Thread(target=self._worker_loop, name="UltronTTSWorker", daemon=True)
                 self._worker.start()
 
     def stop(self) -> None:

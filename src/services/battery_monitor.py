@@ -96,7 +96,7 @@ class BatteryMonitor:
     def _start_locked(self) -> None:
         if self._thread is None or not self._thread.is_alive():
             self._stop.clear()
-            self._thread = threading.Thread(target=self._run, name="AltronBatteryMonitor", daemon=True)
+            self._thread = threading.Thread(target=self._run, name="UltronBatteryMonitor", daemon=True)
             self._thread.start()
 
     def _run(self) -> None:

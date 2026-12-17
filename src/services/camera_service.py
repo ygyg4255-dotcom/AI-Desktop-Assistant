@@ -109,7 +109,7 @@ class CameraService:
         if self.is_running:
             return True
         if not capabilities.is_enabled("camera"):
-            return self._fail("Camera access is turned OFF in Altron's Settings.")
+            return self._fail("Camera access is turned OFF in Ultron's Settings.")
         try:
             import cv2
         except ImportError:
@@ -138,7 +138,7 @@ class CameraService:
             self._latest_frame = None
             self._snapshots.clear()
         self._thread = threading.Thread(
-            target=self._run, args=(cap,), name="AltronCameraService", daemon=True
+            target=self._run, args=(cap,), name="UltronCameraService", daemon=True
         )
         self._thread.start()
         logger.info("Background camera started")

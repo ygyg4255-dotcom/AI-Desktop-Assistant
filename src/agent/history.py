@@ -1,7 +1,7 @@
 """Soft, reference-only persistent conversation history.
 
 Recent user/assistant *text* turns are kept in ``conversation_history.json`` (runtime
-dir) so Altron has continuity across restarts. Everything is passed through
+dir) so Ultron has continuity across restarts. Everything is passed through
 ``redact_secrets`` before it is written, the file is capped, and on startup only a
 compact, truncated slice is exposed, labelled as background reference. It is never
 replayed as live conversation or tool state.
@@ -82,7 +82,7 @@ class PersistentHistory:
             text = " ".join(turn["content"].split())
             if len(text) > max_chars:
                 text = text[:max_chars].rstrip() + "…"
-            who = "User" if turn["role"] == "user" else "Altron"
+            who = "User" if turn["role"] == "user" else "Ultron"
             lines.append(f"- {who}: {text}")
         return "\n".join(lines)
 

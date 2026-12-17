@@ -530,7 +530,7 @@ class TypingIndicator:
         self._stop = threading.Event()
 
     def start(self) -> "TypingIndicator":
-        threading.Thread(target=self._loop, name="AltronTelegramTyping", daemon=True).start()
+        threading.Thread(target=self._loop, name="UltronTelegramTyping", daemon=True).start()
         return self
 
     def stop(self) -> None:
@@ -564,7 +564,7 @@ _STATUS_LABELS = {
 
 
 def _background(fn: Callable[[], None]) -> None:
-    threading.Thread(target=fn, name="AltronTelegramApproval", daemon=True).start()
+    threading.Thread(target=fn, name="UltronTelegramApproval", daemon=True).start()
 
 
 LATE_PIN_WINDOW_S = 600  # how long after a PIN prompt a stray PIN reply is still swallowed

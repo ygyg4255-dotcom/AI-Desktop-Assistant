@@ -362,7 +362,7 @@ def deckcraft_create(output_path: object, title: object, slides: object = None, 
     deck_title = str(title or "").strip() or dest.stem
     specs = _slide_specs(slides)
     commands = _deck_create_commands(deck_title, specs)
-    with tempfile.TemporaryDirectory(prefix="altron-deck-") as tmp, _staged(dest) as stage:
+    with tempfile.TemporaryDirectory(prefix="ultron-deck-") as tmp, _staged(dest) as stage:
         cmd_file = _write_lines(Path(tmp), [_cmd_line(name, params) for name, params in commands])
         _engine("deckcraft", ["run", "--cmd-file", str(cmd_file), "--save", str(stage)])
         count = len(_deck_slides(stage))
@@ -376,7 +376,7 @@ def deckcraft_create(output_path: object, title: object, slides: object = None, 
 def deckcraft_edit(path: object, operations: object, open_after: bool = False) -> Dict[str, Any]:
     src = _source(path, DECK_EXTS)
     commands, expected = _plan_deck_edit(_deck_slides(src), operations)
-    with tempfile.TemporaryDirectory(prefix="altron-deck-") as tmp, _staged(src) as stage:
+    with tempfile.TemporaryDirectory(prefix="ultron-deck-") as tmp, _staged(src) as stage:
         cmd_file = _write_lines(Path(tmp), [_cmd_line(name, params) for name, params in commands])
         _engine("deckcraft", ["run", "--in", str(src), "--cmd-file", str(cmd_file), "--save", str(stage)])
         result = _deck_slides(stage)
@@ -484,7 +484,7 @@ def _run_word_script(commands: List[Tuple[str, Dict[str, Any]]], save_to: Path, 
                               "save": [str(save_to)]}
     if source is not None:
         script["file"] = str(source)
-    with tempfile.TemporaryDirectory(prefix="altron-word-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="ultron-word-") as tmp:
         script_path = Path(tmp) / "script.json"
         script_path.write_text(json.dumps(script, ensure_ascii=False), encoding="utf-8")
         _engine("wordcraft", ["run", "--script", str(script_path)])
@@ -677,7 +677,7 @@ def gridcraft_create(output_path: object, sheets: object = None, open_after: boo
     dest = _new_target(output_path, GRID_EXTS)
     specs = _grid_sheet_specs(sheets)
     lines = _grid_create_lines(specs)
-    with tempfile.TemporaryDirectory(prefix="altron-grid-") as tmp, _staged(dest) as stage:
+    with tempfile.TemporaryDirectory(prefix="ultron-grid-") as tmp, _staged(dest) as stage:
         script = _write_lines(Path(tmp), lines)
         _engine("gridcraft", ["run", "--script", str(script), "--out", str(stage)])
         names = _grid_sheet_names(stage)
@@ -691,7 +691,7 @@ def gridcraft_create(output_path: object, sheets: object = None, open_after: boo
 def gridcraft_edit(path: object, operations: object, open_after: bool = False) -> Dict[str, Any]:
     src = _source(path, GRID_EXTS)
     lines, expected = _plan_grid_edit(_grid_sheet_names(src), operations)
-    with tempfile.TemporaryDirectory(prefix="altron-grid-") as tmp, _staged(src) as stage:
+    with tempfile.TemporaryDirectory(prefix="ultron-grid-") as tmp, _staged(src) as stage:
         script = _write_lines(Path(tmp), lines)
         _engine("gridcraft", ["run", "--in", str(src), "--script", str(script), "--out", str(stage)])
         names = _grid_sheet_names(stage)

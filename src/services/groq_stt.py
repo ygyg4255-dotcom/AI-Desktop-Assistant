@@ -21,7 +21,7 @@ logger = get_logger(__name__)
 
 GROQ_TRANSCRIPTION_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_STT_MODEL = "whisper-large-v3-turbo"
-GROQ_USER_AGENT = "altron-stt/1.0"
+GROQ_USER_AGENT = "ultron-stt/1.0"
 GROQ_TIMEOUT_SECONDS = 5.0
 # After a failure, skip Groq for a while so an offline machine does not pay the
 # network timeout on every utterance.

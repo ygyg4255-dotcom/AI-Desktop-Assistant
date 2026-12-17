@@ -38,7 +38,7 @@ class GlobalHotkey:
         if sys.platform != "win32":
             logger.info("Global hotkey %s is only supported on Windows", self._label)
             return False
-        self._thread = threading.Thread(target=self._loop, name="AltronHotkey", daemon=True)
+        self._thread = threading.Thread(target=self._loop, name="UltronHotkey", daemon=True)
         self._thread.start()
         self._ready.wait(timeout=3)
         return self.registered

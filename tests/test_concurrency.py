@@ -47,7 +47,7 @@ def test_voice_request_waits_for_running_task(make_agent):
     ex._ai_client.make_tool_request.side_effect = model
     f1 = ex.process("long task", origin="hud")
     assert started.wait(5)
-    f2 = ex.process("hey altron", origin="voice")
+    f2 = ex.process("hey ultron", origin="voice")
     time.sleep(0.2)
     assert not f2.done() and order == ["start:hud"]  # voice is queued, not interleaved
     gate.set()

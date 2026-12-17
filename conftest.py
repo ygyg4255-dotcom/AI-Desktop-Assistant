@@ -7,7 +7,7 @@ import tempfile
 
 import pytest
 
-_DIR = tempfile.mkdtemp(prefix="altron-test-")
+_DIR = tempfile.mkdtemp(prefix="ultron-test-")
 
 
 def pytest_configure(config):
@@ -52,7 +52,7 @@ def _no_ambient_user_permissions(monkeypatch, tmp_path):
 @pytest.fixture(autouse=True)
 def _isolated_data_dir(monkeypatch, tmp_path):
     """Executor turns write outcome memories; keep that out of the real runtime dir (tests may override)."""
-    monkeypatch.setenv("ALTRON_DATA_DIR", str(tmp_path / "altron-data"))
+    monkeypatch.setenv("ALTRON_DATA_DIR", str(tmp_path / "ultron-data"))
 
 
 @pytest.fixture(autouse=True)

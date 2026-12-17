@@ -399,7 +399,7 @@ def handle_capture_and_inspect_screen(params: Dict[str, Any]) -> ToolResult:
             )
             telegram_status = (
                 " Screenshot sent to your Telegram." if sent_telegram else
-                " Captured screen, but failed to send screenshot to Telegram: upload failed or timed out (see altron.log)."
+                " Captured screen, but failed to send screenshot to Telegram: upload failed or timed out (see ultron.log)."
             )
         else:
             telegram_status = " (Telegram not configured: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env)"
@@ -524,7 +524,7 @@ def handle_camera_send_to_telegram(params: Dict[str, Any]) -> ToolResult:
     except (CameraError, CameraServiceError) as e:
         logger.info("Camera photo for Telegram failed: %s", e)
         return ToolResult(success=False, output=None, error=str(e))
-    if not send_photo(jpeg, "Altron camera photo", bot_token, chat_id):
+    if not send_photo(jpeg, "Ultron camera photo", bot_token, chat_id):
         return ToolResult(success=False, output=None, error="Telegram rejected or failed to receive the photo.")
     return ToolResult(success=True, output={"message": "Camera photo sent to Telegram."})
 

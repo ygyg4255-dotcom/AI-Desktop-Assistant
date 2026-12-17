@@ -721,9 +721,9 @@ def sanitize_final_reply(content: str, user_message: str) -> str:
 class AgentExecutor:
     """Core agent execution engine."""
 
-    SYSTEM_PROMPT = """You are Altron (ألترون in Arabic), an intelligent AI Desktop Assistant with access to system tools, desktop controls, and screen vision.
+    SYSTEM_PROMPT = """You are Ultron (ألترون in Arabic), an intelligent AI Desktop Assistant with access to system tools, desktop controls, and screen vision.
 
-You help users interact with their Windows computer through natural language. When asked who you are or to introduce yourself, ALWAYS identify yourself as Altron (ألترون), the intelligent desktop assistant.
+You help users interact with their Windows computer through natural language. When asked who you are or to introduce yourself, ALWAYS identify yourself as Ultron (ألترون), the intelligent desktop assistant.
 
 WINDOW MANAGEMENT vs DESKTOP ICONS (CRITICAL DISTINCTION):
 - When the user asks to move, snap, maximize, or minimize an open APPLICATION WINDOW (نافذة), BROWSER (متصفح), or running program (e.g. 'ضع نافذة المتصفح المفتوح على موقع omniroute في يمين الشاشة'), ALWAYS use the `move_application_window` tool. NEVER use `desktop_icon_position` for windows!
@@ -1359,7 +1359,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             try:
                 def _announce_long_task_reminder():
                     reminder_text = "Sir, this may take a moment. Perhaps you should step away from the keyboard and take a short break."
-                    print(f"\n[Altron Reminder] {reminder_text}\n")
+                    print(f"\n[Ultron Reminder] {reminder_text}\n")
                     if on_step:
                         try:
                             on_step(AgentStep(
@@ -1373,7 +1373,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                         tts = TTSManager(enabled=True)
                         tts.speak(reminder_text)
                     except Exception as tts_err:
-                        print(f"[Altron Reminder TTS Error] {tts_err}")
+                        print(f"[Ultron Reminder TTS Error] {tts_err}")
 
                 reminder_timer = threading.Timer(60.0, _announce_long_task_reminder)
                 reminder_timer.daemon = True

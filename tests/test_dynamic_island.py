@@ -284,9 +284,9 @@ def test_follower_drives_states_toasts_and_telegram(island, tmp_path):
     assert island.state == "thinking"
     f.apply({"phase": "executing_tool", "logs": ["User: open notepad"]})
     assert island.state == "executing"
-    f.apply({"phase": "idle", "logs": ["Altron: done"]})
+    f.apply({"phase": "idle", "logs": ["Ultron: done"]})
     assert island.state == "done"
-    f.apply({"phase": "idle", "logs": ["Altron: done"], "toast": {"id": 4, "text": "Battery at 15%"}})
+    f.apply({"phase": "idle", "logs": ["Ultron: done"], "toast": {"id": 4, "text": "Battery at 15%"}})
     assert island.state == "alert" and island._revert.isActive()
     f.apply({"phase": "idle", "logs": ["Telegram: status?"], "toast": {"id": 4, "text": "Battery at 15%"}})
     assert island.geometry().size().toTuple() == di.CANVAS

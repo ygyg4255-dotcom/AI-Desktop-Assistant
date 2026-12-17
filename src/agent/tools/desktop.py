@@ -229,7 +229,7 @@ def _window_pid(hwnd: int) -> int:
 
 
 def _is_host_window(hwnd: int, title: str) -> bool:
-    """Window that hosts Altron: its console, the foreground window, or one titled with the workspace name."""
+    """Window that hosts Ultron: its console, the foreground window, or one titled with the workspace name."""
     import ctypes
     import win32gui
     workspace = os.path.basename(os.getcwd()).lower()
@@ -238,7 +238,7 @@ def _is_host_window(hwnd: int, title: str) -> bool:
 
 
 def _protected_window(hwnd: int) -> str:
-    """Refusal text if the window belongs to a system-critical process or Altron itself ("" otherwise).
+    """Refusal text if the window belongs to a system-critical process or Ultron itself ("" otherwise).
 
     An ancestor process (e.g. Code.exe) with several windows may lose unrelated siblings, never its host window.
     """

@@ -17,7 +17,7 @@ EPHEMERAL = {"type": "ephemeral"}
 def _payload():
     return {
         "max_tokens": 10,
-        "system": "You are Altron.",
+        "system": "You are Ultron.",
         "messages": [{"role": "user", "content": "hi"}],
         "tools": [{"name": "a", "description": "A", "input_schema": {}},
                   {"name": "b", "description": "B", "input_schema": {}}],
@@ -28,7 +28,7 @@ def _payload():
 
 def test_system_becomes_cached_text_block_and_last_tool_is_marked():
     out = apply_prompt_caching(_payload())
-    assert out["system"] == [{"type": "text", "text": "You are Altron.", "cache_control": EPHEMERAL}]
+    assert out["system"] == [{"type": "text", "text": "You are Ultron.", "cache_control": EPHEMERAL}]
     assert "cache_control" not in out["tools"][0]
     assert out["tools"][-1]["cache_control"] == EPHEMERAL
 
@@ -36,7 +36,7 @@ def test_system_becomes_cached_text_block_and_last_tool_is_marked():
 def test_apply_does_not_mutate_input():
     p = _payload()
     apply_prompt_caching(p)
-    assert p["system"] == "You are Altron."
+    assert p["system"] == "You are Ultron."
     assert "cache_control" not in p["tools"][-1]
 
 

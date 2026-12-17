@@ -96,7 +96,7 @@ class LockdownService:
             self._last_alert = float("-inf")
             self.alerts_sent = 0
             locked = _lock_workstation()
-            self._thread = threading.Thread(target=self._run, args=(stop,), name="AltronLockdown", daemon=True)
+            self._thread = threading.Thread(target=self._run, args=(stop,), name="UltronLockdown", daemon=True)
             self._thread.start()
             status = self._status_locked()
             status["locked"] = locked
@@ -139,7 +139,7 @@ class LockdownService:
         if now - self._last_alert < self.cooldown:
             return
         self._last_alert = now
-        caption = f"⚠️ Altron Lockdown: input detected on your PC at {datetime.now():%Y-%m-%d %H:%M:%S}."
+        caption = f"⚠️ Ultron Lockdown: input detected on your PC at {datetime.now():%Y-%m-%d %H:%M:%S}."
         photo = _capture_photo()
         sent = False
         try:

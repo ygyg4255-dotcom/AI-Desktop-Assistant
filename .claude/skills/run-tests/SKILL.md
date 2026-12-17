@@ -1,6 +1,6 @@
 ---
 name: run-tests
-description: Run the Altron test suite safely (pytest without cache files). User-invoked only.
+description: Run the Ultron test suite safely (pytest without cache files). User-invoked only.
 disable-model-invocation: true
 ---
 

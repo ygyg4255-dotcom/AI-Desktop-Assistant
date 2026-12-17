@@ -181,7 +181,7 @@ def test_artcraft_refuses_unc(no_touch, path):
         artcraft_service._user_path(path)
 
 
-# -- M-8: credential files and Altron's runtime dir are sensitive ---------------------------
+# -- M-8: credential files and Ultron's runtime dir are sensitive ---------------------------
 @pytest.mark.parametrize("rel", [".git-credentials", ".npmrc", ".pypirc", ".netrc", "_netrc",
                                  "AppData/Roaming/gcloud/credentials.json", ".kube/config", ".docker/config.json",
                                  ".azure/msal_token_cache.json", ".config/gh/hosts.yml", ".claude/.credentials.json",
@@ -192,7 +192,7 @@ def test_credential_paths_are_sensitive(rel):
 
 
 @pytest.mark.parametrize("name", ["gmail_token.json", "gmail_credentials.json", "conversation_history.json",
-                                  "assistant.db", "altron.log", "telegram_offset.json", "sub/x.txt"])
+                                  "assistant.db", "ultron.log", "telegram_offset.json", "sub/x.txt"])
 def test_whole_runtime_dir_is_sensitive(tmp_path, monkeypatch, name):
     monkeypatch.setenv("ALTRON_DATA_DIR", str(tmp_path / "data"))
     assert is_sensitive_path(str(tmp_path / "data" / name))

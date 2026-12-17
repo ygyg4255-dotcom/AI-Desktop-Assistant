@@ -130,10 +130,10 @@ def test_notification_passes_text_via_environment_not_arguments(monkeypatch):
 
     monkeypatch.setattr(dn.subprocess, "run", fake_run)
     hostile = 'buy milk"; Remove-Item -Recurse C:\\ #'
-    assert dn.show_desktop_notification("Altron reminder", hostile) is True
+    assert dn.show_desktop_notification("Ultron reminder", hostile) is True
     assert all(hostile not in a for a in seen["args"])  # never interpolated into the command
     assert seen["env"]["ALTRON_TOAST_TEXT"] == hostile
-    assert seen["env"]["ALTRON_TOAST_TITLE"] == "Altron reminder"
+    assert seen["env"]["ALTRON_TOAST_TITLE"] == "Ultron reminder"
     assert "shell" not in seen  # no shell=True (S7)
 
 
@@ -155,15 +155,15 @@ def test_notification_never_raises_and_reports_failure(monkeypatch):
         raise OSError("powershell vanished")
 
     monkeypatch.setattr(dn.subprocess, "run", boom)
-    assert dn.show_desktop_notification("Altron", "hi") is False
+    assert dn.show_desktop_notification("Ultron", "hi") is False
 
 
 def test_notification_is_skipped_off_windows_and_without_powershell(monkeypatch):
     monkeypatch.setattr(dn.sys, "platform", "linux")
-    assert dn.show_desktop_notification("Altron", "hi") is False
+    assert dn.show_desktop_notification("Ultron", "hi") is False
     monkeypatch.setattr(dn.sys, "platform", "win32")
     monkeypatch.setattr(dn, "_powershell", lambda: None)
-    assert dn.show_desktop_notification("Altron", "hi") is False
+    assert dn.show_desktop_notification("Ultron", "hi") is False
 
 
 # --- reminder fire handler: chime + toast + TTS + Telegram -------------------------------
@@ -189,7 +189,7 @@ def test_alarm_runs_chime_before_speech_and_shows_toast(hud):
                                    notify_desktop=toast, run_async=False)(_rem())
     assert ("chime",) in order and ("speak", "Reminder: stretch") in order
     assert order.index(("chime",)) < order.index(("speak", "Reminder: stretch"))
-    toast.assert_called_once_with("Altron reminder", "stretch")
+    toast.assert_called_once_with("Ultron reminder", "stretch")
 
 
 def test_alarm_handler_is_non_blocking_even_when_chime_is_slow(hud):
@@ -206,7 +206,7 @@ def test_alarm_handler_is_non_blocking_even_when_chime_is_slow(hud):
     fire(_rem())
     assert time.monotonic() - started < 1.0       # the scheduler thread is not held up
     tg.assert_called_once()                       # Telegram and HUD are synchronous
-    assert hud and hud[0]["log_entry"] == "Altron: Reminder: stretch"
+    assert hud and hud[0]["log_entry"] == "Ultron: Reminder: stretch"
     assert not spoken.is_set()                    # speech waits for the chime
     release.set()
     assert spoken.wait(5)

@@ -168,9 +168,9 @@ def test_claude_code_asks_outside_desktop_projects(tmp_path, monkeypatch):
     assert permissions.needs_approval_claude_code(str(desktop / "new")) is False
     assert permissions.needs_approval_claude_code(str(tmp_path)) is True          # outside Desktop
     assert permissions.needs_approval_claude_code(str(desktop)) is True           # the Desktop itself
-    assert permissions.needs_approval_claude_code("") is True                     # cwd (Altron repo)
+    assert permissions.needs_approval_claude_code("") is True                     # cwd (Ultron repo)
     repo = Path(permissions.__file__).resolve().parents[2]
-    assert permissions.needs_approval_claude_code(str(repo / "src")) is True      # Altron's own code
+    assert permissions.needs_approval_claude_code(str(repo / "src")) is True      # Ultron's own code
 
 
 def test_vscode_alias():

@@ -1,10 +1,10 @@
 """Wake-word gate for the voice pipeline (Qt-free, no I/O, unit-testable).
 
-Utterances are ignored unless they start with the wake word ("altron" and common
+Utterances are ignored unless they start with the wake word ("ultron" and common
 STT variants). Two things open the gate without a wake word:
 
 * ``arm_direct()`` (the global Alt+R hotkey): the next utterance is accepted as-is.
-* a bare wake word ("Altron"): a short active-listening window (``ACTIVE_WINDOW_S``)
+* a bare wake word ("Ultron"): a short active-listening window (``ACTIVE_WINDOW_S``)
   in which the next utterance is accepted as-is.
 
 Both are single-use and expire, so stray speech later is ignored again.
@@ -21,7 +21,7 @@ ACTIVE_WINDOW_S = 6.0   # listening window after a bare wake word
 DIRECT_WINDOW_S = 30.0  # how long an Alt+R arm stays valid if nothing is said
 
 _VARIANTS = (
-    r"altron|ultron|altran|ultran|eltron|oltron|al\s+tron|el\s+tron|ul\s+tron|"
+    r"ultron|ultron|altran|ultran|eltron|oltron|al\s+tron|el\s+tron|ul\s+tron|"
     r"الترون|ألترون|إلترون|آلترون|أولترون|اولترون"
 )
 # Wake word must open the utterance (optionally after a greeting/filler).

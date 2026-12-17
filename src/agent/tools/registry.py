@@ -253,7 +253,7 @@ def create_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="process_list",
-        description="List running processes grouped by name (total RAM MB, instance count), top 40 by RAM. If the user asks whether a specific app/process (altron, windhawk, ...) is running you MUST pass name_filter; an unfiltered call only shows the top 40 and misses it.",
+        description="List running processes grouped by name (total RAM MB, instance count), top 40 by RAM. If the user asks whether a specific app/process (ultron, windhawk, ...) is running you MUST pass name_filter; an unfiltered call only shows the top 40 and misses it.",
         category=ToolCategory.SYSTEM,
         parameters=[
             ToolParameter("name_filter", "string", "Case-insensitive process name substring. REQUIRED when checking one specific app/process", required=False, default="")
@@ -536,7 +536,7 @@ def create_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="set_reminder",
-        description="Set a reminder/alarm that Altron speaks aloud (and sends to Telegram) when due. Use this instead of PowerShell scheduled tasks. time_or_delay accepts a clock time ('22:40', '7:30 pm'; rolls to tomorrow if already passed today), an ISO datetime, or a relative delay ('in 10 minutes', '1h30m'). Alternatively pass delay_seconds.",
+        description="Set a reminder/alarm that Ultron speaks aloud (and sends to Telegram) when due. Use this instead of PowerShell scheduled tasks. time_or_delay accepts a clock time ('22:40', '7:30 pm'; rolls to tomorrow if already passed today), an ISO datetime, or a relative delay ('in 10 minutes', '1h30m'). Alternatively pass delay_seconds.",
         category=ToolCategory.UTILITY,
         parameters=[
             ToolParameter("message", "string", "What to remind the user about (max 500 characters)"),
@@ -709,7 +709,7 @@ def create_default_registry() -> ToolRegistry:
     ))
     registry.register(Tool(
         name="network_control",
-        description="Check or toggle Wi-Fi and Bluetooth on Windows. Actions: wifi_status, wifi_on, wifi_off, wifi_networks (saved profiles), wifi_connect (join a saved network; needs ssid), wifi_get_password (read a saved network's password, needs ssid; it is shown on the HUD and copied to the clipboard, never returned to you), wifi_forget (back up the password to the vault, then delete the profile; needs ssid; refuses if no backup was possible unless force=true), wifi_connect_new (add and join a network with password, or with no password reuse the vault's; needs ssid), bluetooth_status, bluetooth_devices, bluetooth_on, bluetooth_off. Turning adapters on/off may require Altron to run as administrator.",
+        description="Check or toggle Wi-Fi and Bluetooth on Windows. Actions: wifi_status, wifi_on, wifi_off, wifi_networks (saved profiles), wifi_connect (join a saved network; needs ssid), wifi_get_password (read a saved network's password, needs ssid; it is shown on the HUD and copied to the clipboard, never returned to you), wifi_forget (back up the password to the vault, then delete the profile; needs ssid; refuses if no backup was possible unless force=true), wifi_connect_new (add and join a network with password, or with no password reuse the vault's; needs ssid), bluetooth_status, bluetooth_devices, bluetooth_on, bluetooth_off. Turning adapters on/off may require Ultron to run as administrator.",
         category=ToolCategory.SYSTEM,
         parameters=[
             ToolParameter("action", "string", "Network action to perform",

@@ -248,7 +248,7 @@ class ResolveResult:
 
 
 def _thread_dispatch(fn: Callable[[], None]) -> None:
-    threading.Thread(target=fn, name="AltronApprovedTool", daemon=True).start()
+    threading.Thread(target=fn, name="UltronApprovedTool", daemon=True).start()
 
 
 Listener = Callable[[str, ApprovalRequest], None]
@@ -511,7 +511,7 @@ class ApprovalManager:
                 except Exception as err:
                     logger.error("Approval sweep error: %s", type(err).__name__)
 
-        self._sweeper = threading.Thread(target=_loop, name="AltronApprovalSweeper", daemon=True)
+        self._sweeper = threading.Thread(target=_loop, name="UltronApprovalSweeper", daemon=True)
         self._sweeper.start()
 
     def stop(self) -> None:

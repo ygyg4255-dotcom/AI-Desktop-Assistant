@@ -310,7 +310,7 @@ def test_network_handler_dispatch_and_errors(monkeypatch):
     assert result.success and "HomeNet" in result.output["message"]
 
     def denied(enabled):
-        raise NetworkError("Altron must run as administrator for it.")
+        raise NetworkError("Ultron must run as administrator for it.")
     monkeypatch.setattr(network_service, "bluetooth_set_enabled", denied)
     result = tools_mod.handle_network_control({"action": "bluetooth_off"})
     assert result.success is False and "administrator" in result.error

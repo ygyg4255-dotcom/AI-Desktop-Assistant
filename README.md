@@ -6,9 +6,9 @@
 [![UI](https://img.shields.io/badge/UI-Flask%20HUD-brightgreen.svg)](https://flask.palletsprojects.com/)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Altron** is an autonomous Windows desktop assistant. It listens for a wake word, talks back, runs tools on your PC (files, apps, windows, browser, media, email) and can be driven from your phone. Every risky action goes through a permission gate that you control.
+**Ultron** is an autonomous Windows desktop assistant. It listens for a wake word, talks back, runs tools on your PC (files, apps, windows, browser, media, email) and can be driven from your phone. Every risky action goes through a permission gate that you control.
 
-![Altron HUD](docs/altron-hud.png)
+![Ultron HUD](docs/altron-hud.png)
 
 **Version 1.0.0** · [Changelog](CHANGELOG.md)
 
@@ -16,11 +16,11 @@
 
 ## Key Features
 
-- **Desktop HUD and Dynamic Island**: a local Flask "radar" HUD (live status, conversation log, system metrics, settings, pending approvals) opens in an embedded WebView2 popup. A floating top-center notch with reactive eyes shows what Altron is doing (idle, listening, thinking, done, alert, error) and uses no CPU when idle.
+- **Desktop HUD and Dynamic Island**: a local Flask "radar" HUD (live status, conversation log, system metrics, settings, pending approvals) opens in an embedded WebView2 popup. A floating top-center notch with reactive eyes shows what Ultron is doing (idle, listening, thinking, done, alert, error) and uses no CPU when idle.
 - **Security-first architecture**:
   - Tiered permissions: safe tools run, conditional tools are checked per call, dangerous tools always ask. New tools default to dangerous.
   - Out-of-band approvals in the HUD or Telegram, with plain-language previews and an optional PIN (only a PBKDF2 hash is stored). Voice can never approve.
-  - Untrusted-content gate: after Altron reads email or a web page, most actions ask again, so text on a page cannot quietly trigger a tool.
+  - Untrusted-content gate: after Ultron reads email or a web page, most actions ask again, so text on a page cannot quietly trigger a tool.
   - **Lockdown Mode**: locks the workstation, then sends a Telegram alert (with a camera photo when available) if anyone touches the keyboard or mouse after a grace period.
   - User toggles for Camera, Microphone, Files and Keyboard access.
 - **LAN Mobile Browser Remote with offline QR code**: opt-in (`ALTRON_REMOTE_ENABLED=true`). Scan a QR code in the HUD to open a phone page with live status, a command box and approvals. Details below.
@@ -63,7 +63,7 @@ pip install -r requirements.txt
 copy .env.example .env
 ```
 
-Open `.env` and set at least `ANTHROPIC_API_KEY`, then start Altron:
+Open `.env` and set at least `ANTHROPIC_API_KEY`, then start Ultron:
 
 ```bash
 python main.py
@@ -71,7 +71,7 @@ python main.py
 
 The HUD server listens on `http://127.0.0.1:5000` (5001 if busy), and the island appears at the top of the screen. Press `Ctrl+C` to stop.
 
-> To let Altron move desktop icons, right-click the Desktop, choose **View**, and turn off **Auto arrange icons**.
+> To let Ultron move desktop icons, right-click the Desktop, choose **View**, and turn off **Auto arrange icons**.
 
 ### Run the tests
 ```bash
@@ -127,17 +127,17 @@ Switching is live, with no restart. Keys are stored per provider, and HTTP redir
    TELEGRAM_BOT_TOKEN=your_bot_token_here
    TELEGRAM_CHAT_ID=your_chat_id_here
    ```
-Altron only accepts messages when both the chat ID and the sender ID match the owner. You can also enter these in the HUD settings, which reloads Telegram without a restart.
+Ultron only accepts messages when both the chat ID and the sender ID match the owner. You can also enter these in the HUD settings, which reloads Telegram without a restart.
 
 ### Phone Remote (LAN, offline QR)
-1. Set `ALTRON_REMOTE_ENABLED=true` in `.env` and restart Altron.
+1. Set `ALTRON_REMOTE_ENABLED=true` in `.env` and restart Ultron.
 2. In the HUD, open **Phone Remote (QR)** and scan the code with your phone, which must be on the same network.
 3. The phone page shows status and CPU/RAM/battery stats, takes typed commands, and lists pending approvals.
 
 Safeguards: the remote is off by default and the server only binds to the LAN when you enable it. The phone uses its own random per-launch token, never the HUD token. Approving from the phone always requires the PIN, so a leaked link alone cannot approve anything. The QR code is generated locally and offline. The page is plain `http://` on your LAN, so the browser microphone button is hidden; use it only on networks you trust.
 
 ### Wireless Android control (ADB)
-Install Android platform-tools, enable wireless debugging on the phone, and ask Altron to connect. Status, battery, media keys and connecting run directly. File transfers, power off and reboot ask for approval.
+Install Android platform-tools, enable wireless debugging on the phone, and ask Ultron to connect. Status, battery, media keys and connecting run directly. File transfers, power off and reboot ask for approval.
 
 ### Local voice (Piper)
 Piper runs offline and is the preferred voice. Install the package and download voices once:
@@ -145,7 +145,7 @@ Piper runs offline and is the preferred voice. Install the package and download 
 pip install "piper-tts>=1.3.0"
 python -m piper.download_voices en_US-joe-medium ar_JO-kareem-medium --download-dir "$env:USERPROFILE\.ai-desktop-assistant\voices"
 ```
-Altron finds the models in that folder automatically. If Piper or a model is missing, it falls back to edge-tts.
+Ultron finds the models in that folder automatically. If Piper or a model is missing, it falls back to edge-tts.
 
 ---
 
@@ -189,7 +189,7 @@ A broken check always denies, never approves.
 | `src/ui/` | Dynamic Island (PySide6, separate process) and the WebView2 HUD popup. |
 
 ### Runtime directory
-All mutable state lives in `%USERPROFILE%\.ai-desktop-assistant\` (override with `ALTRON_DATA_DIR`), never in the project folder: `memory.json`, `status.json`, `conversation_history.json`, `memory.db`, `assistant.db`, `wifi_vault.json` (DPAPI-encrypted) and `altron.log` (rotating, secrets redacted).
+All mutable state lives in `%USERPROFILE%\.ai-desktop-assistant\` (override with `ALTRON_DATA_DIR`), never in the project folder: `memory.json`, `status.json`, `conversation_history.json`, `memory.db`, `assistant.db`, `wifi_vault.json` (DPAPI-encrypted) and `ultron.log` (rotating, secrets redacted).
 
 ---
 
@@ -199,14 +199,14 @@ All mutable state lives in `%USERPROFILE%\.ai-desktop-assistant\` (override with
 |---|---|
 | The HUD does not open | Check that nothing else uses ports 5000 and 5001, then open `http://127.0.0.1:5000`. |
 | "I can't reach the AI provider" | Check your internet connection. Local tools still work. |
-| HTTP 429 | The provider is busy. Wait a minute; Altron retries a few times first. |
+| HTTP 429 | The provider is busy. Wait a minute; Ultron retries a few times first. |
 | HTTP 401 | The API key was rejected. Update it in the HUD settings or `.env`. |
 | Telegram does not respond | Check `TELEGRAM_CHAT_ID`. For a group chat, also set `TELEGRAM_OWNER_USER_ID`. |
-| Phone remote does not load | Confirm `ALTRON_REMOTE_ENABLED=true`, restart, and that the phone is on the same network. Allow Altron through the Windows firewall if prompted. |
+| Phone remote does not load | Confirm `ALTRON_REMOTE_ENABLED=true`, restart, and that the phone is on the same network. Allow Ultron through the Windows firewall if prompted. |
 | `adb was not found` | Install Android platform-tools and add them to `PATH`, or set `ADB_PATH`. |
-| No voice output | Install Piper and its voices (see above). Otherwise Altron falls back to edge-tts. |
+| No voice output | Install Piper and its voices (see above). Otherwise Ultron falls back to edge-tts. |
 | Approval refused after wrong PINs | Wait for the lockout to end, then try again. |
-| Need more log detail | Set `ALTRON_LOG_LEVEL=DEBUG` and restart. The log is `%USERPROFILE%\.ai-desktop-assistant\altron.log`. |
+| Need more log detail | Set `ALTRON_LOG_LEVEL=DEBUG` and restart. The log is `%USERPROFILE%\.ai-desktop-assistant\ultron.log`. |
 
 ---
 

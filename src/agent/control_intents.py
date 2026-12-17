@@ -1,9 +1,9 @@
 """Spoken/typed control commands: shut down, mute/resume the mic, forget memory.
 
 Matching is deliberately strict: the WHOLE utterance must be one of the known
-phrases (after dropping filler such as "please" and an "Altron" address). A longer
+phrases (after dropping filler such as "please" and an "Ultron" address). A longer
 sentence that merely contains a phrase never triggers a control action, so noise
-transcripts and normal requests cannot shut Altron down by accident.
+transcripts and normal requests cannot shut Ultron down by accident.
 """
 import string
 from typing import Callable, Optional
@@ -26,8 +26,8 @@ _TRAILING_FILLER = {"please", "now", "فضلك"}
 _PHRASES = {
     SHUTDOWN: {
         "close yourself", "shut yourself down", "shut yourself off", "turn yourself off",
-        "quit yourself", "shut down altron", "shutdown altron", "close altron", "quit altron",
-        "exit altron", "turn off altron", "stop altron",
+        "quit yourself", "shut down ultron", "shutdown ultron", "close ultron", "quit ultron",
+        "exit ultron", "turn off ultron", "stop ultron",
         "اغلق نفسك", "اطفئ نفسك", "اغلق ألترون", "اطفئ ألترون",
     },
     MUTE: {
@@ -47,7 +47,7 @@ _PHRASES = {
         "امسح الذاكرة", "انس الجلسة السابقة",
     },
     REVOKE_TRUST: {
-        "lock", "lock altron", "revoke trust", "revoke approval", "revoke approvals", "end trust",
+        "lock", "lock ultron", "revoke trust", "revoke approval", "revoke approvals", "end trust",
         "قفل", "اقفل", "الغ الثقة", "الغاء الثقة", "الغ الموافقات",
     },
     CAMERA_START: {
@@ -61,7 +61,7 @@ _PHRASES = {
         "turn off the webcam", "camera off", "اطفئ الكاميرا", "اوقف الكاميرا", "اغلق الكاميرا",
     },
 }
-# Short forms that are only unambiguous when addressed to Altron ("Altron, shut down").
+# Short forms that are only unambiguous when addressed to Ultron ("Ultron, shut down").
 _ADDRESSED_ONLY = {SHUTDOWN: {"shut down", "shutdown", "close", "quit", "exit", "اغلق", "اطفئ"}}
 
 _ARABIC_FOLD = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه"})
@@ -79,7 +79,7 @@ _NORMALIZED = {
 _ADDRESSED = {
     action: {" ".join(_normalize(p)) for p in phrases} for action, phrases in _ADDRESSED_ONLY.items()
 }
-_NAME_TOKENS = {" ".join(_normalize(n)) for n in ("altron", "ألترون")}
+_NAME_TOKENS = {" ".join(_normalize(n)) for n in ("ultron", "ألترون")}
 _LEADING = {" ".join(_normalize(f)) for f in _LEADING_FILLER}
 _TRAILING = {" ".join(_normalize(f)) for f in _TRAILING_FILLER}
 

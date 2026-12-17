@@ -64,7 +64,7 @@ def test_mic_override_setting_is_read_from_env_file(tmp_path, monkeypatch):
     (tmp_path / ".env").write_text("ALTRON_MIC_DEVICE=USB\n", encoding="utf-8")
     settings.invalidate_config_cache()
     try:
-        assert settings.Settings().altron_mic_device == "USB"
+        assert settings.Settings().ultron_mic_device == "USB"
     finally:
         settings.invalidate_config_cache()
 

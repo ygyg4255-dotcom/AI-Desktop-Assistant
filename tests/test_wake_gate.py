@@ -25,12 +25,12 @@ def gate(clock):
 
 
 @pytest.mark.parametrize("text,expected", [
-    ("Altron open WhatsApp", "open WhatsApp"),
-    ("altron, open WhatsApp", "open WhatsApp"),
-    ("ALTRON what time is it", "what time is it"),
+    ("Ultron open WhatsApp", "open WhatsApp"),
+    ("ultron, open WhatsApp", "open WhatsApp"),
+    ("ULTRON what time is it", "what time is it"),
     ("Ultron open WhatsApp", "open WhatsApp"),
     ("Altran open notepad", "open notepad"),
-    ("hey Altron open notepad", "open notepad"),
+    ("hey Ultron open notepad", "open notepad"),
     ("ألترون افتح واتساب", "افتح واتساب"),
     ("Al tron open notepad", "open notepad"),
 ])
@@ -40,8 +40,8 @@ def test_wake_word_stripped(text, expected):
 
 @pytest.mark.parametrize("text", [
     "open WhatsApp",
-    "tell altron to open WhatsApp",  # not at the start
-    "Altronics store hours",         # different word
+    "tell ultron to open WhatsApp",  # not at the start
+    "Ultronics store hours",         # different word
     "",
 ])
 def test_no_wake_word(text):
@@ -59,7 +59,7 @@ def test_speech_without_wake_word_is_ignored(gate):
 
 
 def test_bare_wake_word_opens_active_window(gate, clock):
-    assert gate.evaluate("Altron").action == ACTION_ACK
+    assert gate.evaluate("Ultron").action == ACTION_ACK
     clock.t += ACTIVE_WINDOW_S - 1
     d = gate.evaluate("open WhatsApp")
     assert (d.action, d.query, d.bypassed) == (ACTION_RUN, "open WhatsApp", True)
@@ -67,7 +67,7 @@ def test_bare_wake_word_opens_active_window(gate, clock):
 
 
 def test_active_window_expires(gate, clock):
-    gate.evaluate("Altron")
+    gate.evaluate("Ultron")
     clock.t += ACTIVE_WINDOW_S + 1
     assert gate.evaluate("open WhatsApp").action == ACTION_IGNORE
 
@@ -81,7 +81,7 @@ def test_alt_r_bypasses_wake_word_once(gate):
 
 def test_alt_r_still_strips_spoken_wake_word(gate):
     gate.arm_direct()
-    assert gate.evaluate("Altron open notepad").query == "open notepad"
+    assert gate.evaluate("Ultron open notepad").query == "open notepad"
 
 
 def test_alt_r_arm_expires(gate, clock):
@@ -93,8 +93,8 @@ def test_alt_r_arm_expires(gate, clock):
 def test_wake_word_not_required_when_disabled(clock):
     gate = WakeGate(require_wake_word=False, clock=clock)
     assert gate.evaluate("open notepad").query == "open notepad"
-    assert gate.evaluate("Altron open notepad").query == "open notepad"
-    assert gate.evaluate("Altron").action == ACTION_ACK
+    assert gate.evaluate("Ultron open notepad").query == "open notepad"
+    assert gate.evaluate("Ultron").action == ACTION_ACK
 
 
 def test_hotkey_calls_back_and_unregisters_cleanly():

@@ -35,7 +35,7 @@ def _wa_tmp(name: str) -> Path:
     """Scratch path in a private temp dir (never the working dir; S8), removed at exit."""
     global _WA_TMP_DIR
     if _WA_TMP_DIR is None:
-        _WA_TMP_DIR = Path(tempfile.mkdtemp(prefix="altron_wa_"))
+        _WA_TMP_DIR = Path(tempfile.mkdtemp(prefix="ultron_wa_"))
         atexit.register(shutil.rmtree, str(_WA_TMP_DIR), True)
     return _WA_TMP_DIR / name
 
@@ -136,7 +136,7 @@ def handle_create_and_send_pdf(params: Dict[str, Any], approved: bool = False) -
 
         # Qt text rendering needs a GUI app, which must not live on this worker thread: render in a child process.
         script = [] if getattr(sys, "frozen", False) else [str(Path(__file__).resolve().parents[3] / "main.py")]
-        with tempfile.TemporaryDirectory(prefix="altron_pdf_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="ultron_pdf_") as tmp:
             html_file = Path(tmp) / "doc.html"
             html_file.write_text(html_doc, encoding="utf-8")
             proc = subprocess.run([sys.executable, *script, "--render-pdf", str(html_file), str(out_path)],

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SECRET_NAMES = {"credentials.json", "token.json", "gmail_credentials.json", "gmail_token.json",
                 "memory.json", "status.json", "telegram_offset.json", "telegram_ephemeral.json",
                 "conversation_history.json", "wifi_vault.json"}
-SECRET_PREFIXES = ("altron.log", "wifi_vault")
+SECRET_PREFIXES = ("ultron.log", "wifi_vault")
 SECRET_SUFFIXES = (".db", ".db-journal", ".db-wal", ".db-shm", ".sqlite", ".sqlite3")
 # Anthropic, OpenAI-style and Telegram bot token shapes.
 KEY_SHAPE = re.compile(rb"sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj-)?[A-Za-z0-9_-]{32,}|\b\d{8,10}:[A-Za-z0-9_-]{35}\b")

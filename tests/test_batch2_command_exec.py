@@ -133,7 +133,7 @@ def test_nv1_normal_names_ok():
 
 
 # --- L-6 ---------------------------------------------------------------------------
-@pytest.mark.parametrize("name", ["csrss", "winlogon.exe", "lsass", "explorer", "python", "pythonw.exe", "Altron"])
+@pytest.mark.parametrize("name", ["csrss", "winlogon.exe", "lsass", "explorer", "python", "pythonw.exe", "Ultron"])
 def test_l6_protected_names_refused(name):
     assert perm.protected_process_reason(name)
 
@@ -177,13 +177,13 @@ def test_l6_window_close_refuses_protected_owner(monkeypatch):
 
 
 @pytest.mark.parametrize("app", ["steam.exe", "notepad.exe", "whatsapp.exe", "chrome.exe"])
-def test_l6_user_app_child_of_altron_can_be_closed(monkeypatch, app):
+def test_l6_user_app_child_of_ultron_can_be_closed(monkeypatch, app):
     # Children are no longer in the protected pid set: user apps launched via app_open are closable.
     monkeypatch.setattr(perm, "_own_tree_pids", lambda: {1234})  # self + terminal ancestor only
     assert not perm.protected_process_reason(app, 5678)
 
 
-@pytest.mark.parametrize("helper", ["python.exe", "pythonw.exe", "py.exe", "piper.exe", "altron.exe"])
+@pytest.mark.parametrize("helper", ["python.exe", "pythonw.exe", "py.exe", "piper.exe", "ultron.exe"])
 def test_l6_child_helpers_and_self_still_refused(monkeypatch, helper):
     monkeypatch.setattr(perm, "_own_tree_pids", lambda: {1234, os.getpid()})
     assert perm.protected_process_reason(helper, 5678)  # e.g. Dynamic Island child
@@ -193,7 +193,7 @@ def test_l6_child_helpers_and_self_still_refused(monkeypatch, helper):
 
 # --- ancestor multi-window self-protection ------------------------------------------
 def _ancestor_setup(monkeypatch, windows, host=()):
-    """Code.exe (pid 1234) is Altron's ancestor and owns `windows` {hwnd: title}."""
+    """Code.exe (pid 1234) is Ultron's ancestor and owns `windows` {hwnd: title}."""
     import psutil
     monkeypatch.setattr(perm, "_own_tree_pids", lambda: {1234, os.getpid()})
     monkeypatch.setattr(psutil, "Process", lambda pid: MagicMock(name_=None, **{"name.return_value": "Code.exe"}))
@@ -212,7 +212,7 @@ def test_window_close_blocked_single_window_ancestor(monkeypatch):
     assert desktop._protected_window(1)
 
 
-def test_window_close_blocked_on_altron_own_window(monkeypatch):
+def test_window_close_blocked_on_ultron_own_window(monkeypatch):
     _ancestor_setup(monkeypatch, {1: "a", 2: "b"})
     monkeypatch.setattr(desktop, "_window_pid", lambda h: os.getpid())
     assert desktop._protected_window(1)

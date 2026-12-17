@@ -1,9 +1,9 @@
-"""PyInstaller packaging script for Altron (AI Desktop Assistant).
+"""PyInstaller packaging script for Ultron (AI Desktop Assistant).
 
 Bundles the official runtime: the headless ``main.py`` orchestrator plus the
 Flask HUD (``ui_server.py`` serving ``ui/``). The build runs as a console app
 so logs are visible and Ctrl+C shuts it down; the full log is also written to
-``~/.ai-desktop-assistant/altron.log``.
+``~/.ai-desktop-assistant/ultron.log``.
 
 Usage:
     python build_exe.py             # onedir bundle (recommended, fast startup)
@@ -137,7 +137,7 @@ def build() -> bool:
     args = [
         str(entry_point),
         f"--name={APP_NAME}",
-        "--windowed",  # console=False; logs go to altron.log
+        "--windowed",  # console=False; logs go to ultron.log
         f"--icon={root_dir / 'assets' / 'ultron.ico'}",
         f"--version-file={_write_version_file(build_dir)}",
         "--clean",

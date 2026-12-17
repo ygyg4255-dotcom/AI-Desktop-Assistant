@@ -193,7 +193,7 @@ def test_fired_reminder_is_not_restored_after_restart(tmp_path, clock):
 def test_overdue_reminder_fires_at_startup_marked_late(tmp_path, clock):
     path = tmp_path / "reminders.json"
     ReminderService(path, clock=clock).add("call mum", at(22, 40))
-    clock.t = at(22, 40) + 3600   # Altron was off for an hour
+    clock.t = at(22, 40) + 3600   # Ultron was off for an hour
     fired = []
     s = ReminderService(path, on_fire=fired.append, clock=clock)
     s.fire_due()
@@ -255,10 +255,10 @@ def test_fire_handler_speaks_logs_to_hud_and_sends_telegram(monkeypatch):
                                    run_async=False)(Reminder("a1", "drink water", time.time(), time.time()))
     chime.assert_called_once_with()
     tts.speak.assert_called_once_with("Reminder: drink water")
-    toast.assert_called_once_with("Altron reminder", "drink water")
+    toast.assert_called_once_with("Ultron reminder", "drink water")
     tg.assert_called_once()
     assert "drink water" in tg.call_args.args[0]
-    assert hud == [{"log_entry": "Altron: Reminder: drink water"}]
+    assert hud == [{"log_entry": "Ultron: Reminder: drink water"}]
 
 
 def test_fire_handler_stays_quiet_when_muted_but_still_logs(monkeypatch):

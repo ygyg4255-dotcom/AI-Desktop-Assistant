@@ -1,7 +1,7 @@
 """Native reminders / alarms: a small thread-safe scheduler persisted to ``reminders.json``.
 
 Reminders live in the runtime dir (``runtime_file``) so they survive restarts. A reminder
-that came due while Altron was off fires once at the next start, marked as late. The
+that came due while Ultron was off fires once at the next start, marked as late. The
 service only decides *when* to fire; what firing does (speak, HUD, Telegram) is the
 ``on_fire`` callback wired in ``main.py``. Each reminder fires at most once: it is removed
 and persisted *before* the callback runs.
@@ -232,7 +232,7 @@ class ReminderService:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stopping = False
-            self._thread = threading.Thread(target=self._loop, name="AltronReminders", daemon=True)
+            self._thread = threading.Thread(target=self._loop, name="UltronReminders", daemon=True)
             self._thread.start()
 
     def stop(self) -> None:
@@ -261,7 +261,7 @@ class ReminderService:
 
 
 def format_reminder_speech(rem: Reminder, now: Optional[float] = None) -> str:
-    """Text spoken/logged when a reminder fires; flags ones missed while Altron was off."""
+    """Text spoken/logged when a reminder fires; flags ones missed while Ultron was off."""
     now = time.time() if now is None else now
     if now - rem.due > LATE_GRACE_SECONDS:
         when = datetime.fromtimestamp(rem.due).strftime("%H:%M")

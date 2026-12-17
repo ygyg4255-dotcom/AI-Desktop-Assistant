@@ -1,4 +1,4 @@
-"""Thread-safe state helper for Altron HUD web interface with live hardware metrics."""
+"""Thread-safe state helper for Ultron HUD web interface with live hardware metrics."""
 import json
 import os
 import threading
@@ -149,7 +149,7 @@ def push_hud_toast(text: str) -> None:
     with _LOCK:
         prev = _STATE.get("toast") or {}
         _STATE["toast"] = {"id": int(prev.get("id", 0)) + 1, "text": redact_secrets(text).strip()[:300]}
-    update_hud_status(log_entry=f"Altron: {text}")
+    update_hud_status(log_entry=f"Ultron: {text}")
 
 
 def clear_hud_logs() -> None:

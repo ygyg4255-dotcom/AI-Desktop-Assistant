@@ -151,7 +151,7 @@ USAGE = {"input_tokens": 1000, "cache_creation_input_tokens": 2000, "cache_read_
 def test_record_and_cost(tmp_path):
     usage_tracker.record("claude-sonnet-5-5", USAGE)
     usage_tracker.record("claude-sonnet-5-5", USAGE)
-    data = json.loads((tmp_path / "altron-data" / "usage_stats.json").read_text())
+    data = json.loads((tmp_path / "ultron-data" / "usage_stats.json").read_text())
     row = data[date.today().isoformat()]["claude-sonnet-5-5"]
     assert row["calls"] == 2 and row["cache_read"] == 14000 and row["output"] == 1000
     one = (1000 * 3 + 2000 * 3.75 + 7000 * 0.3 + 500 * 15) / 1e6
@@ -190,4 +190,4 @@ def test_usage_summary_is_safe_tier_and_registered():
 def test_log_usage_records(tmp_path):
     from src.services.ai_client import log_usage
     log_usage(USAGE, "claude-haiku-5-5")
-    assert "claude-haiku-5-5" in json.loads((tmp_path / "altron-data" / "usage_stats.json").read_text())[date.today().isoformat()]
+    assert "claude-haiku-5-5" in json.loads((tmp_path / "ultron-data" / "usage_stats.json").read_text())[date.today().isoformat()]

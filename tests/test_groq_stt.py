@@ -72,13 +72,13 @@ def test_groq_success_sends_expected_request_and_skips_local(monkeypatch):
         seen.update(url=req.full_url, timeout=timeout, auth=req.get_header("Authorization"),
                     ctype=req.get_header("Content-type"), body=req.data,
                     ua=req.get_header("User-agent"))
-        return _Resp({"text": "  hello altron "})
+        return _Resp({"text": "  hello ultron "})
 
     monkeypatch.setattr(groq_stt.urllib.request, "urlopen", fake_urlopen)
     whisper = _FakeWhisper()
     listener = _listener(FAKE_KEY, whisper)
 
-    assert listener._transcribe(PCM, np.zeros(1600, dtype=np.float32)) == "hello altron"
+    assert listener._transcribe(PCM, np.zeros(1600, dtype=np.float32)) == "hello ultron"
     assert whisper.calls == 0
     assert seen["url"] == "https://api.groq.com/openai/v1/audio/transcriptions"
     assert seen["timeout"] <= 5.0
@@ -168,5 +168,5 @@ def test_gsk_redacted_from_log_message_and_traceback():
         raise RuntimeError(f"401 for {FAKE_KEY}")
     except RuntimeError:
         import sys
-        rec = logging.LogRecord("altron.t", logging.ERROR, __file__, 1, f"key={FAKE_KEY}", None, sys.exc_info())
+        rec = logging.LogRecord("ultron.t", logging.ERROR, __file__, 1, f"key={FAKE_KEY}", None, sys.exc_info())
     assert FAKE_KEY not in fmt.format(rec)

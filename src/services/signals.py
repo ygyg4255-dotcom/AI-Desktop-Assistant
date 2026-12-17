@@ -9,7 +9,7 @@ import logging
 import threading
 from typing import Any, Callable, List
 
-logger = logging.getLogger("altron.signals")
+logger = logging.getLogger("ultron.signals")
 
 
 class _BoundCallbacks:

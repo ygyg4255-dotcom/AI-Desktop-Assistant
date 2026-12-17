@@ -23,7 +23,7 @@ KINDS = ("reminder", "action")
 MAX_PENDING = 50
 MAX_TITLE = 200
 TICK_SECONDS = 5.0
-# An action this late (e.g. Altron was off) is NOT run: a shutdown firing hours late is a surprise.
+# An action this late (e.g. Ultron was off) is NOT run: a shutdown firing hours late is a surprise.
 ACTION_GRACE_SECONDS = 120.0
 LATE_NOTICE_SECONDS = 60.0
 
@@ -159,10 +159,10 @@ class SchedulerService:
             payload = json.loads(r["payload_json"])
             if r["kind"] == "reminder":
                 prefix = f"Reminder (missed at {r['run_at'][11:16]} UTC)" if late > LATE_NOTICE_SECONDS else "Reminder"
-                self._notify("Altron reminder", f"{prefix}: {r['title']}")
+                self._notify("Ultron reminder", f"{prefix}: {r['title']}")
             elif late > ACTION_GRACE_SECONDS:
                 self._finish(r["id"], "failed")
-                self._notify("Altron scheduled action", f"Skipped (missed while Altron was off): {r['title']}")
+                self._notify("Ultron scheduled action", f"Skipped (missed while Ultron was off): {r['title']}")
             else:
                 self._run_one_action(r["id"], r["title"], payload)
         return len(claimed)
@@ -183,14 +183,14 @@ class SchedulerService:
             ok, detail = False, str(err) or type(err).__name__
         if not ok:
             self._finish(task_id, "failed")
-        self._notify("Altron scheduled action", f"{'Done' if ok else 'Failed'}: {title} - {detail}")
+        self._notify("Ultron scheduled action", f"{'Done' if ok else 'Failed'}: {title} - {detail}")
 
     # -- thread ----------------------------------------------------------
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="AltronScheduler", daemon=True)
+        self._thread = threading.Thread(target=self._loop, name="UltronScheduler", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:

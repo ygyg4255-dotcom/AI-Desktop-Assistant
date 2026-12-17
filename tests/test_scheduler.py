@@ -90,7 +90,7 @@ def test_persists_across_restart_and_marks_missed(tmp_path):
     a.add("action", "late action", now[0] + 60, {"action_name": "power_control", "action_args": {"action": "lock"}})
     del a
     notes, runner = [], MagicMock()
-    now[0] += 7200  # Altron was off for two hours
+    now[0] += 7200  # Ultron was off for two hours
     b = SchedulerService(path, on_notify=lambda t, x: notes.append(x), run_action=runner, clock=lambda: now[0])
     assert len(b.list_pending()) == 3  # reloaded from disk
     b.fire_due()

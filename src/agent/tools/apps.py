@@ -242,7 +242,7 @@ def handle_app_close(params: Dict[str, Any], approved: bool = False) -> ToolResu
             # Exact match: substring "code" would also hit unrelated processes.
             procs = [p for p in psutil.process_iter(["pid", "name"]) if (p.info["name"] or "").lower() == exe]
 
-        for p in procs:  # hard refusal (no approval prompt): system-critical processes and Altron's own tree
+        for p in procs:  # hard refusal (no approval prompt): system-critical processes and Ultron's own tree
             pid = getattr(p, "pid", None) or p.info["pid"]
             reason = protected_process_reason(p.info["name"] if getattr(p, "info", None) else p.name(), pid)
             if reason:
@@ -394,7 +394,7 @@ def _steam_locate_add_to_cart() -> Optional[Dict[str, Any]]:
     from src.services.ai_client import AIClient
     from src.config.settings import DEFAULT_FAST_MODEL
 
-    with tempfile.TemporaryDirectory(prefix="altron_steam_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="ultron_steam_") as tmp:
         path = Path(tmp) / f"steam_cart_{int(time.time())}.png"
         ImageGrab.grab(all_screens=True).save(str(path), format="PNG")
         jpeg = compress_image_file(path)  # bytes; the PNG is removed with the temp dir

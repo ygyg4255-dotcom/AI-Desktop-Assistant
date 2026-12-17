@@ -24,8 +24,8 @@ SW_SHOW, HWND_TOPMOST, SWP_SHOWWINDOW = 5, -1, 0x40
 SWP_FLAGS = 0x1 | 0x2 | 0x4 | 0x10 | 0x20  # NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED
 _DISMISS_JS = """
 (function () {
-  if (window.__altronDismiss) return;
-  window.__altronDismiss = true;
+  if (window.__ultronDismiss) return;
+  window.__ultronDismiss = true;
   var hide = function () { if (window.pywebview) window.pywebview.api.dismiss(); };
   window.addEventListener('keydown', function (e) { if (e.key === 'Escape') hide(); });
   window.addEventListener('blur', hide);

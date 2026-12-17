@@ -1,15 +1,15 @@
-"""Central logging for Altron: console + rotating file, with secret redaction.
+"""Central logging for Ultron: console + rotating file, with secret redaction.
 
 Usage::
 
     from src.config.log import get_logger
-    logger = get_logger(__name__)          # -> "altron.<module>"
+    logger = get_logger(__name__)          # -> "ultron.<module>"
 
 The runtime entry points (main.py, ``python ui_server.py``) call
 ``setup_logging()`` once. Every handler it installs formats through
 ``RedactingFormatter``, so Telegram bot tokens, Anthropic and Groq API keys are
 stripped from messages *and* tracebacks before they reach the console or
-``~/.ai-desktop-assistant/altron.log`` (audit S6/S8). Without
+``~/.ai-desktop-assistant/ultron.log`` (audit S6/S8). Without
 ``setup_logging()`` (tests, library use) records propagate to the root logger
 as usual, so pytest's ``caplog`` sees them.
 """
@@ -24,8 +24,8 @@ from typing import Optional
 
 from src.config.paths import runtime_file
 
-ROOT_LOGGER = "altron"
-LOG_FILE_NAME = "altron.log"
+ROOT_LOGGER = "ultron"
+LOG_FILE_NAME = "ultron.log"
 LOG_FORMAT = "%(asctime)s %(levelname)-7s [%(name)s] %(message)s"
 MAX_LOG_BYTES = 1_000_000
 LOG_BACKUPS = 3
@@ -89,7 +89,7 @@ class RedactingFormatter(logging.Formatter):
 
 
 def get_logger(name: str) -> logging.Logger:
-    """Logger under the "altron" namespace ("src.services.x" -> "altron.src.services.x")."""
+    """Logger under the "ultron" namespace ("src.services.x" -> "ultron.src.services.x")."""
     if name == ROOT_LOGGER or name.startswith(ROOT_LOGGER + "."):
         return logging.getLogger(name)
     return logging.getLogger(f"{ROOT_LOGGER}.{name}")
@@ -101,7 +101,7 @@ def default_log_path() -> Path:
 
 def setup_logging(level: Optional[str] = None, log_file: Optional[Path] = None,
                   console: bool = True) -> Path:
-    """Install console + rotating-file handlers on the "altron" logger (idempotent).
+    """Install console + rotating-file handlers on the "ultron" logger (idempotent).
 
     ``level`` defaults to $ALTRON_LOG_LEVEL or INFO. Returns the log file path.
     """
@@ -118,7 +118,7 @@ def setup_logging(level: Optional[str] = None, log_file: Optional[Path] = None,
                 path, maxBytes=MAX_LOG_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8", delay=True)
             handlers.append(fh)
         except OSError as err:
-            sys.stderr.write(f"[Altron] File logging disabled ({type(err).__name__})\n")
+            sys.stderr.write(f"[Ultron] File logging disabled ({type(err).__name__})\n")
         if console and sys.stderr is not None:  # None in a windowed (console=False) exe
             stream = sys.stderr
             try:

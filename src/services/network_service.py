@@ -4,7 +4,7 @@ Security (audit S7): every command is an argument list run without a shell. The 
 scripts are constants with no interpolated user text. The only user-supplied value, a Wi-Fi
 SSID, must match a profile that already exists on this PC and is passed as a single argv item.
 
-Toggling an adapter normally needs an elevated (administrator) Altron. When it is refused,
+Toggling an adapter normally needs an elevated (administrator) Ultron. When it is refused,
 the error says so rather than failing silently.
 """
 import base64
@@ -26,7 +26,7 @@ from src.config.paths import runtime_file
 logger = get_logger(__name__)
 
 # Saved Wi-Fi passwords ({ssid: password}) live in the runtime dir, never in the project folder.
-# This is the one place Altron keeps a credential, and only for Wi-Fi networks the user names.
+# This is the one place Ultron keeps a credential, and only for Wi-Fi networks the user names.
 # Values are DPAPI-encrypted ("dpapi:<base64>"); old plaintext entries are migrated on the next write.
 VAULT_FILENAME = "wifi_vault.json"
 PASSWORD_MIN_CHARS = 8    # WPA2/WPA3 passphrase length limits
@@ -71,7 +71,7 @@ def _run(argv: List[str]) -> str:
     if proc.returncode != 0:
         detail = (proc.stderr or output or "").strip()[:300]
         if "access is denied" in detail.lower() or "requires elevation" in detail.lower():
-            raise NetworkError("Windows refused this change: Altron must run as administrator for it.")
+            raise NetworkError("Windows refused this change: Ultron must run as administrator for it.")
         raise NetworkError(detail or f"'{argv[0]}' failed with exit code {proc.returncode}.")
     return output
 
@@ -298,7 +298,7 @@ def _read_profile_password(name: str) -> str:
     if not password:
         raise NetworkError(
             f"Windows did not return a password for {name!r}. It may be an open network, "
-            "or Altron may need to run as administrator to read it."
+            "or Ultron may need to run as administrator to read it."
         )
     return password
 
@@ -383,7 +383,7 @@ def wifi_connect_new(ssid: str, password: Optional[str] = None) -> str:
                 f"No password is stored for {name!r}. Give the Wi-Fi password to connect to it."
             )
     xml = build_wpa2_profile_xml(name, key)
-    fd, tmp = tempfile.mkstemp(suffix=".xml", prefix="altron_wifi_")
+    fd, tmp = tempfile.mkstemp(suffix=".xml", prefix="ultron_wifi_")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(xml)

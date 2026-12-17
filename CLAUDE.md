@@ -1,7 +1,7 @@
-# Altron AI Desktop Assistant
+# Ultron AI Desktop Assistant
 
 ## Project Overview
-Altron is an autonomous Windows desktop assistant: a headless Python orchestrator with a
+Ultron is an autonomous Windows desktop assistant: a headless Python orchestrator with a
 local Flask "radar" HUD (shown in an embedded WebView2 popup opened from the island), always-on voice (wake word, VAD, faster-whisper STT,
 TTS), desktop/file/app automation tools behind a permission gate, and remote control plus
 approvals over Telegram. Chat and tools talk only to the Anthropic Claude API; an optional `GROQ_API_KEY` sends
@@ -14,7 +14,7 @@ recorded speech (STT only) to Groq Whisper.
   It must not import PySide6.
   When `DYNAMIC_ISLAND_ENABLED` is true (default), it also spawns `main.py --island <pid>` (frozen: `Altron.exe --island`):
   `src/ui/dynamic_island.py`, a PySide6 top-center notch with reactive eyes. One fixed 260x54 translucent canvas (geometry never set during animation); the black island is painted inside it: 150x36 at rest, spring-expanded (210x54, the single expanded size) on hover or on alert/done/error: eyes only, **no text is ever rendered in any state**, eyes centered and scaled with the animated island, 340 ms bezier collapse, min-show and hold timers (done 5 s, error 8 s), per-state bottom Alert Wash, `setMask` click-through. Eye colour: white idle, blue listening/thinking/executing, green done, amber alert, red error. Timers stop when settled (0% idle CPU). It runs in its own process. It follows
-  Altron by polling `status.json` (phase, toast, last log), exits when the parent pid dies and is terminated on shutdown.
+  Ultron by polling `status.json` (phase, toast, last log), exits when the parent pid dies and is terminated on shutdown.
   `src/ui/` also holds `hud_popup.py` (embedded WebView2 HUD popup, `main.py --hud-popup`; hidden from taskbar/Alt+Tab, dismissed by outside click) and `island_panel.py` (island-side popup launcher/toggle). There is no external-browser HUD launcher; the legacy PySide6 capsule UI was removed.
 - `ui_server.py`: Flask HUD server on `127.0.0.1:5000` (falls back to 5001), serving `ui/`
   and the JSON API (`/status`, `/config`, `/test_config`, `/command`, `/clear_logs`,
@@ -71,7 +71,7 @@ recorded speech (STT only) to Groq Whisper.
 Runtime state lives in `~/.ai-desktop-assistant/` (override with `ALTRON_DATA_DIR`), never in
 the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 `telegram_offset.json`, `telegram_ephemeral.json` (pending secret-message deletions, ids only), `conversation_history.json` (redacted, capped, reference-only),
-`assistant.db` and `altron.log` (rotating: 1 MB x 3). Use
+`assistant.db` and `ultron.log` (rotating: 1 MB x 3). Use
 `src.config.paths.runtime_file(name)` for new files.
 
 ## Logging
@@ -99,7 +99,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 - **S4 tiers:** SAFE (auto), CONDITIONAL (per-call `needs_approval_*` check, no blanket
   allow), DANGEROUS (always ask). New tools default to DANGEROUS. See the
   `permission-gate-review` skill. `telegram_send_file` and `claude_code_run` are CONDITIONAL
-  (sensitive paths, or outside a Desktop project, ask). `app_close` / `window_close` stay SAFE (`app_close` hard-refuses Altron and all ancestor PIDs; `window_close` also refuses an ancestor's only window and its host window, but may close unrelated sibling windows of a multi-window ancestor like VS Code): never
+  (sensitive paths, or outside a Desktop project, ask). `app_close` / `window_close` stay SAFE (`app_close` hard-refuses Ultron and all ancestor PIDs; `window_close` also refuses an ancestor's only window and its host window, but may close unrelated sibling windows of a multi-window ancestor like VS Code): never
   add an approval, PIN or confirmation loop to closing apps.
 - **PIN policy (3 categories):** only (1) shutdown/restart, (2) file move/delete and (3) app/program uninstall always ask
   (PIN when set). `gui_type`, `gui_hotkey`, `gui_click`, `system_info`, file read/create and app launch/close run directly.
@@ -127,7 +127,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **2171 passed** (fast suite, 2 slow tests deselected) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **2294 passed** (fast suite, 2 slow tests deselected) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

@@ -7,9 +7,9 @@ from src.agent.control_intents import (
 
 
 @pytest.mark.parametrize("text", [
-    "close yourself", "Close yourself.", "shut yourself down", "Shut down Altron!",
-    "please close yourself", "Altron, close yourself", "hey altron quit altron",
-    "Altron, shut down", "اغلق نفسك", "أغلق ألترون",
+    "close yourself", "Close yourself.", "shut yourself down", "Shut down Ultron!",
+    "please close yourself", "Ultron, close yourself", "hey ultron quit ultron",
+    "Ultron, shut down", "اغلق نفسك", "أغلق ألترون",
 ])
 def test_shutdown_phrases(text):
     assert match_control_intent(text) == SHUTDOWN
@@ -27,7 +27,7 @@ def test_other_control_phrases(text, expected):
 
 
 @pytest.mark.parametrize("text", [
-    "shut down",                       # could mean the PC: needs 'Altron' or 'yourself'
+    "shut down",                       # could mean the PC: needs 'Ultron' or 'yourself'
     "mute",                            # volume mute, handled by the local intent router
     "I'm sorry.", "Thank you.", "",    # typical Whisper noise hallucinations
     "stop listening to the radio and play jazz",
