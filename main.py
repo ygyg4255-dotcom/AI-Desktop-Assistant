@@ -56,6 +56,7 @@ from src.agent.approvals import (
 from src.config.health import check_config, lang_from_setting
 from src.services.battery_monitor import get_battery_monitor
 from src.services.lockdown_service import get_lockdown_service
+from src.services import usage_tracker
 from src.services.hud_status import init_hud_status, push_hud_toast, update_hud_status
 from src.services.voice_service import (
     TTSManager,
@@ -465,6 +466,7 @@ def main() -> None:
                         _reply_control(control_reply)
                         return
                     update_hud_status(state="Thinking", log_entry=f"Voice: {clean_text}")
+                    usage_tracker.mark_stt_done()
 
                     t_agent_start = time.perf_counter()
                     tts_init_time = 0.0

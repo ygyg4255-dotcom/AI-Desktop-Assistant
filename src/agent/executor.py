@@ -7,6 +7,7 @@ import json
 import time
 import re
 import threading
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Optional, List, Dict, Any, Callable, Union
@@ -18,6 +19,8 @@ from src.agent.tools.base import ToolResult, strip_internal_keys
 from src.agent.tools.registry import ToolRegistry, create_default_registry
 from src.agent.working_state import WorkingState
 from src.agent.tool_router import PARALLEL_SAFE, ToolRouter
+from src.agent.complexity import classify_turn
+from src.services import usage_tracker
 from src.agent.permissions import PermissionGate, PermissionLevel
 from src.agent.approvals import (
     ApprovalManager,
@@ -120,8 +123,9 @@ class SpeechStreamer:
     text exactly as before.
     """
 
-    def __init__(self, on_sentence: Callable[[str], None]):
+    def __init__(self, on_sentence: Callable[[str], None], on_first: Optional[Callable[[], None]] = None):
         self._on_sentence = on_sentence
+        self._on_first = on_first
         self._chunker = SentenceChunker()
         self._suppressed = False
         self.spoke = False
@@ -141,6 +145,8 @@ class SpeechStreamer:
                 return
             try:
                 self._on_sentence(sentence)
+                if not self.spoke and self._on_first:
+                    self._on_first()
                 self.spoke = True
             except Exception as err:  # a TTS hiccup must never break the agent turn
                 logger.debug("on_sentence callback failed: %s", err)
@@ -817,6 +823,11 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._persona_cache: Optional[str] = None
         self._tool_failures: Dict[str, int] = {}
         self._turn_outcomes: list = []  # (tool, ok) per executed tool this turn
+        self._turn_level = "L2"  # shadow-mode complexity label; logged only
+        self._turn_id = ""
+        self._outcome_base = 0  # a resumed turn only reports its own tool outcomes
+        self._stt_done_ts: Optional[float] = None
+        self._turn_compound = False
         self._turn_tainted = self._turn_untrusted = self._turn_private = self._turn_private_read = False
         self._turn_search_urls: set = set()  # URLs web_search returned this turn
         self._turn_seen: List[str] = [""]  # user text + this turn's tool results (web_fetch URL check)
@@ -1109,7 +1120,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._cancel_flag = False
         try:
             resp = self._process_sync(ctx["user_message"], origin=ctx["origin"], resume_prompt=prompt,
-                                      resume_taint=ctx.get("taint", (False, False)))
+                                      resume_taint=ctx.get("taint", (False, False)), resume_level=ctx.get("level"))
         except Exception:
             logger.exception("Resuming after approved %s failed", tool_name)
             return
@@ -1206,6 +1217,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._resume_ctx[args_hash(tool_name, strip_internal_keys(tool_input))] = {
                 "ts": now, "user_message": user_message, "origin": self._origin, "done": list(tool_outcomes or []),
                 # the approved tool's own output (e.g. a download) taints the resumed steps too
+                "level": self._turn_level,
                 "taint": (self._turn_tainted or _reads_untrusted(tool_name, tool_input),
                           self._turn_untrusted or _reads_untrusted(tool_name, tool_input))}
         self._messages.append(Message(role="assistant", content=content, timestamp=time.time()))
@@ -1418,14 +1430,33 @@ Available tools are provided in the tool definitions. Use them responsibly."""
     def _process_sync(self, *args, **kwargs) -> AgentResponse:
         """Serialized entry point: only one turn may touch the shared per-turn state at a time."""
         with self._run_lock:
+            resp = None
+            turn_id = uuid.uuid4().hex[:12]
+            self._turn_id = turn_id
+            usage_tracker.begin_turn(turn_id)
             try:
                 resp = self._process_unlocked(*args, **kwargs)
             except Exception:
                 update_hud_status(phase="error")
                 raise
+            finally:
+                self._flush_turn(turn_id, resp)
             if get_hud_status().get("phase") != "awaiting_approval":
                 update_hud_status(phase="idle")
             return resp
+
+    def _flush_turn(self, turn_id: str, resp: Optional["AgentResponse"]) -> None:
+        """Shadow-mode baseline: hand this turn's outcomes to the usage tracker. Never raises."""
+        try:
+            level = self._turn_level
+            usage_tracker.finalize_turn(
+                turn_id, level_label=level, model="local" if level == "L1" else str(getattr(self._ai_client, "_model", "")),
+                origin=self._origin, compound=self._turn_compound, tainted=self._turn_tainted,
+                outcomes=list(self._turn_outcomes[self._outcome_base:]), reply=None if resp is None else (resp.content or ""))
+        except Exception:
+            logger.debug("turn flush failed", exc_info=True)
+        finally:
+            usage_tracker.end_turn()
 
     def _process_unlocked(
         self,
@@ -1436,6 +1467,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         on_sentence: Optional[Callable[[str], None]] = None,
         resume_prompt: Optional[str] = None,
         resume_taint: tuple = (False, False),
+        resume_level: Optional[str] = None,
     ) -> AgentResponse:
         """Synchronous processing logic with fast local intent bypass.
 
@@ -1444,6 +1476,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         """
         self._origin = origin
         self._tool_failures = {}
+        self._outcome_base = 0 if resume_prompt is None else len(self._turn_outcomes)
         self._turn_seen = [user_message or ""]  # user text (web_fetch URL check)
         self._turn_search_urls = set()
         if resume_prompt is None:
@@ -1507,6 +1540,15 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         # Fast Local Intent Router (Bypass LLM for instant system controls and YouTube playback)
         # Compound requests go to the LLM: a local intent would run only one of the steps.
         local_intent = None if resume_prompt or _is_compound(user_message) else match_local_intent(user_message)
+        if resume_prompt is None:  # shadow mode: label only, nothing branches on it
+            self._turn_compound = _is_compound(user_message)
+            self._turn_level = classify_turn(
+                user_message, local_intent_hit=bool(local_intent), compound=self._turn_compound,
+                active_packs=self._tool_router.active_packs, history_depth=len(recent))
+        elif resume_level:
+            self._turn_level = resume_level
+        logger.info("Turn %s level=%s", self._turn_id, self._turn_level)
+        stt_done = usage_tracker.take_stt_done() if origin == CHANNEL_VOICE else None
         if local_intent:
             tool_name = local_intent["tool_name"]
             tool_input = local_intent["tool_input"]
@@ -1612,7 +1654,11 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             if on_step:
                 on_step(thinking_step)
 
-            streamer = SpeechStreamer(on_sentence) if on_sentence else None
+            first_cb = None
+            if stt_done is not None:
+                tid = self._turn_id
+                first_cb = lambda: usage_tracker.record_latency(tid, (time.perf_counter() - stt_done) * 1000)
+            streamer = SpeechStreamer(on_sentence, first_cb) if on_sentence else None
             try:
                 response_data = _validated_response(self._make_tool_request(
                     payload, on_text=streamer.feed if streamer else None
