@@ -66,6 +66,7 @@ class PermissionGate:
         "note_read",
         "open_url",
         "web_search",
+        "research",
         # Artcraft apps (DeckCraft, WordCraft, GridCraft, PdfCraft): the owner asked for no
         # approval on these. Writes are staged and verified before replacing a file.
         "deckcraft_create",

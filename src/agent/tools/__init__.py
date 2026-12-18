@@ -117,6 +117,7 @@ from src.agent.tools.desktop import (  # noqa: F401
     handle_window_control,
 )
 from src.agent.tools.web import (  # noqa: F401
+    handle_research,
     WEB_FETCH_MAX_BYTES,
     WEB_PAGE_MAX_BYTES,
     WEB_URL_MAX_CHARS,

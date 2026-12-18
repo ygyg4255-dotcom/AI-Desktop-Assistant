@@ -14,7 +14,7 @@ from src.config.settings import get_config_value
 # Fixed order: pack order and tool order inside a pack are part of the cached prefix.
 PACKS: Dict[str, tuple] = {
     "browser": ("browser_list_tabs", "browser_read_page", "browser_open_url",
-                "browser_switch_tab", "browser_close_tab", "browser_video_control"),
+                "browser_switch_tab", "browser_close_tab", "research", "browser_video_control"),
     "email_messaging": ("gmail_list_messages", "gmail_read_message", "gmail_send_email",
                         "gmail_archive", "gmail_mark_read", "gmail_star", "gmail_trash", "whatsapp_send", "whatsapp_read", "send_to_telegram", "telegram_send_file"),
     "office_docs": ("deckcraft_create", "deckcraft_read", "deckcraft_edit",
@@ -28,7 +28,7 @@ PACKS: Dict[str, tuple] = {
 }
 
 _KEYWORDS = {
-    "browser": r"\b(brave|browser|tabs?|url|website|https?|www|youtube|videos?)\b|متصفح|تبويب|تبويبة|علامة تبويب|يوتيوب|فيديو|دقيقة|ثانية",
+    "browser": r"\b(brave|browser|tabs?|url|website|https?|www|youtube|videos?|research)\b|متصفح|تبويب|تبويبة|علامة تبويب|يوتيوب|فيديو|دقيقة|ثانية",
     "email_messaging": r"\b(gmail|e-?mail|inbox|whatsapp|telegram)\b|بريد|إيميل|ايميل|واتس|تيليجرام|تلغرام",
     "office_docs": r"\b(word|excel|powerpoint|pdf|docx|xlsx|pptx|spreadsheet|slides?)\b|ورد|اكسل|إكسل|بوربوينت",
     "gaming_media": r"\b(steam|spotify|youtube|game|games)\b|لعبة|ألعاب|العاب|ستيم|مكتبة|سبوتيفاي|يوتيوب",
@@ -42,7 +42,7 @@ _PACKED = {n for names in PACKS.values() for n in names}
 # their clients (httplib2, Playwright) are not thread-safe.
 PARALLEL_SAFE = frozenset({
     "file_search", "file_list", "process_list", "system_info", "usage_summary", "web_fetch",
-    "web_search", "list_reminders", "list_scheduled_tasks", "todo_list", "note_list", "note_read",
+    "web_search", "research", "list_reminders", "list_scheduled_tasks", "todo_list", "note_list", "note_read",
     "steam_list_installed", "steam_search_store", "steam_library",
     "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read",
 })

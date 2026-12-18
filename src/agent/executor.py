@@ -195,7 +195,7 @@ class PermissionRequest:
 # Tools whose output is attacker-controllable text (email, web pages, browser tabs, files, documents, notes,
 # screen, camera, clipboard). After one runs, any non-exempt SAFE/CONDITIONAL tool asks for approval for the
 # rest of the turn (prompt-injection guard), and the result reaches the model wrapped as untrusted data.
-_UNTRUSTED_SOURCE_RE = re.compile(r"^(?:gmail_(?:list|read)|browser_(?:read_page|list_tabs)|web_fetch|web_search|whatsapp_read"
+_UNTRUSTED_SOURCE_RE = re.compile(r"^(?:gmail_(?:list|read)|browser_(?:read_page|list_tabs)|web_fetch|web_search|research|whatsapp_read"
                                   r"|youtube_play_and_summarize"  # transcript/description is third-party text
                                   r"|file_read|note_read|clipboard_manager|capture_and_inspect_screen|capture_camera"
                                   r"|(?:word|deck|grid|pdf)craft_read|steam_search_store"
@@ -215,7 +215,7 @@ _TERMINAL_NET_RE = re.compile(r"https?://|\b(?:curl|wget|iwr|irm|invoke-webreque
 TAINT_EXEMPT_TOOLS = frozenset({
     # harmless reads (no side effects) and closing apps (the owner asked for no approval there)
     "file_search", "file_list", "file_read", "process_list", "usage_summary", "load_tool_pack", "system_info",
-    "web_fetch", "web_search", "gmail_list_messages", "gmail_read_message", "browser_list_tabs", "browser_read_page",
+    "web_fetch", "web_search", "research", "gmail_list_messages", "gmail_read_message", "browser_list_tabs", "browser_read_page",
     "todo_list", "note_list", "note_read", "list_reminders", "list_scheduled_tasks", "steam_list_installed",
     "steam_library", "steam_search_store", "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read",
     "app_close", "window_close",
