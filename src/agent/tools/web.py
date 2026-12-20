@@ -331,9 +331,9 @@ def _research_llm(system: str, user: str) -> str:
     if not key:
         raise RuntimeError("no API key")
     client = AIClient(api_key=key, model=get_config_value("AI_FAST_MODEL", default=DEFAULT_FAST_MODEL),
-                      max_tokens=900, timeout=30.0)
+                      max_tokens=1500, timeout=30.0)
     resp = client.make_tool_request(
-        {"max_tokens": 900, "system": system, "messages": [{"role": "user", "content": user}]}, max_attempts=1)
+        {"max_tokens": 1500, "system": system, "messages": [{"role": "user", "content": user}]}, max_attempts=1)
     return "".join(b.get("text", "") for b in resp.get("content", []) if isinstance(b, dict))
 
 

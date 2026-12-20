@@ -69,11 +69,15 @@ class ToolRouter:
             self._active.add(pack)
         return True
 
+    @staticmethod
+    def matched_packs(user_message: str) -> List[str]:
+        """Packs this message alone matches (no sticky state); used for turn classification."""
+        return [p for p, rx in _KEYWORD_RES.items() if rx.search(user_message or "")]
+
     def observe(self, user_message: str) -> None:
         """Pre-activate every pack whose keywords appear in the user's message."""
-        for pack, rx in _KEYWORD_RES.items():
-            if rx.search(user_message or ""):
-                self.activate(pack)
+        for pack in self.matched_packs(user_message):
+            self.activate(pack)
 
     def reset(self) -> None:
         with self._lock:

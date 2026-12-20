@@ -5,6 +5,7 @@ injected-or-lazy and fail open: a broken camera still yields a text alert, and n
 may crash the monitor thread.
 """
 import ctypes
+import os
 import threading
 import time
 from datetime import datetime
@@ -148,6 +149,14 @@ class LockdownService:
                 sent = _send_text(caption + ("" if photo else " (no camera snapshot)"))
         except Exception as err:
             logger.warning("Lockdown Telegram alert failed: %s", err)
+        finally:
+            if photo:  # N-25: the intruder snapshot must not linger on disk
+                try:
+                    os.remove(photo)
+                except FileNotFoundError:
+                    pass
+                except OSError as err:
+                    logger.warning("Lockdown snapshot cleanup failed: %s", err)
         if sent:
             self.alerts_sent += 1
         if self.speak:

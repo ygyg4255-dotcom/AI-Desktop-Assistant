@@ -159,6 +159,10 @@ def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") ->
                 }.get(str(a.get("action")), "Control the phone")
     if tool_name == "lockdown_mode":
         return "Turn off Lockdown (guard) mode"
+    if tool_name in ("remember", "update_user_profile"):  # N-24: show what would be saved (redacted, one line, <=200 chars)
+        text = redact_secrets(_clean(a.get("text")))
+        kind = "profile (replaces all)" if a.get("replace") else (_clean(a.get("kind"), 10) or "fact") if tool_name == "remember" else "profile"
+        return f"Save to memory ({kind}): {text[:200]}{'…' if len(text) > 200 else ''}"
     if tool_name == "gmail_send_email":
         body = str(a.get("body") or "")
         body = "".join(c for c in body if unicodedata.category(c) != "Cf")

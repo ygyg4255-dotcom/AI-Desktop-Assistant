@@ -39,6 +39,10 @@ class ModelRouter:
     def __getattr__(self, name):  # only called for attributes not defined here
         return getattr(self._anthropic, name)
 
+    @property
+    def active_model(self) -> str:
+        return self._client()._model
+
     def _client(self):
         return self._compat or self._anthropic
 

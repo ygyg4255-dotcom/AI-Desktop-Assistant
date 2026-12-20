@@ -38,3 +38,21 @@ def test_compound_true(msg):
 def test_compound_false(msg):
     from src.agent.executor import _is_compound
     assert not _is_compound(msg)
+
+
+def test_sticky_packs_do_not_inflate_simple_turn():
+    from src.agent.tool_router import ToolRouter
+    r = ToolRouter(None)
+    r.observe("open the browser tab and write code")
+    assert {"browser", "dev_coding"} <= set(r.active_packs)  # sticky payload unchanged
+    q = "ما هي عاصمة اليابان؟"
+    assert classify_turn(q, active_packs=r.matched_packs(q)) == "L2"
+    r.observe(q)
+    assert {"browser", "dev_coding"} <= set(r.active_packs)
+
+
+def test_current_turn_packs_still_escalate():
+    from src.agent.tool_router import ToolRouter
+    m = ToolRouter.matched_packs("open a browser tab and send a gmail")
+    assert len(m) >= 2 and classify_turn("x", active_packs=m) == "L3"
+    assert classify_turn("x", active_packs=ToolRouter.matched_packs("write code")) == "L3"

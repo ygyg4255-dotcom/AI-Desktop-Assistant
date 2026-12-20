@@ -1457,9 +1457,14 @@ Available tools are provided in the tool definitions. Use them responsibly."""
     def _auto_route_on() -> bool:
         return get_config_value("ALTRON_AUTO_ROUTE", default="false").strip().lower() in ("1", "true", "yes", "on")
 
+    def _client_model(self) -> str:
+        """Model the active provider really serves (the router delegates ``_model`` to Anthropic)."""
+        m = getattr(self._ai_client, "active_model", None)
+        return m if isinstance(m, str) and m else str(getattr(self._ai_client, "_model", ""))
+
     def _pick_model(self, level: str) -> str:
         """Model for this turn, chosen once. Off, non-Anthropic or L1: the client's configured model, state untouched."""
-        base = self._ai_client._model
+        base = self._client_model()
         if level == "L1" or not self._auto_route_on() or getattr(self._ai_client, "provider", "") != "anthropic":
             return base
         manual = getattr(self._ai_client, "manual_model", None)
@@ -1485,7 +1490,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         try:
             level = self._turn_level
             usage_tracker.finalize_turn(
-                turn_id, level_label=level, model="local" if level == "L1" else (self._turn_model or str(getattr(self._ai_client, "_model", ""))),
+                turn_id, level_label=level, model="local" if level == "L1" else (self._turn_model or self._client_model()),
                 origin=self._origin, compound=self._turn_compound, tainted=self._turn_tainted,
                 outcomes=list(self._turn_outcomes[self._outcome_base:]), reply=None if resp is None else (resp.content or ""))
         except Exception:
@@ -1572,7 +1577,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._turn_compound = _is_compound(user_message)
             self._turn_level = classify_turn(
                 user_message, local_intent_hit=bool(local_intent), compound=self._turn_compound,
-                active_packs=self._tool_router.active_packs)
+                active_packs=self._tool_router.matched_packs(user_message))
         elif resume_level:
             self._turn_level = resume_level
         logger.info("Turn %s level=%s", self._turn_id, self._turn_level)
@@ -1624,6 +1629,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 final_content = confirmation if result.success else f"Action failed: {result.error}"
 
             final_content = sanitize_final_reply(final_content, user_message)
+            if stt_done is not None:  # L1 never reaches the SpeechStreamer: the local reply is the first spoken output
+                usage_tracker.record_latency(self._turn_id, (time.perf_counter() - stt_done) * 1000)
 
             assistant_msg = Message(role="assistant", content=final_content, timestamp=time.time())
             self._messages.append(assistant_msg)
@@ -1646,7 +1653,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             )
 
         # Chosen once per turn; a resumed turn finishes on the model that started it.
-        turn_model = self._turn_model = resume_model or (self._ai_client._model if resume_prompt else self._pick_model(self._turn_level))
+        turn_model = self._turn_model = resume_model or (self._client_model() if resume_prompt else self._pick_model(self._turn_level))
         iteration = 0
         final_content = ""
         last_tool_name = ""

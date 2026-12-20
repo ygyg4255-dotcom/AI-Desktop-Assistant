@@ -551,3 +551,16 @@ def test_listener_keeps_processing_while_request_pending(agent, danger, monkeypa
     answers = [p["text"] for m, p in api.calls if m == "answerCallbackQuery"]
     assert answers == ["غير مصرح لك.", "تمت الموافقة — جارٍ التنفيذ.", "تمت معالجة هذا الطلب مسبقاً."]
     assert worker._offset == 6
+
+
+from src.agent.approvals import describe_action  # noqa: E402
+
+
+def test_describe_remember_shows_content():
+    out = describe_action("remember", {"text": "my sk-ant-" + "a" * 30 + " key\nline2", "kind": "pref"})
+    assert out.startswith("Save to memory (pref): ") and "sk-ant-" + "a" * 30 not in out and "\n" not in out
+
+
+def test_describe_profile_truncates_and_flags_replace():
+    out = describe_action("update_user_profile", {"text": "x" * 500, "replace": True})
+    assert "replaces all" in out and out.endswith("\u2026") and len(out) < 260
