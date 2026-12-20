@@ -22,7 +22,11 @@ recorded speech (STT only) to Groq Whisper.
 - `src/agent/`: `executor.py` (agent loop), `tools/` (tool package, see below),
   `permissions.py` (tiers), `approvals.py` (out-of-band approvals), `memory.py`
   (conversation memory), `history.py` (reference-only cross-session history),
-  `control_intents.py` (strict whole-utterance shutdown / mute / forget commands). Key points:
+  `control_intents.py` (strict whole-utterance shutdown / mute / forget commands),
+  `complexity.py` (`classify_turn()`: pure, deterministic, zero-LLM **shadow** classifier; L1 = a local
+  intent hit, L3 = compound, 2+ active tool packs or `dev_coding`, a URL/attachment, research verbs
+  in English or Arabic, or history deeper than 16 messages; L2 otherwise. The executor labels every new
+  turn (`Turn <id> level=Lx` at INFO; a resumed turn keeps its level) and records it; nothing branches on it). Key points:
   `approvals.py` also holds `describe_action()` (plain-language previews used by HUD and Telegram,
   no raw args in Telegram) and the optional PIN flow (`pin_required`, `verify_pin_and_approve`,
   rate limit and lockout). `files.py` has `file_list` (SAFE), Recycle Bin `file_delete`
@@ -31,11 +35,16 @@ recorded speech (STT only) to Groq Whisper.
   `executor.py` runs compound requests to completion (local-intent bypass disabled for them) and
   resumes the remaining steps after an approval (resume-completion callback wired in `main.py`).
 - `src/agent/tools/` (was `tools.py`): `base.py` (`Tool`, `ToolResult`, `ToolCategory`, `ToolParameter`,
-  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 93 tools,
+  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 103 tools,
   `create_default_registry()`: every tool, schema and tier), and domain modules: `files.py` (file tools,
   terminal, `code_edit`), `apps.py` (app open/close, Claude Code, Steam), `system.py` (system info, battery,
   power, network/Wi-Fi, `remember`), `desktop.py` (windows, GUI automation, clipboard), `web.py` (SSRF-safe
-  fetch, search, browser CDP tabs), `media.py` (YouTube, media keys, screen capture, camera), `comms.py`
+  fetch, search, browser CDP tabs, and the SAFE `research` sub-agent tool: `web_search` for 5 results, SSRF-safe
+  `web_fetch` of up to `max_sources` pages (1-5, default 3, 3000 chars each), then one isolated tool-less call to the
+  fast model with no history that must return strict JSON `{summary, claims, sources}`; claims may only cite URLs
+  actually fetched, raw page text never leaves the tool, a bad or missing reply returns the sources only, and the
+  result taints the turn like `web_search`. **It always calls Anthropic** (`AIClient`, `AI_FAST_MODEL`, the
+  Anthropic key), even when `ModelRouter` has switched chat to another provider), `media.py` (YouTube, media keys, screen capture, camera), `comms.py`
   (Telegram, Gmail, WhatsApp; Gmail inbox tools `gmail_archive`/`gmail_mark_read`/`gmail_star` are SAFE but not taint-exempt, `gmail_trash` is DANGEROUS, no permanent delete and no mute: the API has none; OAuth scope `gmail.modify`), `productivity.py` (reminders, scheduler, to-dos, notes), `artcraft.py`.
   `__init__.py` re-exports every name, so `from src.agent.tools import X` still works, but it refuses
   assignment: **tests must patch the submodule that uses a name** (`monkeypatch.setattr(tools.system,
@@ -53,7 +62,7 @@ recorded speech (STT only) to Groq Whisper.
   `sendChatAction` has a 3 s timeout and is skipped while another is in flight; `sendMessage`
   uses a 10 s timeout with 2 retries (0.5 s, 1.5 s) on timeout/`URLError`; `getUpdates` long-polls 10 s with a 15 s socket timeout), `hud_status.py`
   (in-memory HUD state, flushed atomically to `status.json`), `signals.py` (Qt-free
-  `CallbackSignal`), `service_health.py` (HUD `phase`/`approval`/`services` payload: AI, camera, Gmail, Telegram), `battery_monitor.py` (one-shot `battery_alert` tool: below/above thresholds, daemon thread polls psutil every 45 s only while an alert exists, notifies via Telegram + HUD toast; started lazily, stopped in `main.py` shutdown), `web_search_service.py` (`web_search` tool via the `ddgs` package over plain HTTP, no browser; its results mark the turn untrusted), plus desktop icon and OmniRoute helpers.
+  `CallbackSignal`), `service_health.py` (HUD `phase`/`approval`/`services` payload: AI, camera, Gmail, Telegram), `battery_monitor.py` (one-shot `battery_alert` tool: below/above thresholds, daemon thread polls psutil every 45 s only while an alert exists, notifies via Telegram + HUD toast; started lazily, stopped in `main.py` shutdown), `web_search_service.py` (`web_search` tool via the `ddgs` package over plain HTTP, no browser; its results mark the turn untrusted), `usage_tracker.py` (Anthropic token and estimated USD cost per day and model in runtime `usage_stats.json`, fed by `AIClient` on every call; atomic writes, never raises; `ALTRON_DAILY_BUDGET_USD` logs a once-a-day budget warning; the `usage_summary` tool reads it. It also keeps a **per-turn record**: the executor calls `begin_turn` / `finalize_turn` around each turn, storing level label, model (`local` for L1), origin, compound/tainted flags, tokens, cost, tool successes/failures, first-try recovery, an "unnecessary escalation" flag (L2/L3 turn with at most one tool call, no failure and a reply of 180 chars or less) and voice latency (STT done to first spoken sentence); capped at the last 2000 turns. `summarize_turns(days)` returns the 6 baseline KPIs), plus desktop icon and OmniRoute helpers.
 - `src/security/`: `pin.py` (PBKDF2 approval PIN hash/verify; `python -m src.security.pin`).
 - `src/config/`: `version.py` (`__version__ = "1.0.0"`, the only place the release version is set; read by settings, the startup log, `/status` and `build_exe.py`), `health.py` (bilingual en/ar startup diagnostics, `check_config`; never returns secrets), `settings.py` (configuration), `paths.py` (runtime dir, `get_known_folder()`: the one OneDrive-aware resolver for Desktop/Documents/Downloads/Pictures/Music/Videos, used by every file tool via `tools.resolve_user_path`), `log.py`
   (logging).
@@ -70,7 +79,7 @@ recorded speech (STT only) to Groq Whisper.
 ## Runtime directory
 Runtime state lives in `~/.ai-desktop-assistant/` (override with `ALTRON_DATA_DIR`), never in
 the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
-`telegram_offset.json`, `telegram_ephemeral.json` (pending secret-message deletions, ids only), `conversation_history.json` (redacted, capped, reference-only),
+`telegram_offset.json`, `telegram_ephemeral.json` (pending secret-message deletions, ids only), `conversation_history.json` (redacted, capped, reference-only), `usage_stats.json` (daily token/cost totals and per-turn records),
 `assistant.db` and `ultron.log` (rotating: 1 MB x 3). Use
 `src.config.paths.runtime_file(name)` for new files.
 
@@ -90,7 +99,8 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 - **S2 JSON-only, allow-listed providers:** `AIClient` stays hard-coded to `api.anthropic.com`
   (prompt caching). `ModelRouter` can switch live to openai/gemini/ollama/custom through
   `src/services/openai_compat.py`: fixed endpoints for openai/gemini, Ollama loopback only,
-  custom `https://` or loopback `http://`; keys stay per provider (`PROVIDER_ENV`). State-changing endpoints require
+  custom `https://` or loopback `http://`; keys stay per provider (`PROVIDER_ENV`). The `research` tool's
+  summarizer is the exception to live switching: it always goes to `api.anthropic.com` via `AIClient`. State-changing endpoints require
   `Content-Type: application/json`. Config values cannot contain line breaks. The only
   other host is `api.groq.com`, hard-coded in `groq_stt.py` and used solely for audio
   transcription (never chat, never configurable).
@@ -127,7 +137,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **2294 passed** (fast suite, 2 slow tests deselected) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **2408 passed** (fast suite, 0 slow tests deselected, run 2026-12-20) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

@@ -4,6 +4,23 @@ All notable changes to Altron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Added (2026-12-18: complexity classifier, turn KPIs, research tool)
+- **Shadow complexity classifier** (`src/agent/complexity.py`): every new turn is labelled L1 (local intent),
+  L2 (default) or L3 (compound, 2+ tool packs or the coding pack, a URL or attachment, research verbs in English
+  or Arabic, or a thread deeper than 16 messages). Pure and deterministic, no model call. The label is logged
+  (`Turn <id> level=Lx`) and recorded only; nothing acts on it yet.
+- **Per-turn cost and latency tracker** (`src/services/usage_tracker.py`): alongside the daily per-model totals,
+  each turn now appends a record to `usage_stats.json` (level, model, origin, tokens, estimated cost, tool
+  successes and failures, first-try recovery, unnecessary-escalation flag, and voice latency from end of speech
+  recognition to the first spoken sentence), capped at the last 2000 turns. `summarize_turns(days)` reports the
+  6 baseline KPIs. Tracking never raises into a reply.
+- **`research` tool** (`src/agent/tools/web.py`): one call searches, fetches up to 5 pages (default 3) through
+  the SSRF-safe fetcher and summarizes them in an isolated, tool-less, history-free fast-model sub-call that must
+  return JSON with a summary, claims and sources. Claims may cite only fetched URLs, raw page text never reaches
+  the main model, and the result taints the turn. SAFE tier, in the `browser` tool pack. **It always calls
+  Anthropic**, even when chat has been switched to another provider.
+- Tests: 2408 passing.
+
 ### Fixed (window_close self-protection)
 - `window_close` may now close unrelated sibling windows of a multi-window ancestor app (e.g. a "Welcome" VS Code
   window). Still refused: Altron's own windows, an ancestor's only window, and the ancestor's host window (Altron's
