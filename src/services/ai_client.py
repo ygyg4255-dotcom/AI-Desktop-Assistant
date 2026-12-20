@@ -239,6 +239,7 @@ class AIClient:
         # existing callers but are ignored: requests always go to Anthropic.
         self._api_key = api_key or ""
         self._model = self._normalize_model(model)
+        self.manual_model: Optional[str] = None  # set by set_active_model; pins the model over auto-routing
         self._max_tokens = max_tokens
         self._timeout = timeout
         self._status = ConnectionStatus.DISCONNECTED
@@ -260,6 +261,7 @@ class AIClient:
         """Update model / API key at runtime. provider and base_url are ignored."""
         if model is not None:
             self._model = self._normalize_model(model)
+            self.manual_model = None  # a config change replaces any manual pin
         if api_key is not None:
             self._api_key = api_key.strip()
 
@@ -302,7 +304,7 @@ class AIClient:
         """Execute a (tool-enabled) Messages API request."""
         self._cancel_flag = False
         req_payload = apply_prompt_caching(payload)
-        req_payload["model"] = self._model
+        req_payload["model"] = payload.get("model") or self._model  # per-turn model routing
         return self._dispatch_http_json(
             self._get_endpoint_url(), self._get_headers(), req_payload, max_attempts, backoff
         )
@@ -322,7 +324,7 @@ class AIClient:
         """
         self._cancel_flag = False
         req_payload = apply_prompt_caching(payload)
-        req_payload["model"] = self._model
+        req_payload["model"] = payload.get("model") or self._model  # per-turn model routing
         req_payload["stream"] = True
         headers = dict(self._get_headers())
         headers["Accept"] = "text/event-stream"
@@ -345,7 +347,7 @@ class AIClient:
                     parsed = parse_sse_stream(resp, _counted, lambda: self._cancel_flag)
                 self._status = ConnectionStatus.CONNECTED
                 self._last_error = None
-                log_usage(parsed.get("usage"), self._model)
+                log_usage(parsed.get("usage"), req_payload["model"])
                 return parsed
             except urllib.error.HTTPError as e:
                 self._status = ConnectionStatus.ERROR
@@ -398,7 +400,7 @@ class AIClient:
                     parsed = json.loads(resp.read().decode("utf-8"))
                     self._status = ConnectionStatus.CONNECTED
                     self._last_error = None
-                    log_usage(parsed.get("usage") if isinstance(parsed, dict) else None, self._model)
+                    log_usage(parsed.get("usage") if isinstance(parsed, dict) else None, payload.get("model") or self._model)
                     return parsed
 
             except urllib.error.HTTPError as e:

@@ -120,6 +120,11 @@ def test_window_keeps_twenty_and_archive_keeps_all(tmp_path, monkeypatch):
 
 
 def test_active_model_line_follows_set_active_model(tmp_path, monkeypatch):
+    from src.agent import executor as executor_mod
+    real_get = executor_mod.get_config_value
+    # auto-routing moves the model line out of the system prompt; keep it off whatever .env says
+    monkeypatch.setattr(executor_mod, "get_config_value",
+                        lambda *keys, **k: "false" if keys[:1] == ("ALTRON_AUTO_ROUTE",) else real_get(*keys, **k))
     ex, ai = make_agent(tmp_path, monkeypatch)
     client = StubClient()
     ex._ai_client = client

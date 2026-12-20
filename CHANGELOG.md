@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Altron. The version lives in one place: `src/config/version.py`.
+All notable changes to Ultron. The version lives in one place: `src/config/version.py`.
 
 ## [Unreleased]
 
@@ -19,11 +19,11 @@ All notable changes to Altron. The version lives in one place: `src/config/versi
   return JSON with a summary, claims and sources. Claims may cite only fetched URLs, raw page text never reaches
   the main model, and the result taints the turn. SAFE tier, in the `browser` tool pack. **It always calls
   Anthropic**, even when chat has been switched to another provider.
-- Tests: 2408 passing.
+- Tests: 2423 passing.
 
 ### Fixed (window_close self-protection)
 - `window_close` may now close unrelated sibling windows of a multi-window ancestor app (e.g. a "Welcome" VS Code
-  window). Still refused: Altron's own windows, an ancestor's only window, and the ancestor's host window (Altron's
+  window). Still refused: Ultron's own windows, an ancestor's only window, and the ancestor's host window (Ultron's
   console, the foreground window, or one titled with the workspace folder). `app_close` still blocks every ancestor PID.
 - Tests: 2025 passing (5 new in `tests/test_batch2_command_exec.py`).
 
@@ -41,8 +41,8 @@ All notable changes to Altron. The version lives in one place: `src/config/versi
   zero-width characters and show the head and tail of long commands; email approval cards sanitize
   To and Subject; SSRF and redaction gaps are closed (Basic-auth and quoted inline credentials).
 - Browser tabs: private tabs are refused before activation; search-result URLs may be fetched.
-- `app_close` can close apps Altron launched. Altron's own helpers (python, py, piper, altron) stay
-  protected by name, so an unrelated `python.exe` can no longer be closed through Altron.
+- `app_close` can close apps Ultron launched. Ultron's own helpers (python, py, piper, altron) stay
+  protected by name, so an unrelated `python.exe` can no longer be closed through Ultron.
 
 ### HUD
 - Dynamic Island rebuilt on one fixed 260x54 translucent canvas (the window never resizes while
@@ -100,7 +100,7 @@ First stable release. It rolls up the stability work in Stages 1 to 5 and the P1
   preview.
 - Service health (AI, camera, Gmail, Telegram) is shown live.
 - First-run diagnostics are bilingual (English and Arabic) and never print secrets.
-- The version is logged at startup (`Starting Altron 1.0.0`) and returned by `/status`.
+- The version is logged at startup (`Starting Ultron 1.0.0`) and returned by `/status`.
 
 ### Packaging
 - `build_exe.py` builds a PyInstaller onedir bundle with the HUD assets and the system prompt. The

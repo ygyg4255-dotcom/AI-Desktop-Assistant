@@ -132,12 +132,17 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   pass argument lists.
 - **S8 runtime files:** everything mutable goes in `~/.ai-desktop-assistant/` (see above).
 
+## Auto model routing
+`ALTRON_AUTO_ROUTE` (default `false`) enables Haiku/Sonnet routing per turn for the Anthropic provider (L2 -> fast model, L3 -> primary);
+`ALTRON_AUTO_ROUTE_DEMOTE_AFTER` (default `3`) is how many consecutive L2 turns demote back to the fast model. `set_active_model`
+pins the model (`AIClient.manual_model`) over auto-routing until the next `update_config(model=...)`.
+
 ## Prompt constraint
-`prompts/system_prompt.txt` must stay under **6900 characters** (a test enforces it). Trim wording
+`prompts/system_prompt.txt` must stay under **6900 characters** (a test enforces it; the cap covers that file only, the embedded `AgentExecutor.SYSTEM_PROMPT` is ~9,395 chars). Trim wording
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **2408 passed** (fast suite, 0 slow tests deselected, run 2026-12-20) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **2423 passed** (full suite, run 2026-12-20; includes the uncommitted Phase 3 auto-routing tests until they are committed) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

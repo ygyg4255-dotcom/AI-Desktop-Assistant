@@ -40,9 +40,13 @@ def test_r4_shell_window_titles_ask(title):
     assert perm.needs_approval_gui_type("hello", True, title, "unknownhost")
 
 
-@pytest.mark.parametrize("proc", ["notepad.exe", "chrome.exe", "winword.exe", "code.exe"])
+@pytest.mark.parametrize("proc", ["notepad.exe", "chrome.exe", "winword.exe"])
 def test_r4_ordinary_windows_still_type(proc):
     assert not perm.needs_approval_gui_type("hello", True, "Untitled - Notepad", proc)
+
+
+def test_r4_vscode_asks():
+    assert perm.needs_approval_gui_type("ls", True, "main.py - Visual Studio Code", "code.exe")
 
 
 # ---- N-20: adb through terminal_execute goes through approval, like phone_control ----

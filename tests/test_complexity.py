@@ -19,8 +19,22 @@ from src.agent.complexity import classify_turn
     ("ابحث عن مطاعم قريبة", {}, "L3"),
     ("قارن بين الهاتفين", {}, "L3"),
     ("حلل هذا", {}, "L3"),
-    ("hi", {"history_depth": 17}, "L3"),
-    ("hi", {"history_depth": 16}, "L2"),
+    ("hi", {"history_depth": 20}, "L2"),  # a normal 20-message rolling window is not heavy
 ])
 def test_classify(msg, kw, want):
     assert classify_turn(msg, **kw) == want
+
+
+@pytest.mark.parametrize("msg", ["open Chrome and play music", "افتح المتصفح ثم ابحث عن الطقس",
+                                 "افتح كروم وابحث عن الطقس", "open a, b", "a; b", "افتح كروم، شغل موسيقى",
+                                 "افتح كروم و شغل موسيقى"])
+def test_compound_true(msg):
+    from src.agent.executor import _is_compound
+    assert _is_compound(msg)
+
+
+@pytest.mark.parametrize("msg", ["add 1,000 to it", "set it to 3,5", "كم الوقت الآن", "وردة", "افتح وضع القراءة",
+                                 "واحد", "ويندوز"])
+def test_compound_false(msg):
+    from src.agent.executor import _is_compound
+    assert not _is_compound(msg)

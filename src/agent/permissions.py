@@ -474,7 +474,7 @@ _SHELL_WINDOW = re.compile(r"^run$|powershell|pwsh|command prompt|\bcmd\b|window
 # R-4: terminal emulators, consoles and distro launchers whose window takes a typed command line.
 _SHELL_PROCS = {"windowsterminal", "wt", "conhost", "cmd", "powershell", "pwsh", "wsl", "bash", "openconsole",
                 "powershell_ise", "ubuntu", "debian", "kali", "alacritty", "mintty", "git-bash", "wezterm-gui",
-                "wezterm", "sh", "zsh"}
+                "wezterm", "sh", "zsh", "code"}  # "code": VS Code's integrated terminal
 
 
 def _proc_is_shell(proc: str) -> bool:

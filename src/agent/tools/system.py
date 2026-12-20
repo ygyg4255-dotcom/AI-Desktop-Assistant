@@ -509,6 +509,7 @@ def handle_set_active_model(params: Dict[str, Any], approved: bool = False) -> T
         return _tool_error("Model switching is only available with the Anthropic provider.")
     model_id = get_config_value("AI_FAST_MODEL", default=DEFAULT_FAST_MODEL) if name == "haiku" else DEFAULT_MODEL
     client.update_config(model=model_id)
+    client.manual_model = client.model  # after update_config, which clears the pin
     return ToolResult(success=True, output={"active_model": model_id, "verified": client.model == model_id,
                                             "message": f"Now using {name} ({model_id})."})
 

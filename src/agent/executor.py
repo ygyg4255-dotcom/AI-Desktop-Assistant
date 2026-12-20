@@ -46,7 +46,7 @@ from src.services.hud_status import get_hud_status, update_hud_status
 from src.services.sentence_chunker import SentenceChunker
 from src.config.log import get_logger, redact_secrets
 from src.config.paths import get_desktop_dir
-from src.config.settings import get_config_value
+from src.config.settings import DEFAULT_FAST_MODEL, DEFAULT_MODEL, get_config_value
 
 APPROVED_OUTCOME_MAX_CHARS = 300
 # Tools whose success reply is built locally (no second LLM call).
@@ -62,7 +62,10 @@ RETRYABLE_TOOLS = frozenset({"file_search", "file_list", "system_info", "process
                              "file_read", "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read"})
 _TRANSIENT_RE = re.compile(r"timed? ?out|temporar|busy|being used by another process|try again|connection (?:reset|aborted)", re.I)
 # A request listing several actions ("a, b and then c"); such turns must not fast-return after one tool.
-_COMPOUND_RE = re.compile(r"\b(?:and|then|also)\b|[,;،]|\bثم\b|\bو\S", re.IGNORECASE)
+# Commas between digits (1,000 / 3,5) are not separators; Arabic "و" counts only alone or glued to a common action verb.
+_COMPOUND_RE = re.compile(
+    r"\b(?:and|then|also)\b|(?<!\d)[,،](?!\d)|;|\bثم\b|\bو\s"
+    r"|\bو(?:ابحث|ا?فتح|[أا]غلق|[أا]رسل|[أا]وقف|شغ[ّل]*ل|اكتب|اضغط|افتح|ادخل|انسخ|احذف|انقل)", re.IGNORECASE)
 
 
 def _is_compound(message: str) -> bool:
@@ -825,6 +828,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._turn_outcomes: list = []  # (tool, ok) per executed tool this turn
         self._turn_level = "L2"  # shadow-mode complexity label; logged only
         self._turn_id = ""
+        self._turn_model = ""  # model chosen once per turn (auto-routing); "" before a turn picks one
+        self._route_on_primary = False  # auto-route hysteresis: currently on the primary (Sonnet) model
+        self._route_l2_streak = 0  # consecutive L2 turns spent on the primary model
         self._outcome_base = 0  # a resumed turn only reports its own tool outcomes
         self._stt_done_ts: Optional[float] = None
         self._turn_compound = False
@@ -888,6 +894,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                    "folder (also in terminal_execute), never C:\\Users\\<user>\\Desktop.")
         prompt += f"{nl}{self._approval_summary()}"
         model = getattr(getattr(self, "_ai_client", None), "model", None)
+        if self._auto_route_on():  # moved to the user turn: the model changes per turn
+            return prompt
         return f"{prompt}{nl}Current active model: {model}" if model else prompt
 
     def _approval_summary(self) -> str:
@@ -1120,7 +1128,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._cancel_flag = False
         try:
             resp = self._process_sync(ctx["user_message"], origin=ctx["origin"], resume_prompt=prompt,
-                                      resume_taint=ctx.get("taint", (False, False)), resume_level=ctx.get("level"))
+                                      resume_taint=ctx.get("taint", (False, False)), resume_level=ctx.get("level"), resume_model=ctx.get("model"))
         except Exception:
             logger.exception("Resuming after approved %s failed", tool_name)
             return
@@ -1217,7 +1225,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._resume_ctx[args_hash(tool_name, strip_internal_keys(tool_input))] = {
                 "ts": now, "user_message": user_message, "origin": self._origin, "done": list(tool_outcomes or []),
                 # the approved tool's own output (e.g. a download) taints the resumed steps too
-                "level": self._turn_level,
+                "level": self._turn_level, "model": self._turn_model,
                 "taint": (self._turn_tainted or _reads_untrusted(tool_name, tool_input),
                           self._turn_untrusted or _reads_untrusted(tool_name, tool_input))}
         self._messages.append(Message(role="assistant", content=content, timestamp=time.time()))
@@ -1445,12 +1453,39 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 update_hud_status(phase="idle")
             return resp
 
+    @staticmethod
+    def _auto_route_on() -> bool:
+        return get_config_value("ALTRON_AUTO_ROUTE", default="false").strip().lower() in ("1", "true", "yes", "on")
+
+    def _pick_model(self, level: str) -> str:
+        """Model for this turn, chosen once. Off, non-Anthropic or L1: the client's configured model, state untouched."""
+        base = self._ai_client._model
+        if level == "L1" or not self._auto_route_on() or getattr(self._ai_client, "provider", "") != "anthropic":
+            return base
+        manual = getattr(self._ai_client, "manual_model", None)
+        if isinstance(manual, str) and manual:
+            return manual  # set_active_model pins the model over auto-routing
+        primary = get_config_value("AI_MODEL", "ANTHROPIC_MODEL", default=DEFAULT_MODEL)
+        fast = get_config_value("AI_FAST_MODEL", default=DEFAULT_FAST_MODEL)
+        if level == "L3":
+            self._route_on_primary, self._route_l2_streak = True, 0
+        elif self._route_on_primary:
+            try:
+                after = max(1, int(get_config_value("ALTRON_AUTO_ROUTE_DEMOTE_AFTER", default="3")))
+            except ValueError:
+                after = 3
+            self._route_l2_streak += 1
+            if self._route_l2_streak >= after:
+                self._route_on_primary, self._route_l2_streak = False, 0
+                return fast  # this is the N-th L2 turn: already demoted
+        return primary if self._route_on_primary else fast
+
     def _flush_turn(self, turn_id: str, resp: Optional["AgentResponse"]) -> None:
         """Shadow-mode baseline: hand this turn's outcomes to the usage tracker. Never raises."""
         try:
             level = self._turn_level
             usage_tracker.finalize_turn(
-                turn_id, level_label=level, model="local" if level == "L1" else str(getattr(self._ai_client, "_model", "")),
+                turn_id, level_label=level, model="local" if level == "L1" else (self._turn_model or str(getattr(self._ai_client, "_model", ""))),
                 origin=self._origin, compound=self._turn_compound, tainted=self._turn_tainted,
                 outcomes=list(self._turn_outcomes[self._outcome_base:]), reply=None if resp is None else (resp.content or ""))
         except Exception:
@@ -1468,6 +1503,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         resume_prompt: Optional[str] = None,
         resume_taint: tuple = (False, False),
         resume_level: Optional[str] = None,
+        resume_model: Optional[str] = None,
     ) -> AgentResponse:
         """Synchronous processing logic with fast local intent bypass.
 
@@ -1486,14 +1522,6 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._turn_tainted = self._turn_tainted or bool(resume_taint[0])
             self._turn_untrusted = self._turn_untrusted or bool(resume_taint[1])
             self._turn_private_read = self._turn_private_read or bool(resume_taint[1])  # fail closed: read state not snapshotted
-        # Clean up any temporary inspect_wa.ps1 if present in root directory
-        try:
-            wa_script = Path("inspect_wa.ps1")
-            if wa_script.exists():
-                wa_script.unlink()
-        except Exception:
-            logger.debug("_process_sync: ignored error", exc_info=True)
-
         tools_used = []
         tool_outcomes: List[str] = []
 
@@ -1544,7 +1572,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._turn_compound = _is_compound(user_message)
             self._turn_level = classify_turn(
                 user_message, local_intent_hit=bool(local_intent), compound=self._turn_compound,
-                active_packs=self._tool_router.active_packs, history_depth=len(recent))
+                active_packs=self._tool_router.active_packs)
         elif resume_level:
             self._turn_level = resume_level
         logger.info("Turn %s level=%s", self._turn_id, self._turn_level)
@@ -1617,6 +1645,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 error=result.error if not result.success else None
             )
 
+        # Chosen once per turn; a resumed turn finishes on the model that started it.
+        turn_model = self._turn_model = resume_model or (self._ai_client._model if resume_prompt else self._pick_model(self._turn_level))
         iteration = 0
         final_content = ""
         last_tool_name = ""
@@ -1641,8 +1671,12 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             if ctx_block and 0 <= turn_idx < len(messages) and isinstance(messages[turn_idx].get("content"), str):
                 messages[turn_idx] = {**messages[turn_idx], "content": ctx_block + messages[turn_idx]["content"]}
 
+            if self._auto_route_on() and 0 <= turn_idx < len(messages) and isinstance(messages[turn_idx].get("content"), str):
+                # Kept out of the cached system prompt so a Haiku/Sonnet switch does not invalidate it.
+                messages[turn_idx] = {**messages[turn_idx], "content": f"[Active model: {turn_model}]\n" + messages[turn_idx]["content"]}
+
             payload = {
-                "model": self._ai_client._model,
+                "model": turn_model,
                 "max_tokens": self._ai_client._max_tokens,
                 "system": self._get_system_prompt(),
                 "messages": messages,
