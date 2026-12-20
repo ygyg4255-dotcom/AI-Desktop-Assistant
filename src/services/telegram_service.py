@@ -664,8 +664,10 @@ class TelegramApprovalBridge:
         if not pending and self._manager.pin_required and time.monotonic() - self._last_pin_prompt < LATE_PIN_WINDOW_S:
             # A-6: a PIN typed after its request expired/resolved must not reach logs, HUD or the LLM.
             from src.security import pin as pin_mod  # lazy: keeps module import light
-            # shortcut: a no-space 4-12 char message is treated as a PIN for 10 min; exact hash match covers spaced PINs
-            if (pin_mod.valid_pin_format(text) and " " not in text) or pin_mod.verify_pin(text, self._manager._pin_hash()):
+            # N-22: swallow the real PIN (exact hash match), plus a no-space PIN-length message with a digit in it
+            # (a mistyped numeric PIN). Word commands like "lock", "mute", "status" have no digit and pass through.
+            near_pin = pin_mod.valid_pin_format(text) and " " not in text and any(c.isdigit() for c in text)
+            if near_pin or pin_mod.verify_pin(text, self._manager._pin_hash()):
                 if msg_id is not None:
                     self._dispatch(lambda: self._api.call("deleteMessage", {"chat_id": self._chat_id, "message_id": msg_id}))
                 self._say("لا يوجد طلب موافقة قيد الانتظار.")

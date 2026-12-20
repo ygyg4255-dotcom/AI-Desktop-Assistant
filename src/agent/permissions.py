@@ -377,6 +377,7 @@ _TERMINAL_ASK = re.compile(
     # R-1: write-and-run scripts, persistence, installs, process command lines (HUD token in argv)
     r"|new-item|tee-object|export-\w+|new-itemproperty|invoke-item|add-type|new-service|compress-archive|regsvr32"
     r"|cscript|wscript|win32_process|commandline"
+    r"|adb"  # N-20: phone pulls, call intents and input injection go through approval like phone_control
     r"|git\s+(?:clean|reset|checkout\s+--)|(?:pip[\d.]*|npm|npx|yarn|pnpm)\s+(?:install|i|add)"
     r"|(?:enc|encodedcommand|iex|invoke-expression|frombase64string"                          # unclassifiable
     r"|invoke-command|icm|scriptblock|encodedarguments))\b"
@@ -438,7 +439,17 @@ _SETTINGS_URI = re.compile(r"^ms-settings:[\w\-./]*$", re.IGNORECASE)
 # Shells, interpreters and admin consoles: launching one is a free command line.
 _SHELL_APPS = frozenset({"powershell", "pwsh", "cmd", "wt", "mshta", "wscript", "cscript", "regedit", "mmc",
                          "rundll32", "python", "pythonw", "terminal", "windowsterminal", "command", "prompt", "bash",
-                         "wsl", "py", "pyw", "powershell_ise", "conhost", "node", "ssh", "msiexec"})
+                         "wsl", "py", "pyw", "powershell_ise", "conhost", "node", "ssh", "msiexec",
+                         # R-3: other terminals and distro launchers
+                         "gitbash", "openconsole", "ubuntu", "debian", "kali", "alacritty", "mintty", "wezterm"})
+
+
+def _shell_tokens(name: str) -> set:
+    """R-3: split on space, dot, hyphen and underscore (git-bash, pwsh-preview) and also keep each
+    token with trailing version digits dropped (powershell7, ubuntu2204, python3)."""
+    parts = [p for p in re.split(r"[\s.\-_]+", name.lower()) if p]
+    whole = re.sub(r"[\s.\-_]+", "", name.lower())
+    return {t for p in parts + [whole] for t in (p, re.sub(r"\d+$", "", p))}
 
 
 def needs_approval_app_open(app_name: str = "", path: str = "") -> bool:
@@ -450,16 +461,25 @@ def needs_approval_app_open(app_name: str = "", path: str = "") -> bool:
         return False
     if not _PLAIN_APP_NAME.match(name):
         return True  # separators, drive letters, quotes, &|<>^% etc.
-    if _SHELL_APPS & set(re.split(r"[\s.]+", name.lower())):
+    if _SHELL_APPS & _shell_tokens(name):
         return True  # "powershell -enc ...", "cmd.exe", "python"
     return _has_risky_extension(name)
 
 
 _WIN_KEYS = {"win", "windows", "winleft", "winright", "cmd", "command"}
-_SHELL_WINDOW = re.compile(r"^run$|powershell|pwsh|command prompt|\bcmd\b|windows terminal|\bwsl\b|\bbash\b", re.I)
+_SHELL_WINDOW = re.compile(r"^run$|powershell|pwsh|command prompt|\bcmd\b|windows terminal|\bwsl\b|\bbash\b"
+                           r"|\bmingw(?:32|64)\b|\bmsys\b|\bgit bash\b|\bubuntu\b|\balacritty\b|\bmintty\b", re.I)
 
 
-_SHELL_PROCS = {"windowsterminal", "wt", "conhost", "cmd", "powershell", "pwsh", "wsl", "bash", "openconsole"}
+# R-4: terminal emulators, consoles and distro launchers whose window takes a typed command line.
+_SHELL_PROCS = {"windowsterminal", "wt", "conhost", "cmd", "powershell", "pwsh", "wsl", "bash", "openconsole",
+                "powershell_ise", "ubuntu", "debian", "kali", "alacritty", "mintty", "git-bash", "wezterm-gui",
+                "wezterm", "sh", "zsh"}
+
+
+def _proc_is_shell(proc: str) -> bool:
+    """Foreground process stem is a shell; version suffixes (ubuntu2204, pwsh7) count too."""
+    return bool(proc) and (proc in _SHELL_PROCS or re.sub(r"[\d.]+$", "", proc) in _SHELL_PROCS)
 
 
 def _foreground_process_stem() -> str:
@@ -477,7 +497,7 @@ def _foreground_process_stem() -> str:
 def foreground_is_shell(window_title: str = "", process_name: str = None) -> bool:
     """A-4: the focused window is a shell or Run dialog, so Enter / paste submits a command line."""
     proc = _foreground_process_stem() if process_name is None else re.sub(r"\.exe$", "", str(process_name).lower())
-    return bool(_SHELL_WINDOW.search(window_title or "")) or proc in _SHELL_PROCS
+    return bool(_SHELL_WINDOW.search(window_title or "")) or _proc_is_shell(proc)
 
 
 def needs_approval_gui_hotkey(keys, window_title: str = "", process_name: str = None) -> bool:
@@ -495,7 +515,7 @@ def needs_approval_gui_type(text: str, press_enter: bool, window_title: str = ""
     if not (press_enter or "\n" in text or "\r" in text):
         return False
     proc = _foreground_process_stem() if process_name is None else re.sub(r"\.exe$", "", str(process_name).lower())
-    return (bool(_SHELL_WINDOW.search(window_title or "")) or proc in _SHELL_PROCS
+    return (bool(_SHELL_WINDOW.search(window_title or "")) or _proc_is_shell(proc)
             or needs_approval_terminal_command(text))
 
 

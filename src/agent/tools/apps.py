@@ -50,6 +50,12 @@ APP_NAME_ALIASES: Dict[str, str] = {
 _APPID_SAFE = re.compile(r"^[\w.!\-{}\\ ]+$")
 
 
+def _whole_words_in(wanted: str, name: str) -> bool:
+    """``wanted``'s words appear in ``name`` as a run of whole words (case-insensitive)."""
+    want, have = re.findall(r"\w+", wanted.lower()), re.findall(r"\w+", name.lower())
+    return bool(want) and any(have[i:i + len(want)] == want for i in range(len(have) - len(want) + 1))
+
+
 def _lookup_start_app(app_name: str) -> Optional[str]:
     """Resolve an app name to its Start menu AppID via Get-StartApps (no shell)."""
     import json
@@ -73,7 +79,10 @@ def _lookup_start_app(app_name: str) -> Optional[str]:
         apps = [apps]
     wanted = app_name.strip().lower()
     exact = [a for a in apps if str(a.get("Name", "")).lower() == wanted]
-    partial = [a for a in apps if wanted and wanted in str(a.get("Name", "")).lower()]
+    # N-33: a partial match must be whole words ("word" -> "Microsoft Word", never "mmand" -> "Command
+    # Prompt"), and a name it resolves to must itself pass the app_open shell/plain-name check.
+    partial = [a for a in apps if _whole_words_in(wanted, str(a.get("Name", "")))
+               and not needs_approval_app_open(str(a.get("Name", "")), "")]
     for entry in exact + partial:
         app_id = str(entry.get("AppID", ""))
         if app_id and _APPID_SAFE.match(app_id):
