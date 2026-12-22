@@ -49,10 +49,11 @@ from src.config.paths import get_desktop_dir
 from src.config.settings import DEFAULT_FAST_MODEL, DEFAULT_MODEL, get_config_value
 
 APPROVED_OUTCOME_MAX_CHARS = 300
-# Tools whose success reply is built locally (no second LLM call).
+# Tools whose success reply is built locally (no second LLM call). desktop_icon_position is not one of them: icons are
+# moved in batches, and a local reply would end the turn early or report only the last icon.
 DIRECT_ACTION_TOOLS = frozenset({
     "system_control", "app_open", "browser_open", "browser_search", "youtube_play", "create_and_send_pdf",
-    "send_to_telegram", "desktop_icon_position", "move_application_window", "capture_and_inspect_screen",
+    "send_to_telegram", "move_application_window", "capture_and_inspect_screen",
     "capture_camera", "camera_send_to_telegram", "camera_start", "camera_stop", "whatsapp_send", "whatsapp_read", "clipboard_manager",
 })
 # Read-only tools that are safe to run twice; retried once on a transient error. Mutating tools are never listed.
@@ -60,6 +61,8 @@ RETRYABLE_TOOLS = frozenset({"file_search", "file_list", "system_info", "process
                              "note_read", "todo_list", "list_reminders", "web_fetch", "web_search", "gmail_list_messages",
                              "gmail_read_message", "browser_list_tabs", "browser_read_page", "steam_search_store",
                              "file_read", "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read"})
+# Usually called once per item: after an approval the turn resumes when a folder was listed, so the other items still run.
+FILE_BATCH_TOOLS = frozenset({"file_move", "file_copy", "file_delete"})
 _TRANSIENT_RE = re.compile(r"timed? ?out|temporar|busy|being used by another process|try again|connection (?:reset|aborted)", re.I)
 # A request listing several actions ("a, b and then c"); such turns must not fast-return after one tool.
 # Commas between digits (1,000 / 3,5) are not separators; Arabic "و" counts only alone or glued to a common action verb.
@@ -1127,7 +1130,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         """Re-enter the agent loop so the steps after an approved tool still run."""
         done = ctx["done"] + [f"{tool_name} {'ok' if result.success else 'failed'}"]
         prompt = (f"[System] Approved step finished. Steps done so far: {', '.join(done)}. "
-                  "Continue with the remaining steps of my original request, then give one short summary.")
+                  f"{ctx.get('queued', '')}Continue with the remaining steps of my original request, then give one short summary.")
         self._cancel_flag = False
         # Another turn may have run while this one waited: put this turn's own state back.
         self._turn_outcomes = ctx.get("outcomes", []) + [(tool_name, result.success)]
@@ -1222,13 +1225,16 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
     def _approval_response(self, tool_name: str, tool_input: Dict[str, Any], result: ToolResult,
                            user_message: str, tools_used: List[str],
-                           tool_outcomes: Optional[List[str]] = None, more_steps: bool = False) -> AgentResponse:
+                           tool_outcomes: Optional[List[str]] = None, more_steps: bool = False,
+                           queued: Sequence[Dict[str, Any]] = ()) -> AgentResponse:
         """End the turn with a pending-approval message (persisted like any reply).
 
         ``more_steps`` (other tools already ran, are queued, or the request looks compound) makes
-        run_approved resume the task once the approval is executed.
+        run_approved resume the task once the approval is executed. ``queued`` are the calls of the same
+        model reply that did not run; the resumed turn is told about them (each still goes through the gate).
         """
         content = self._request_approval(tool_name, tool_input, result, user_message)
+        more_steps = more_steps or (tool_name in FILE_BATCH_TOOLS and self._working_state.listing() is not None)
         if more_steps and self._approvals is not None:
             now = time.monotonic()
             args = strip_internal_keys(tool_input)
@@ -1239,6 +1245,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 "messages": [*self._messages, Message(
                     role="assistant", content=f"Using tool: {tool_name} with input: {json.dumps(args, ensure_ascii=False)}")],
                 "outcomes": list(self._turn_outcomes), "private": self._turn_private,
+                "queued": "".join(f"Planned but not run yet: {u['name']} "
+                                  f"{json.dumps(strip_internal_keys(u['input']), ensure_ascii=False)}. " for u in queued),
                 # the approved tool's own output (e.g. a download) taints the resumed steps too
                 "level": self._turn_level, "model": self._turn_model,
                 "taint": (self._turn_tainted or _reads_untrusted(tool_name, tool_input),
@@ -1577,6 +1585,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         mem_block = ""
         # Volatile state rides on this turn's user message (a copy), never in the cached system prompt.
         ctx_block = self._working_state.render()
+        plan, self._working_state.pending_plan = self._working_state.pending_plan, []  # kept below only if still not acted on
         ctx_block = ctx_block + "\n\n" if ctx_block else ""
         if resume_prompt is None:
             try:
@@ -1909,7 +1918,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                     # approved call later runs via run_approved with the stored args.
                     return self._approval_response(
                         tool_name, tool_input, result, user_message, tools_used, tool_outcomes,
-                        more_steps=bool(tool_outcomes) or tool_idx < len(tool_uses) - 1 or _is_compound(user_message))
+                        more_steps=bool(tool_outcomes) or tool_idx < len(tool_uses) - 1 or _is_compound(user_message),
+                        queued=tool_uses[tool_idx + 1:])
 
                 if result.requires_permission and self._pending_permission:
                     # Legacy in-process prompt (desktop chat window, no ApprovalManager).
@@ -2030,6 +2040,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
         default_fallback = "✅ تم إكمال العملية المطلوبة بنجاح!" if any('؀' <= char <= 'ۿ' for char in user_message) else "✅ I've completed the requested actions."
         resp_text = final_content or default_fallback
+        if (resume_prompt is None and self._working_state.listing() and not set(tools_used) - RETRYABLE_TOOLS
+                and resp_text.rstrip().endswith(("?", "؟"))):
+            self._working_state.pending_plan = [*plan, user_message][-5:]  # asked instead of acting: the follow-up runs it
         self._remember("assistant", resp_text, tool_outcomes)
         self._log_outcome(user_message, tool_outcomes)
         self._state = AgentState.IDLE
@@ -2127,6 +2140,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._messages = []
         self._steps = []
         self._resume_ctx = {}
+        self._working_state = WorkingState()
         self._memory.clear()
         self._history.clear()
         self._previous_context = ""
