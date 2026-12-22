@@ -10,7 +10,7 @@ import threading
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
-from typing import Optional, List, Dict, Any, Callable, Union
+from typing import Optional, List, Dict, Any, Callable, Sequence, Union
 from dataclasses import dataclass, field
 from enum import Enum
 from concurrent.futures import Future
@@ -63,9 +63,12 @@ RETRYABLE_TOOLS = frozenset({"file_search", "file_list", "system_info", "process
 _TRANSIENT_RE = re.compile(r"timed? ?out|temporar|busy|being used by another process|try again|connection (?:reset|aborted)", re.I)
 # A request listing several actions ("a, b and then c"); such turns must not fast-return after one tool.
 # Commas between digits (1,000 / 3,5) are not separators; Arabic "و" counts only alone or glued to a common action verb.
+# The lookaheads keep nouns out: وترجمة / وترجمتها (translation), وحملة (campaign), وإقرار (declaration), وقلم (pen).
 _COMPOUND_RE = re.compile(
     r"\b(?:and|then|also)\b|(?<!\d)[,،](?!\d)|;|\bثم\b|\bو\s"
-    r"|\bو(?:ابحث|ا?فتح|[أا]غلق|[أا]رسل|[أا]وقف|شغ[ّل]*ل|اكتب|اضغط|افتح|ادخل|انسخ|احذف|انقل)", re.IGNORECASE)
+    r"|\bو(?:ابحث|ا?فتح|[أا]غلق|[أا]رسل|[أا]وقف|شغ[ّل]*ل|اكتب|اضغط|افتح|ادخل|انسخ|احذف|انقل"
+    r"|احفظ|ادفع|لخّ?ص|[إا]قر[أا](?!ر)|اعرض|اعمل|[أا]نشئ|ارفع|(?:نزّ?ل|حمّ?ل|ترجم)(?![ةت]|ات)|ثبّ?ت|نفّ?ذ|[أا]ضف|امسح|اطبع"
+    r"|ابعث|شارك|قارن|حلّ?ل|[أا]خبر|[أا]عطي?ني|ذكّ?رني|قل\b)", re.IGNORECASE)
 
 
 def _is_compound(message: str) -> bool:
@@ -826,7 +829,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._persona_cache: Optional[str] = None
         self._tool_failures: Dict[str, int] = {}
         self._turn_outcomes: list = []  # (tool, ok) per executed tool this turn
-        self._turn_level = "L2"  # shadow-mode complexity label; logged only
+        self._turn_level = "L2"  # complexity label; picks the model when auto-routing is on
         self._turn_id = ""
         self._turn_model = ""  # model chosen once per turn (auto-routing); "" before a turn picks one
         self._route_on_primary = False  # auto-route hysteresis: currently on the primary (Sonnet) model
@@ -1122,13 +1125,20 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
     def _resume_after_approval(self, ctx: Dict[str, Any], tool_name: str, result: ToolResult) -> None:
         """Re-enter the agent loop so the steps after an approved tool still run."""
-        done = ", ".join(ctx["done"] + [f"{tool_name} {'ok' if result.success else 'failed'}"])
-        prompt = (f"[System] Approved step finished. Steps done so far: {done}. "
+        done = ctx["done"] + [f"{tool_name} {'ok' if result.success else 'failed'}"]
+        prompt = (f"[System] Approved step finished. Steps done so far: {', '.join(done)}. "
                   "Continue with the remaining steps of my original request, then give one short summary.")
         self._cancel_flag = False
+        # Another turn may have run while this one waited: put this turn's own state back.
+        self._turn_outcomes = ctx.get("outcomes", []) + [(tool_name, result.success)]
+        self._turn_private = self._turn_private or ctx.get("private", False)
+        self._messages = list(ctx.get("messages", []))
         try:
+            self._append_tool_feedback(tool_name, json.dumps(result.output, ensure_ascii=False, default=str)
+                                       if result.success else f"Error: {result.error}", result)
             resp = self._process_sync(ctx["user_message"], origin=ctx["origin"], resume_prompt=prompt,
-                                      resume_taint=ctx.get("taint", (False, False)), resume_level=ctx.get("level"), resume_model=ctx.get("model"))
+                                      resume_taint=ctx.get("taint", (False, False)), resume_level=ctx.get("level"), resume_model=ctx.get("model"),
+                                      resume_outcomes=done, resume_messages=self._messages)
         except Exception:
             logger.exception("Resuming after approved %s failed", tool_name)
             return
@@ -1221,9 +1231,14 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         content = self._request_approval(tool_name, tool_input, result, user_message)
         if more_steps and self._approvals is not None:
             now = time.monotonic()
+            args = strip_internal_keys(tool_input)
             self._resume_ctx = {h: c for h, c in self._resume_ctx.items() if now - c.get("ts", 0) <= _RESUME_CTX_TTL}
-            self._resume_ctx[args_hash(tool_name, strip_internal_keys(tool_input))] = {
+            self._resume_ctx[args_hash(tool_name, args)] = {
                 "ts": now, "user_message": user_message, "origin": self._origin, "done": list(tool_outcomes or []),
+                # RAM only, never written to disk: what this turn read, plus the call that is now waiting
+                "messages": [*self._messages, Message(
+                    role="assistant", content=f"Using tool: {tool_name} with input: {json.dumps(args, ensure_ascii=False)}")],
+                "outcomes": list(self._turn_outcomes), "private": self._turn_private,
                 # the approved tool's own output (e.g. a download) taints the resumed steps too
                 "level": self._turn_level, "model": self._turn_model,
                 "taint": (self._turn_tainted or _reads_untrusted(tool_name, tool_input),
@@ -1509,15 +1524,18 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         resume_taint: tuple = (False, False),
         resume_level: Optional[str] = None,
         resume_model: Optional[str] = None,
+        resume_outcomes: Sequence[str] = (),
+        resume_messages: Optional[List[Message]] = None,
     ) -> AgentResponse:
         """Synchronous processing logic with fast local intent bypass.
 
         ``resume_prompt`` continues a task paused for approval: the user turn is not re-recorded.
-        ``resume_taint`` is the (tainted, untrusted) snapshot of the turn that paused.
+        ``resume_taint`` is the (tainted, untrusted) snapshot of the turn that paused,
+        ``resume_outcomes`` its steps so far and ``resume_messages`` its context, both up to the approved call.
         """
         self._origin = origin
         self._tool_failures = {}
-        self._outcome_base = 0 if resume_prompt is None else len(self._turn_outcomes)
+        self._outcome_base = 0 if resume_prompt is None else max(0, len(self._turn_outcomes) - 1)  # count the approved step
         self._turn_seen = [user_message or ""]  # user text (web_fetch URL check)
         self._turn_search_urls = set()
         if resume_prompt is None:
@@ -1528,7 +1546,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._turn_untrusted = self._turn_untrusted or bool(resume_taint[1])
             self._turn_private_read = self._turn_private_read or bool(resume_taint[1])  # fail closed: read state not snapshotted
         tools_used = []
-        tool_outcomes: List[str] = []
+        tool_outcomes: List[str] = list(resume_outcomes)
 
         # Automatically store new user message in short-term conversation memory and update HUD
         if resume_prompt is None:
@@ -1536,12 +1554,15 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._tool_router.observe(user_message)
         update_hud_status(state="Thinking", channel=origin)
 
-        # Include the active window (ACTIVE_WINDOW messages) from memory.json as conversation context
-        recent = self._memory.get_recent_messages(limit=ACTIVE_WINDOW)
-        self._messages = [
-            Message(role=m["role"], content=m["content"], timestamp=time.time())
-            for m in recent
-        ]
+        if resume_messages is not None:
+            self._messages = resume_messages
+        else:
+            # Include the active window (ACTIVE_WINDOW messages) from memory.json as conversation context
+            recent = self._memory.get_recent_messages(limit=ACTIVE_WINDOW)
+            self._messages = [
+                Message(role=m["role"], content=m["content"], timestamp=time.time())
+                for m in recent
+            ]
 
         if resume_prompt is not None:
             self._messages.append(Message(role="user", content=resume_prompt, timestamp=time.time()))
@@ -1573,7 +1594,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         # Fast Local Intent Router (Bypass LLM for instant system controls and YouTube playback)
         # Compound requests go to the LLM: a local intent would run only one of the steps.
         local_intent = None if resume_prompt or _is_compound(user_message) else match_local_intent(user_message)
-        if resume_prompt is None:  # shadow mode: label only, nothing branches on it
+        if resume_prompt is None:  # the level picks the model when auto-routing is on (_pick_model)
             self._turn_compound = _is_compound(user_message)
             self._turn_level = classify_turn(
                 user_message, local_intent_hit=bool(local_intent), compound=self._turn_compound,
@@ -1761,7 +1782,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                             if res.requires_permission:
                                 return self._approval_response(
                                     tool_name, tool_input, res, user_message, tools_used, tool_outcomes,
-                                    more_steps=bool(tools_used) or _is_compound(user_message))
+                                    more_steps=bool(tool_outcomes) or _is_compound(user_message))
                             last_tool_result = res
                             tools_used.append(tool_name)
                             tool_outcomes.append(f"{tool_name} {'ok' if res.success else 'failed'}")
@@ -1888,7 +1909,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                     # approved call later runs via run_approved with the stored args.
                     return self._approval_response(
                         tool_name, tool_input, result, user_message, tools_used, tool_outcomes,
-                        more_steps=bool(tools_used) or tool_idx < len(tool_uses) - 1 or _is_compound(user_message))
+                        more_steps=bool(tool_outcomes) or tool_idx < len(tool_uses) - 1 or _is_compound(user_message))
 
                 if result.requires_permission and self._pending_permission:
                     # Legacy in-process prompt (desktop chat window, no ApprovalManager).
@@ -2105,6 +2126,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         """Clear conversation history."""
         self._messages = []
         self._steps = []
+        self._resume_ctx = {}
         self._memory.clear()
         self._history.clear()
         self._previous_context = ""

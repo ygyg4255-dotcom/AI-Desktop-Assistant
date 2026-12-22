@@ -29,7 +29,8 @@ def test_accumulates_onto_active_turn_and_keeps_daily():
     assert ut.summarize()["models"]["claude-sonnet-5-5"]["calls"] == 3
 
 
-def test_rotation_cap():
+def test_rotation_cap(monkeypatch):
+    monkeypatch.setattr(ut, "MAX_TURNS", 3)  # each turn rewrites the JSON file
     for i in range(ut.MAX_TURNS + 5):
         ut.begin_turn(f"t{i}")
         ut.end_turn()

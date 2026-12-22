@@ -23,10 +23,10 @@ recorded speech (STT only) to Groq Whisper.
   `permissions.py` (tiers), `approvals.py` (out-of-band approvals), `memory.py`
   (conversation memory), `history.py` (reference-only cross-session history),
   `control_intents.py` (strict whole-utterance shutdown / mute / forget commands),
-  `complexity.py` (`classify_turn()`: pure, deterministic, zero-LLM **shadow** classifier; L1 = a local
-  intent hit, L3 = compound, 2+ active tool packs or `dev_coding`, a URL/attachment, research verbs
-  in English or Arabic, or history deeper than 16 messages; L2 otherwise. The executor labels every new
-  turn (`Turn <id> level=Lx` at INFO; a resumed turn keeps its level) and records it; nothing branches on it). Key points:
+  `complexity.py` (`classify_turn()`: pure, deterministic, zero-LLM classifier; L1 = a local
+  intent hit, L3 = compound, 2+ tool packs or `dev_coding` matched by this message, a URL/attachment, or research
+  verbs in English or Arabic; L2 otherwise. The executor labels every new turn (`Turn <id> level=Lx` at INFO; a
+  resumed turn keeps its level) and records it; the level picks the model when `ALTRON_AUTO_ROUTE` is on). Key points:
   `approvals.py` also holds `describe_action()` (plain-language previews used by HUD and Telegram,
   no raw args in Telegram) and the optional PIN flow (`pin_required`, `verify_pin_and_approve`,
   rate limit and lockout). `files.py` has `file_list` (SAFE), Recycle Bin `file_delete`
@@ -142,7 +142,7 @@ pins the model (`AIClient.manual_model`) over auto-routing until the next `updat
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **2423 passed** (full suite, run 2026-12-20; includes the uncommitted Phase 3 auto-routing tests until they are committed) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The four built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **2482 passed** (full suite, run 2026-12-22) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

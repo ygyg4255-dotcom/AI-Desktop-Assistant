@@ -2,7 +2,8 @@
 
 pywebview needs its own main-thread GUI loop, so it cannot share a process with the Qt island.
 The island sends one JSON command per stdin line (``show`` with a physical-pixel rect, ``hide``,
-``quit``); this process answers ``hidden`` on stdout when the user dismissed it (Esc / click away).
+``quit``); this process answers ``shown`` on stdout once the window is up, and ``hidden`` when the
+user dismissed it (Esc / click away).
 The HUD token arrives in the environment (never argv, never logged) and is only ever put in the
 URL fragment, which the browser does not send to the server.
 """
@@ -17,6 +18,8 @@ from src.config.log import get_logger
 
 logger = get_logger(__name__)
 
+LOAD_WAIT_S = 5  # open anyway if the page is slower than this
+BACKGROUND = "#050507"  # --bg-core in ui/style.css
 GRACE_S = 0.4  # ignore the blur that can arrive while the window is still taking focus
 DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND = 33, 2
 GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW = -20, 0x80, 0x40000
@@ -49,8 +52,16 @@ class _Api:
         if time.monotonic() - self.shown_at > GRACE_S:
             hide(self)
 
-    def hide(self):
-        hide(self)
+
+class _PageApi:
+    """What the page may call. pywebview walks every public attribute of this object, recursively, on a worker
+    thread; reaching the window (a live .NET form) from there deadlocks the GUI thread, so the state stays private."""
+
+    def __init__(self, api: _Api):
+        self._api = api
+
+    def dismiss(self):
+        self._api.dismiss()
 
 
 def hide(api: _Api) -> None:
@@ -196,12 +207,14 @@ def _serve(api: _Api) -> None:
         if getattr(api.window, "native", None) is not None:
             break
         time.sleep(0.1)
+    api.window.events.loaded.wait(LOAD_WAIT_S)  # first open only: never show a blank window
     for line in sys.stdin:  # EOF means the island died
         try:
             msg = json.loads(line)
             if msg["cmd"] == "show":
                 _place(api, int(msg["x"]), int(msg["y"]), int(msg["w"]), int(msg["h"]),
                        msg.get("island_rect"), int(msg.get("island_hwnd") or 0))
+                print(json.dumps({"event": "shown"}), flush=True)
             elif msg["cmd"] == "hide":
                 api.visible = False
                 api.window.hide()
@@ -219,8 +232,8 @@ def run_popup() -> int:
     setup_logging()
     import webview
     api = _Api()
-    api.window = webview.create_window("Ultron", hud_url(), js_api=api, frameless=True, hidden=True,
-                                       on_top=True, easy_drag=False, width=1200, height=720)
+    api.window = webview.create_window("Ultron", hud_url(), js_api=_PageApi(api), frameless=True, hidden=True,
+                                       on_top=True, easy_drag=False, width=1200, height=720, background_color=BACKGROUND)
     api.window.events.closing += lambda: on_closing(api)
     api.window.events.loaded += lambda: api.window.evaluate_js(_DISMISS_JS)  # re-arm after reloads
     threading.Thread(target=lambda: _serve(api), daemon=True).start()

@@ -1,8 +1,11 @@
 """Click-to-toggle web-HUD popup under the Dynamic Island (headless: the WebView2 child is mocked)."""
+import io
 import json
 import os
 import queue
+import sys
 import time
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -72,9 +75,20 @@ def island(qapp, tmp_path, monkeypatch):
     w.deleteLater()
 
 
-def click(widget):
+def child_says(island, event, done):
+    """Push one stdout line from the child and run the Qt loop until the island has handled it."""
+    island.proc.lines.put(json.dumps({"event": event}) + "\n")
+    for _ in range(80):
+        QApplication.processEvents()  # delivers the reader thread's queued signal
+        if done():
+            return
+        time.sleep(0.025)
+    raise AssertionError(f"{event} was not handled")
+
+
+def click(widget, kind=QEvent.MouseButtonPress):
     pos = widget.mapToGlobal(QPoint(130, 20))
-    QApplication.sendEvent(widget, QMouseEvent(QEvent.MouseButtonPress, QPointF(130, 20), QPointF(pos),
+    QApplication.sendEvent(widget, QMouseEvent(kind, QPointF(130, 20), QPointF(pos),
                                                Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
 
 
@@ -96,10 +110,53 @@ def test_popup_size_is_capped_at_90_percent():
 def test_island_click_toggles_popup(island):
     click(island)
     assert island.panel.is_open and island.proc.sent[-1]["cmd"] == "show"
+    child_says(island, "shown", lambda: island.panel._shown)
     click(island)
     assert not island.panel.is_open and island.proc.sent[-1] == {"cmd": "hide"}
     click(island)
     assert island.panel.is_open and len(island.proc.sent) == 3  # same child reused: instant reopen
+
+
+def test_click_while_the_popup_is_still_starting_does_not_cancel_it(island):
+    """WebView2 needs seconds on the first open; an impatient second click used to queue a hide right behind the show."""
+    click(island)
+    click(island)
+    assert island.panel.is_open and [m["cmd"] for m in island.proc.sent] == ["show", "show"]
+    child_says(island, "shown", lambda: island.panel._shown)
+    click(island)
+    click(island)
+    assert [m["cmd"] for m in island.proc.sent[2:]] == ["hide", "show"]  # closes, then reopens
+
+
+def test_double_click_counts_as_one_click(island):
+    click(island)
+    island.panel._shown = True  # even when the child confirms before the second press
+    click(island, QEvent.MouseButtonDblClick)  # Windows sends press, release, double-click
+    assert [m["cmd"] for m in island.proc.sent] == ["show"]
+
+
+def test_page_api_exposes_only_dismiss(monkeypatch):
+    """pywebview walks every public attribute of js_api on a worker thread: reaching the .NET form hangs the popup."""
+    seen = {}
+    window = SimpleNamespace(events=SimpleNamespace(closing=[], loaded=[]), native=object(), destroy=lambda: None)
+    fake = SimpleNamespace(create_window=lambda *a, **k: seen.update(k) or window, start=lambda **k: None)
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    monkeypatch.setattr("src.config.log.setup_logging", lambda: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    window.events.closing = window.events.loaded = type("Ev", (), {"__iadd__": lambda s, f: s, "wait": lambda s, t: None})()
+    hud_popup.run_popup()
+    assert [n for n in dir(seen["js_api"]) if not n.startswith("_")] == ["dismiss"]
+
+
+def test_child_loads_then_places_then_confirms(monkeypatch, capsys):
+    api = hud_popup._Api()
+    loaded = SimpleNamespace(wait=lambda timeout: print("loaded"))
+    api.window = SimpleNamespace(native=object(), destroy=lambda: None, events=SimpleNamespace(loaded=loaded))
+    show = json.dumps(dict(cmd="show", x=0, y=0, w=1, h=1)) + "\n"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(show))
+    monkeypatch.setattr(hud_popup, "_place", lambda *a: print("placed"))
+    hud_popup._serve(api)
+    assert capsys.readouterr().out.splitlines() == ["loaded", "placed", '{"event": "shown"}']
 
 
 def test_show_rect_is_below_island_and_on_screen(island):

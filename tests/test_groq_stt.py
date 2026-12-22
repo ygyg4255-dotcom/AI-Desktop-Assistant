@@ -92,6 +92,7 @@ def test_groq_success_sends_expected_request_and_skips_local(monkeypatch):
     urllib.error.URLError("offline"),
     TimeoutError("slow"),
     urllib.error.HTTPError("u", 500, "boom", {}, io.BytesIO(b"")),
+    urllib.error.HTTPError("u", 429, "Too Many Requests", {"Retry-After": "3600"}, io.BytesIO(b"")),
 ])
 def test_groq_error_falls_back_to_faster_whisper(monkeypatch, failure):
     def boom(req, timeout=None):
@@ -132,6 +133,37 @@ def test_failure_triggers_cooldown_so_offline_does_not_retry_every_utterance(mon
     tr = GroqTranscriber(FAKE_KEY)
     assert tr.transcribe(PCM) is None and tr.transcribe(PCM) is None
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("header, wait", [("3600", 3600), ("2", 2), (None, 30), ("soon", 30), ("nan", 30)])
+def test_429_cooldown_follows_retry_after(monkeypatch, header, wait):
+    now, calls = [1000.0], []
+
+    def limited(req, timeout=None):
+        calls.append(1)
+        raise urllib.error.HTTPError("u", 429, "Too Many Requests", {"Retry-After": header} if header else {},
+                                     io.BytesIO(b""))
+
+    monkeypatch.setattr(groq_stt.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(groq_stt.urllib.request, "urlopen", limited)
+    tr = GroqTranscriber(FAKE_KEY)
+    tr.transcribe(PCM)
+    now[0] += wait - 1
+    tr.transcribe(PCM)
+    assert len(calls) == 1  # still waiting
+    now[0] += 2
+    tr.transcribe(PCM)
+    assert len(calls) == 2  # asks Groq again
+
+
+def test_dropped_speech_is_logged_when_no_engine_is_left(monkeypatch, caplog):
+    def limited(req, timeout=None):
+        raise urllib.error.HTTPError("u", 429, "Too Many Requests", {}, io.BytesIO(b""))
+
+    monkeypatch.setattr(groq_stt.urllib.request, "urlopen", limited)
+    with caplog.at_level("WARNING"):
+        assert _listener(FAKE_KEY, None)._transcribe(PCM, np.zeros(10, dtype=np.float32)) == ""
+    assert "no local Whisper model" in caplog.text
 
 
 def test_error_message_does_not_leak_key(monkeypatch):

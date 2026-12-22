@@ -3,7 +3,8 @@
 The HUD lives in a WebView2 window hosted by a child process (``src/ui/hud_popup.py``) that is
 started on the first click and then kept alive hidden, so later clicks show it instantly. This
 class only decides where it goes and relays show/hide; Esc and click-away dismissal happen inside
-the page and come back as a ``hidden`` line.
+the page and come back as a ``hidden`` line. ``shown`` confirms the window is up: the first open takes
+seconds, and a click before that must not cancel it.
 """
 import ctypes
 import json
@@ -45,13 +46,16 @@ def spawn_popup() -> subprocess.Popen:
 
 class HudPopup(QObject):
     _dismissed = Signal()
+    _confirmed = Signal()
 
     def __init__(self, island, spawn: Optional[Callable[[], subprocess.Popen]] = None):
         super().__init__(island)
         self._island, self._spawn = island, spawn or (lambda: spawn_popup())  # looked up late so tests can patch it
         self._proc: Optional[subprocess.Popen] = None
-        self.is_open = False
+        self.is_open = False  # asked to be open
+        self._shown = False  # the child confirmed the window is up
         self._dismissed.connect(self._on_dismissed)
+        self._confirmed.connect(self._on_shown)
 
     # ---- process ----------------------------------------------------------------------------
     def _ensure_proc(self) -> bool:
@@ -85,6 +89,8 @@ class HudPopup(QObject):
                 continue
             if event == "hidden":
                 self._dismissed.emit()
+            elif event == "shown":
+                self._confirmed.emit()
 
     def _allow_focus(self) -> bool:
         """Let the child take the foreground when it opens (we own the click, so we may delegate it)."""
@@ -108,6 +114,9 @@ class HudPopup(QObject):
     def _on_dismissed(self) -> None:
         self.is_open = False
 
+    def _on_shown(self) -> None:
+        self._shown = True
+
     # ---- open / close ---------------------------------------------------------------------
     def target(self) -> QRect:
         screen = self._island.screen() or QGuiApplication.primaryScreen()
@@ -115,9 +124,10 @@ class HudPopup(QObject):
         return panel_rect(self._island.frameGeometry(), popup_size(geo), geo)
 
     def toggle(self) -> None:
-        self.close_panel() if self.is_open else self.open_panel()
+        self.close_panel() if self.is_open and self._shown else self.open_panel()
 
     def open_panel(self) -> None:
+        self._shown = False
         r = self.target()
         dpr = (self._island.screen() or QGuiApplication.primaryScreen()).devicePixelRatio()
         # shortcut: logical -> physical by one scale factor, exact on the primary screen; use monitor rects for mixed-DPI setups

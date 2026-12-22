@@ -19,6 +19,7 @@ from src.agent.complexity import classify_turn
     ("ابحث عن مطاعم قريبة", {}, "L3"),
     ("قارن بين الهاتفين", {}, "L3"),
     ("حلل هذا", {}, "L3"),
+    ("من هو المحلل السياسي", {}, "L2"),
     ("hi", {"history_depth": 20}, "L2"),  # a normal 20-message rolling window is not heavy
 ])
 def test_classify(msg, kw, want):
@@ -27,14 +28,19 @@ def test_classify(msg, kw, want):
 
 @pytest.mark.parametrize("msg", ["open Chrome and play music", "افتح المتصفح ثم ابحث عن الطقس",
                                  "افتح كروم وابحث عن الطقس", "open a, b", "a; b", "افتح كروم، شغل موسيقى",
-                                 "افتح كروم و شغل موسيقى"])
+                                 "افتح كروم و شغل موسيقى", "اعمل commit وادفع التغييرات",
+                                 "لخص الملف واحفظه على سطح المكتب", "اقرأ الملف ولخصه", "افتح التقرير واقرأه",
+                                 "ابحث عن الطقس وأخبرني بالنتيجة", "افحص القرص واعرض النتيجة",
+                                 "احسب المجموع وأعطني الناتج", "افتح الملف وترجمه للفرنسية", "اختر صورة وحملها"])
 def test_compound_true(msg):
     from src.agent.executor import _is_compound
     assert _is_compound(msg)
 
 
 @pytest.mark.parametrize("msg", ["add 1,000 to it", "set it to 3,5", "كم الوقت الآن", "وردة", "افتح وضع القراءة",
-                                 "واحد", "ويندوز"])
+                                 "واحد", "ويندوز", "ما معنى وترجمة الكلمة", "أخبار اليوم وأخبار الرياضة",
+                                 "حملة البيع وحملة الشراء", "مشاكل الشاشة وأعطال الطابعة", "كتاب وقلم",
+                                 "ما معنى الكلمة وترجمتها", "فاتورة وإقرار ضريبي"])
 def test_compound_false(msg):
     from src.agent.executor import _is_compound
     assert not _is_compound(msg)
@@ -56,3 +62,13 @@ def test_current_turn_packs_still_escalate():
     m = ToolRouter.matched_packs("open a browser tab and send a gmail")
     assert len(m) >= 2 and classify_turn("x", active_packs=m) == "L3"
     assert classify_turn("x", active_packs=ToolRouter.matched_packs("write code")) == "L3"
+
+
+@pytest.mark.parametrize("msg,packs", [
+    ("git status", ["dev_coding"]), ("open github", []),
+    ("افتح ملف ورد", ["office_docs"]), ("حول الملف للوورد", ["office_docs"]), ("وردة حمراء", []), ("من هو المورد", []),
+    ("افتح المكتبة", ["gaming_media"]), ("ما هي أفضل مكتبة بايثون للرسم", []),
+])
+def test_keyword_packs(msg, packs):
+    from src.agent.tool_router import ToolRouter
+    assert ToolRouter.matched_packs(msg) == packs

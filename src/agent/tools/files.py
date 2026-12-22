@@ -159,6 +159,10 @@ def handle_file_write(params: Dict[str, Any], approved: bool = False) -> ToolRes
     """Handle file write tool - requires permission."""
     file_path = params.get("path", "")
     content = params.get("content", "")
+    try:  # encode before the file is opened: a failure here must not truncate an existing file
+        data = content.encode("utf-8")
+    except (AttributeError, UnicodeEncodeError) as e:
+        return ToolResult(success=False, output=None, error=f"Nothing was written: content is not valid text ({e})")
 
     path = resolve_user_path(file_path)
     exists = path.exists()
@@ -169,21 +173,20 @@ def handle_file_write(params: Dict[str, Any], approved: bool = False) -> ToolRes
             output=None,
             requires_permission=True,
             is_dangerous=True,
-            permission_message=f"{'Overwrite' if exists else 'Create'} file: {file_path} ({len(content.encode('utf-8'))} bytes)"
+            permission_message=f"{'Overwrite' if exists else 'Create'} file: {file_path} ({len(data)} bytes)"
         )
 
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(content)
-        bad = _verify_file(path, len(content.encode("utf-8")))
+        path.write_bytes(data)  # not text mode: Windows would turn \n into \r\n and the size check would fail
+        bad = _verify_file(path, len(data))
         if bad:
             return ToolResult(success=False, output=None, error=f"Write not verified: {bad}")
         return ToolResult(
             success=True,
             output={
                 "path": str(path),
-                "bytes_written": len(content.encode("utf-8")),
+                "bytes_written": len(data),
                 "action": "overwritten" if exists else "created"
             }
         )
@@ -496,11 +499,14 @@ def handle_code_edit(params: Dict[str, Any], approved: bool = False) -> ToolResu
         return ToolResult(success=False, output=None, error=f"Path is not a regular file: {path}")
 
     try:
-        content = path.read_text(encoding="utf-8")
+        content = path.read_bytes().decode("utf-8")  # raw: text mode would hide the file's line endings
     except Exception as e:
         return ToolResult(success=False, output=None, error=f"Could not read file: {e}")
 
-    occurrences = content.count(old_string)
+    # A line break in old_string matches either ending; new_string takes the file's usual one.
+    pattern = re.compile(r"\r?\n".join(re.escape(line) for line in re.split(r"\r?\n", old_string)))
+    eol = "\r\n" if content.count("\r\n") * 2 > content.count("\n") else "\n"
+    occurrences = len(pattern.findall(content))
     if occurrences == 0:
         return ToolResult(
             success=False,
@@ -526,14 +532,10 @@ def handle_code_edit(params: Dict[str, Any], approved: bool = False) -> ToolResu
         )
 
     try:
-        if replace_all:
-            updated_content = content.replace(old_string, new_string)
-            count = occurrences
-        else:
-            updated_content = content.replace(old_string, new_string, 1)
-            count = 1
+        replacement = re.sub(r"\r?\n", eol, new_string)
+        updated_content, count = pattern.subn(lambda _: replacement, content, count=0 if replace_all else 1)
 
-        path.write_text(updated_content, encoding="utf-8")
+        path.write_bytes(updated_content.encode("utf-8"))
 
         return ToolResult(
             success=True,

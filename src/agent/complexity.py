@@ -1,11 +1,12 @@
-"""Shadow-mode turn complexity classifier: pure, deterministic, zero-LLM. Logged only, never acted on."""
+"""Turn complexity classifier: pure, deterministic, zero-LLM. The level is logged and, when ALTRON_AUTO_ROUTE is on,
+picks the model (AgentExecutor._pick_model)."""
 import re
 from typing import Sequence
 
 _CODE_PACKS = frozenset({"dev_coding"})
 _URL_RE = re.compile(r"https?://|\bwww\.", re.IGNORECASE)
 _RESEARCH_RE = re.compile(
-    r"\b(?:search(?:\s+for)?|look\s*up|compare|analy[sz]e|research|investigate)\b|ابحث|بحث|قارن|حلل|حلّل",
+    r"\b(?:search(?:\s+for)?|look\s*up|compare|analy[sz]e|research|investigate)\b|ابحث|بحث|قارن|(?<!م)حلّ?ل",
     re.IGNORECASE)
 
 

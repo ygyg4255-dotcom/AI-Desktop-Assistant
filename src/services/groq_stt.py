@@ -24,12 +24,23 @@ GROQ_STT_MODEL = "whisper-large-v3-turbo"
 GROQ_USER_AGENT = "ultron-stt/1.0"
 GROQ_TIMEOUT_SECONDS = 5.0
 # After a failure, skip Groq for a while so an offline machine does not pay the
-# network timeout on every utterance.
+# network timeout on every utterance. A Retry-After header (sent with HTTP 429) overrides this.
 GROQ_COOLDOWN_SECONDS = 30.0
 
 
 class GroqSTTError(RuntimeError):
     """Raised for any Groq transcription failure (network, HTTP, bad payload)."""
+
+    retry_after: Optional[float] = None  # seconds Groq asked us to wait
+
+
+def _retry_after(err: urllib.error.HTTPError) -> Optional[float]:
+    """The Retry-After header in seconds, or None when it is missing or unusable."""
+    try:
+        seconds = float(err.headers.get("Retry-After"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return seconds if 0 < seconds < float("inf") else None  # also rejects nan
 
 
 def pcm16_to_wav(pcm: bytes, sample_rate: int = 16000) -> bytes:
@@ -91,7 +102,9 @@ def transcribe_wav(wav_bytes: bytes, api_key: str, timeout: float = GROQ_TIMEOUT
             detail = err.read().decode("utf-8", "replace")[:200]
         except Exception as read_err:
             logger.debug("could not read Groq error body: %s", read_err)
-        raise GroqSTTError(redact_secrets(f"Groq HTTP {err.code}: {detail}", api_key)) from None
+        failure = GroqSTTError(redact_secrets(f"Groq HTTP {err.code}: {detail}", api_key))
+        failure.retry_after = _retry_after(err)
+        raise failure from None
     except Exception as err:  # URLError, timeout, bad JSON, ...
         raise GroqSTTError(redact_secrets(f"Groq request failed: {type(err).__name__}: {err}", api_key)) from None
     text = payload.get("text") if isinstance(payload, dict) else None
@@ -120,6 +133,7 @@ class GroqTranscriber:
         try:
             return transcribe_wav(pcm16_to_wav(pcm, sample_rate), self._api_key, self._timeout)
         except GroqSTTError as err:
-            self._skip_until = time.monotonic() + self._cooldown
-            logger.warning("Groq STT failed, using local faster-whisper: %s", redact_secrets(err, self._api_key))
+            wait = err.retry_after or self._cooldown
+            self._skip_until = time.monotonic() + wait
+            logger.warning("Groq STT failed, using local faster-whisper for %.0f s: %s", wait, redact_secrets(err, self._api_key))
             return None

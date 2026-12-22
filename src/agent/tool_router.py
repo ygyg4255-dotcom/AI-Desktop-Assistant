@@ -30,9 +30,9 @@ PACKS: Dict[str, tuple] = {
 _KEYWORDS = {
     "browser": r"\b(brave|browser|tabs?|url|website|https?|www|youtube|videos?|research)\b|متصفح|تبويب|تبويبة|علامة تبويب|يوتيوب|فيديو|دقيقة|ثانية",
     "email_messaging": r"\b(gmail|e-?mail|inbox|whatsapp|telegram)\b|بريد|إيميل|ايميل|واتس|تيليجرام|تلغرام",
-    "office_docs": r"\b(word|excel|powerpoint|pdf|docx|xlsx|pptx|spreadsheet|slides?)\b|ورد|اكسل|إكسل|بوربوينت",
-    "gaming_media": r"\b(steam|spotify|youtube|game|games)\b|لعبة|ألعاب|العاب|ستيم|مكتبة|سبوتيفاي|يوتيوب",
-    "dev_coding": r"\b(code|coding|terminal|script|refactor)\b|كود|ترمنال|ترمينال|برمجة",
+    "office_docs": r"\b(word|excel|powerpoint|pdf|docx|xlsx|pptx|spreadsheet|slides?)\b|(?<![مت])ورد\b|اكسل|إكسل|بوربوينت",
+    "gaming_media": r"\b(steam|spotify|youtube|game|games)\b|لعبة|ألعاب|العاب|ستيم|مكتبة(?!\s+\w)|سبوتيفاي|يوتيوب",
+    "dev_coding": r"\b(code|coding|terminal|script|refactor|git)\b|كود|ترمنال|ترمينال|برمجة",
 }
 _KEYWORD_RES = {k: re.compile(v, re.IGNORECASE) for k, v in _KEYWORDS.items()}
 

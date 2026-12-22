@@ -69,6 +69,23 @@ def test_post_pin_tool_result_is_sent_to_telegram():
     assert any("deleted test.py" in s for s in sent)
 
 
+def test_post_approval_outcome_reaches_the_log(caplog):
+    listen = main.make_approval_listener([None])
+    with caplog.at_level("INFO"):
+        for result in (ToolResult(success=False, output=None, error="disk full"),
+                       ToolResult(success=True, output={"content": "PRIVATE-FILE-TEXT"})):
+            listen("executed", mock.Mock(tool_name="file_write", channel="hud", meta={}, result=result))
+    logged = [r.getMessage() for r in caplog.records if "file_write" in r.getMessage()]
+    assert len(logged) == 2 and "disk full" in logged[0]
+    assert "PRIVATE-FILE-TEXT" not in caplog.text  # raw tool output may be private: not written to the log file
+
+
+def test_resumed_reply_reaches_the_log(caplog):
+    with caplog.at_level("INFO"):
+        main.on_resume_complete(mock.Mock(content="Saved both files."), "hud")
+    assert "Saved both files." in caplog.text
+
+
 def test_file_list_is_safe_and_lists(tmp_path):
     (tmp_path / "a.txt").write_text("x")
     (tmp_path / "sub").mkdir()

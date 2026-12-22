@@ -132,17 +132,27 @@ def make_approval_listener(bridge_ref: list, notify_telegram=send_telegram_messa
             if res is not None and getattr(res, "success", False):
                 out = getattr(res, "output", None)
                 detail = (out.get("message") if isinstance(out, dict) else None) or "تم بنجاح."
-                text = f"تم التنفيذ: {detail}"
+                text = logged = f"تم التنفيذ: {detail}"
                 if not (isinstance(out, dict) and out.get("message")) and out:
                     # Telegram caps messages at 4096 chars; the output is already redacted-at-source.
                     text = f"تم التنفيذ:\n{out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)}"[:4000]
             else:
                 err = getattr(res, "error", None) or req.meta.get("run_error") or "unknown"
-                text = f"تعذر تنفيذ الإجراء: {err}"
+                text = logged = f"تعذر تنفيذ الإجراء: {err}"
+            # Raw tool output (a file, a terminal dump) may be private: it is shown to the owner, not logged.
+            logger.info("Ultron (approved %s): %s", req.tool_name, logged[:500])
             update_hud_status(log_entry=f"Ultron: {text}")
             if req.channel == CHANNEL_TELEGRAM and bridge is not None:
                 notify_telegram(text)
     return _listener
+
+
+def on_resume_complete(res, origin) -> None:
+    """Deliver the final reply of a task that resumed after an approval."""
+    logger.info("Ultron: %s", res.content)
+    update_hud_status(state="Idle", log_entry=f"Ultron: {res.content}")
+    if origin == CHANNEL_TELEGRAM:
+        send_telegram_message_async(res.content)
 
 
 def telegram_tts_enabled() -> bool:
@@ -279,12 +289,7 @@ def main() -> None:
     executor.memory.summarizer = haiku_summarizer
     tg_bridge = [None]
     approvals.add_listener(make_approval_listener(tg_bridge))
-
-    def _on_resume_complete(res, origin):
-        update_hud_status(state="Idle", log_entry=f"Ultron: {res.content}")
-        if origin == CHANNEL_TELEGRAM:
-            send_telegram_message_async(res.content)
-    executor.on_resume_complete = _on_resume_complete
+    executor.on_resume_complete = on_resume_complete
     approvals.start_sweeper(interval=5.0)
     tts_manager = TTSManager(enabled=True)
 

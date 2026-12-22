@@ -867,6 +867,7 @@ class SpeechRecognitionListener:
         if text is not None:
             return text
         if self._whisper_model is None:
+            logger.warning("Speech dropped: no Groq transcript and no local Whisper model is loaded")
             return ""
         try:
             segments, _ = self._whisper_model.transcribe(samples_float32, beam_size=1)

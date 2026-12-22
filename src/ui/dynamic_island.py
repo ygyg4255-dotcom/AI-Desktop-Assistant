@@ -234,6 +234,9 @@ class DynamicIsland(QWidget):
             self.toggle_panel()
         super().mousePressEvent(event)
 
+    def mouseDoubleClickEvent(self, event):
+        event.accept()  # the first press already toggled; Qt's default would toggle straight back
+
     def toggle_panel(self) -> None:
         if self.panel is None:
             from src.ui.island_panel import HudPopup

@@ -29,6 +29,42 @@ def test_write_unverified_fails(monkeypatch):
     assert not r.success and "not verified" in r.error
 
 
+@pytest.mark.parametrize("text", ["one\ntwo\n", "one\r\ntwo\r\n", "السطر الأول\nالسطر الثاني\n"],
+                         ids=["lf", "crlf", "arabic"])
+def test_multiline_write_saves_the_exact_bytes(tmp_path, text):
+    r = T.handle_file_write({"path": "a.txt", "content": text}, approved=True)
+    assert r.success, r.error
+    assert (tmp_path / "a.txt").read_bytes() == text.encode("utf-8")
+    assert r.output["bytes_written"] == len(text.encode("utf-8"))
+
+
+@pytest.mark.parametrize("bad", ["x\ud83d", None], ids=["lone_surrogate", "not_text"])
+def test_unencodable_write_keeps_the_existing_file(tmp_path, bad):
+    (tmp_path / "a.txt").write_bytes(b"keep me")
+    r = T.handle_file_write({"path": "a.txt", "content": bad}, approved=True)
+    assert not r.success
+    assert (tmp_path / "a.txt").read_bytes() == b"keep me"
+    assert "Nothing was written" in r.error
+
+
+@pytest.mark.parametrize("before, after", [
+    ("a\nb\nc\n", "a\nX\nY\nc\n"),
+    ("a\r\nb\r\nc\r\n", "a\r\nX\r\nY\r\nc\r\n"),
+    ("a\nb\nc\r\nd\n", "a\nX\nY\nc\r\nd\n"),  # untouched lines keep their own ending
+], ids=["lf", "crlf", "mixed"])
+def test_code_edit_keeps_line_endings(tmp_path, before, after):
+    (tmp_path / "a.py").write_bytes(before.encode())
+    r = T.handle_code_edit({"path": "a.py", "old_string": "a\nb", "new_string": "a\nX\nY"}, approved=True)
+    assert r.success, r.error
+    assert (tmp_path / "a.py").read_bytes() == after.encode()
+
+
+def test_unencodable_code_edit_keeps_the_existing_file(tmp_path):
+    (tmp_path / "a.py").write_bytes(b"a = 1\n")
+    r = T.handle_code_edit({"path": "a.py", "old_string": "1", "new_string": "\ud83d"}, approved=True)
+    assert not r.success and (tmp_path / "a.py").read_bytes() == b"a = 1\n"
+
+
 def test_verify_file_detects_missing_and_size(tmp_path):
     assert "does not exist" in T._verify_file(tmp_path / "x", 0)
     (tmp_path / "e").write_text("")
