@@ -1,6 +1,8 @@
 """Multi-provider config, OpenAI-compatible translation, loopback guard, Anthropic caching intact."""
 import io
 import json
+import urllib.error
+import urllib.parse
 from unittest.mock import MagicMock
 
 import pytest
@@ -8,7 +10,8 @@ import pytest
 import ui_server
 from src.config import settings as S
 from src.services import openai_compat as oc
-from src.services.model_router import ModelRouter
+from src.services.ai_client import AIClient
+from src.services.model_router import ModelRouter, Route
 
 PORT = 5000
 BASE = f"http://127.0.0.1:{PORT}"
@@ -284,3 +287,325 @@ def test_anthropic_prompt_caching_intact():
     from src.services.ai_client import apply_prompt_caching
     out = apply_prompt_caching(json.loads(json.dumps(PAYLOAD)))
     assert "cache_control" in json.dumps(out)
+
+
+# ---- router: task-aware selection --------------------------------------------
+
+CLOUD = {"AI_API_KEY": "sk-ant-1", "AI_MODEL": "claude-sonnet-t", "AI_FAST_MODEL": "claude-haiku-t"}
+ROUTED = {**CLOUD, "ALTRON_AUTO_ROUTE": "true"}
+
+
+@pytest.fixture
+def router(env, monkeypatch, tmp_path):
+    """Build a router over a real AIClient from the given .env values."""
+    monkeypatch.setenv("ALTRON_DATA_DIR", str(tmp_path))
+    for k in ("ALTRON_AUTO_ROUTE", "AI_FAST_MODEL", "AI_FALLBACK_PROVIDER", "ALTRON_DAILY_BUDGET_USD"):
+        monkeypatch.delenv(k, raising=False)
+
+    def build(**values):
+        env.write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
+        S.invalidate_config_cache()
+        c = S.get_provider_config("anthropic")
+        return ModelRouter(AIClient(api_key=c["api_key"], model=c["model"]))
+    return build
+
+
+@pytest.mark.parametrize("message,signals,task,model", [
+    ("pause", {"local_intent_hit": True}, "local", "local"),
+    ("tell me a joke", {}, "chat", "claude-haiku-t"),
+    ("fix my script", {"active_packs": ("dev_coding",)}, "coding", "claude-sonnet-t"),
+    ("compare these two laptops", {}, "research", "claude-sonnet-t"),
+    ("sum up https://example.com", {}, "research", "claude-sonnet-t"),
+    ("analyze my spending", {}, "analysis", "claude-sonnet-t"),
+    ("حلل هذا التقرير", {}, "analysis", "claude-sonnet-t"),
+    ("do a then b", {"compound": True}, "analysis", "claude-sonnet-t"),
+    ("go on", {"history_depth": 9999}, "analysis", "claude-sonnet-t"),
+    ("pause", {"local_intent_hit": True, "tainted_resume": True}, "analysis", "claude-sonnet-t"),  # never downgraded
+])
+def test_route_picks_task_and_model(router, message, signals, task, model):
+    r = router(**ROUTED).route(message, **signals)
+    assert (r.task, r.model) == (task, model)
+    assert r.provider == ("local" if task == "local" else "anthropic")
+
+
+def test_route_keeps_the_configured_model_when_auto_route_is_off(router):
+    r = router(**CLOUD)
+    assert {r.route(m).model for m in ("tell me a joke", "compare these two laptops")} == {"claude-sonnet-t"}
+
+
+def _pin(r, model):
+    r.update_config(model=model)  # what the set_active_model tool does to the client it was given: the router
+    r.manual_model = r.model
+
+
+def test_route_respects_a_manual_model_until_the_next_config_save(router):
+    r = router(**ROUTED)
+    _pin(r, "claude-pinned")
+    assert r.route("tell me a joke").model == "claude-pinned"
+    r._anthropic.update_config(model="claude-sonnet-t")  # main.py saves on the inner client
+    assert r.manual_model is None and r.route("tell me a joke").model == "claude-haiku-t"
+
+
+def test_route_keeps_the_active_model_of_other_providers(router):
+    r = router(**ROUTED, AI_PROVIDER="ollama", OLLAMA_MODEL="llama-t").route("tell me a joke")
+    assert (r.task, r.provider, r.model) == ("chat", "ollama", "llama-t")
+
+
+# ---- router: fallback on provider failure --------------------------------------
+
+def _http(code):
+    return lambda: urllib.error.HTTPError("https://x", code, "err", {}, io.BytesIO(b"provider text"))
+
+
+def _down():
+    return urllib.error.URLError("network is unreachable")
+
+
+class _Wire:
+    """Network for both clients. ``fail[model]`` builds the error to raise; ``sent`` lists (host, model, key)."""
+    def __init__(self):
+        self.fail, self.sent, self.stream = {}, [], {}
+
+    def __call__(self, req, timeout=None):
+        body = json.loads(req.data)
+        self.sent.append((urllib.parse.urlparse(req.full_url).hostname, body["model"],
+                          req.get_header("X-api-key") or req.get_header("Authorization")))
+        if body["model"] in self.fail:
+            raise self.fail[body["model"]]()
+        if body.get("stream"):
+            return _Lines(self.stream.get(body["model"], [_sse_text(body["model"])]))
+        text = body["model"]
+        if "anthropic" in req.full_url:
+            return _Resp(json.dumps({"content": [{"type": "text", "text": text}]}).encode())
+        return _Resp(json.dumps({"choices": [{"message": {"content": text}}]}).encode())
+
+    @property
+    def models(self):
+        return [m for _, m, _ in self.sent]
+
+
+class _Lines(list):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _sse_text(text):
+    return b"data: " + json.dumps({"type": "content_block_delta", "index": 0,
+                                   "delta": {"type": "text_delta", "text": text}}).encode()
+
+
+SSE_OVERLOADED = b'data: {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}'
+
+
+@pytest.fixture
+def wire(monkeypatch):
+    w = _Wire()
+    monkeypatch.setattr("urllib.request.urlopen", w)
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", lambda self, req, timeout=None: w(req, timeout))
+    return w
+
+
+def _ask(r, model="claude-sonnet-t"):
+    out = r.make_tool_request({**PAYLOAD, "model": model}, max_attempts=1, backoff=0)
+    return out["content"][0]["text"]
+
+
+def _overspend():
+    from src.services import usage_tracker
+    usage_tracker.record("claude-sonnet-t", {"input_tokens": 50_000_000})
+
+
+def test_no_fallback_by_default(router, wire):
+    wire.fail["claude-sonnet-t"] = _http(529)
+    with pytest.raises(ConnectionError, match="529"):
+        _ask(router(**CLOUD, OPENAI_API_KEY="sk-o"))  # a saved key alone is not consent to use that provider
+    assert wire.models == ["claude-sonnet-t"]
+
+
+@pytest.mark.parametrize("failing,other", [("claude-sonnet-t", "claude-haiku-t"), ("claude-haiku-t", "claude-sonnet-t")])
+def test_auto_route_falls_back_to_the_other_claude_model(router, wire, failing, other):
+    wire.fail[failing] = _http(529)
+    assert _ask(router(**ROUTED), failing) == other
+    assert wire.models == [failing, other]
+
+
+def test_manual_model_is_never_swapped(router, wire):
+    r = router(**ROUTED)
+    _pin(r, "claude-sonnet-t")
+    wire.fail["claude-sonnet-t"] = _http(529)
+    with pytest.raises(ConnectionError):
+        _ask(r)
+    assert wire.models == ["claude-sonnet-t"]
+
+
+@pytest.mark.parametrize("code", [400, 401])
+def test_bad_request_or_key_never_falls_back(router, wire, code):
+    wire.fail["claude-sonnet-t"] = _http(code)
+    with pytest.raises(ConnectionError, match=str(code)):
+        _ask(router(**ROUTED, AI_FALLBACK_PROVIDER="openai", OPENAI_API_KEY="sk-o"))
+    assert len(wire.sent) == 1
+
+
+def test_named_provider_takes_over_with_its_own_key_then_primary_is_tried_again(router, wire):
+    r = router(**CLOUD, AI_FALLBACK_PROVIDER="openai", OPENAI_API_KEY="sk-o", OPENAI_MODEL="gpt-t")
+    wire.fail["claude-sonnet-t"] = _down
+    assert _ask(r) == "gpt-t"
+    assert wire.sent == [("api.anthropic.com", "claude-sonnet-t", "sk-ant-1"), ("api.openai.com", "gpt-t", "Bearer sk-o")]
+    wire.fail.clear()
+    assert _ask(r) == "claude-sonnet-t" and r.provider == "anthropic"
+
+
+def test_same_provider_is_tried_before_another_company(router, wire):
+    r = router(**ROUTED, AI_FALLBACK_PROVIDER="openai", OPENAI_API_KEY="sk-o", OPENAI_MODEL="gpt-t")
+    wire.fail.update({"claude-sonnet-t": _http(503), "claude-haiku-t": _http(503)})
+    assert _ask(r) == "gpt-t" and wire.models == ["claude-sonnet-t", "claude-haiku-t", "gpt-t"]
+
+
+def test_fallback_to_anthropic_sends_a_claude_model(router, wire):
+    r = router(**CLOUD, AI_PROVIDER="openai", OPENAI_API_KEY="sk-o", OPENAI_MODEL="gpt-t", AI_FALLBACK_PROVIDER="anthropic")
+    wire.fail["gpt-t"] = _http(500)
+    assert _ask(r, "gpt-t") == "claude-sonnet-t"
+
+
+@pytest.mark.parametrize("local", [
+    {"AI_PROVIDER": "ollama", "OLLAMA_MODEL": "llama-t"},
+    {"AI_PROVIDER": "custom", "CUSTOM_MODEL": "llama-t", "CUSTOM_BASE_URL": "http://127.0.0.1:1234/v1"},
+])
+def test_local_conversation_never_falls_back_to_the_cloud(router, wire, local):
+    r = router(**CLOUD, **local, AI_FALLBACK_PROVIDER="anthropic")
+    wire.fail["llama-t"] = _down
+    with pytest.raises(ConnectionError):
+        _ask(r, "llama-t")
+    assert [h for h, _, _ in wire.sent] == ["127.0.0.1"]
+
+
+@pytest.mark.parametrize("extra", [{"AI_FALLBACK_PROVIDER": "openai"}, {"AI_FALLBACK_PROVIDER": "nope"},
+                                   {"AI_FALLBACK_PROVIDER": "custom", "CUSTOM_BASE_URL": "https://x.example"}])
+def test_unusable_fallback_provider_is_ignored(router, wire, extra):
+    wire.fail["claude-sonnet-t"] = _down
+    with pytest.raises(ConnectionError):
+        _ask(router(**CLOUD, **extra))
+    assert len(wire.sent) == 1
+
+
+def test_over_budget_allows_only_cheaper_or_local_fallback(router, wire):
+    over = {**ROUTED, "ALTRON_DAILY_BUDGET_USD": "1"}
+    r = router(**over, AI_FALLBACK_PROVIDER="openai", OPENAI_API_KEY="sk-o", OPENAI_MODEL="gpt-t")
+    _overspend()
+    wire.fail.update({"claude-sonnet-t": _http(529)})
+    assert _ask(r) == "claude-haiku-t"  # cheaper: allowed
+    wire.sent.clear()
+    wire.fail = {"claude-haiku-t": _http(529)}
+    with pytest.raises(ConnectionError):
+        _ask(r, "claude-haiku-t")  # neither the dearer model nor a paid provider
+    assert wire.models == ["claude-haiku-t"]
+    assert _ask(router(**over, AI_FALLBACK_PROVIDER="ollama", OLLAMA_MODEL="llama-t"), "claude-haiku-t") == "llama-t"
+
+
+def test_when_every_fallback_fails_the_first_error_is_raised(router, wire, caplog):
+    r = router(**CLOUD, AI_FALLBACK_PROVIDER="openai", OPENAI_API_KEY="sk-o", OPENAI_MODEL="gpt-t")
+    wire.fail.update({"claude-sonnet-t": _http(529), "gpt-t": _http(401)})
+    with pytest.raises(ConnectionError, match="529"):
+        _ask(r)
+    assert "provider text" not in caplog.text
+
+
+def test_cancel_stops_before_the_fallback(router, wire):
+    r = router(**ROUTED)
+
+    def fail_after_cancel():
+        r.cancel()
+        return _http(529)()
+    wire.fail["claude-sonnet-t"] = fail_after_cancel
+    with pytest.raises(ConnectionError):
+        _ask(r)
+    assert wire.models == ["claude-sonnet-t"]
+
+
+@pytest.mark.parametrize("lines,spoken,models", [
+    ([SSE_OVERLOADED], ["claude-haiku-t"], ["claude-sonnet-t", "claude-haiku-t"]),
+    ([_sse_text("Hel"), SSE_OVERLOADED], ["Hel"], ["claude-sonnet-t"]),  # already spoken: never answered twice
+])
+def test_stream_falls_back_only_before_any_text(router, wire, lines, spoken, models):
+    r, heard = router(**ROUTED), []
+    wire.stream["claude-sonnet-t"] = lines
+    try:
+        r.stream_tool_request({**PAYLOAD, "model": "claude-sonnet-t"}, on_text=heard.append, max_attempts=1, backoff=0)
+    except ConnectionError:
+        assert len(models) == 1
+    assert heard == spoken and wire.models == models
+
+
+# ---- router: wired into the executor --------------------------------------------
+
+@pytest.fixture
+def agent(router, tmp_path, monkeypatch):
+    """An executor over a real router built from the given .env values."""
+    from src.agent.executor import AgentExecutor
+    from src.agent.memory import ConversationMemory
+    monkeypatch.setattr("time.sleep", lambda s: None)  # no waiting between retries
+
+    def build(**values):
+        return AgentExecutor(ai_client=router(**values), database=None,
+                             memory=ConversationMemory(memory_file=tmp_path / "m.json"))
+    return build
+
+
+def _turn(ex, wire, text):
+    """Run one turn; returns (response, models contacted in order, retries collapsed)."""
+    wire.sent.clear()
+    resp = ex._process_sync(text)
+    return resp, list(dict.fromkeys(wire.models))
+
+
+def test_executor_uses_the_level_and_model_from_route(agent, wire, monkeypatch):
+    ex = agent(**ROUTED)
+    monkeypatch.setattr(ModelRouter, "route", lambda self, message, **signals: Route(
+        task="coding", provider="anthropic", model="claude-routed", reason="code_pack", level="L3"))
+    assert _turn(ex, wire, "tell me a joke")[1] == ["claude-routed"] and ex._turn_level == "L3"
+
+
+def test_executor_turn_survives_an_overloaded_model(agent, wire):
+    wire.fail["claude-haiku-t"] = _http(529)
+    resp, models = _turn(agent(**ROUTED), wire, "tell me a joke")
+    assert resp.success and models == ["claude-haiku-t", "claude-sonnet-t"]
+
+
+def test_executor_over_budget_is_not_moved_to_the_dearer_model(agent, wire):
+    ex = agent(**ROUTED, ALTRON_DAILY_BUDGET_USD="1")
+    _overspend()
+    wire.fail["claude-haiku-t"] = _http(529)
+    resp, models = _turn(ex, wire, "tell me a joke")
+    assert not resp.success and models == ["claude-haiku-t"]
+
+
+def test_executor_never_sends_a_local_turn_to_the_cloud(agent, wire):
+    ex = agent(**ROUTED, AI_PROVIDER="ollama", OLLAMA_MODEL="llama-t", AI_FALLBACK_PROVIDER="anthropic")
+    wire.fail["llama-t"] = _down
+    resp, _ = _turn(ex, wire, "compare these two laptops")
+    assert not resp.success and {host for host, _, _ in wire.sent} == {"127.0.0.1"}
+
+
+def test_executor_cancel_stops_retries_and_fallback(agent, wire):
+    ex = agent(**ROUTED, AI_FALLBACK_PROVIDER="openai", OPENAI_API_KEY="sk-o", OPENAI_MODEL="gpt-t")
+
+    def fail_after_cancel():
+        ex.cancel()
+        return _http(529)()
+    wire.fail["claude-haiku-t"] = fail_after_cancel
+    with pytest.raises(ConnectionError):
+        ex._process_sync("tell me a joke")
+    assert wire.models == ["claude-haiku-t"]
+
+
+def test_executor_pinned_model_is_kept_until_the_next_config_save(agent, wire):
+    ex = agent(**ROUTED)
+    assert ex.registry.execute("set_active_model", model_name="haiku").success
+    wire.fail["claude-haiku-t"] = _http(529)
+    resp, models = _turn(ex, wire, "compare these two laptops")
+    assert not resp.success and models == ["claude-haiku-t"]  # neither routed nor swapped
+    ex._ai_client._anthropic.update_config(model="claude-sonnet-t")  # main.py saves on the inner client
+    assert _turn(ex, wire, "compare these two laptops")[1] == ["claude-sonnet-t"]

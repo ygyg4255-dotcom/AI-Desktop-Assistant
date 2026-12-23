@@ -4,13 +4,17 @@ import pytest
 
 from src.agent import executor as executor_mod
 from src.agent.approvals import ApprovalManager
-from src.agent.complexity import classify_turn
+from src.agent import complexity
+from src.agent.complexity import TurnDecision, decide_turn
 from src.agent.executor import AgentExecutor
 from src.agent.memory import ConversationMemory
 from src.agent.tools.base import Tool, ToolCategory, ToolResult
+from src.services import model_router as router_mod
+from src.services.model_router import ModelRouter
 
 SONNET, HAIKU = "claude-sonnet-test", "claude-haiku-test"
 TEXT = {"content": [{"type": "text", "text": "ok"}]}
+REASON = {"L2": "default", "L3": "compound"}
 
 
 @pytest.fixture
@@ -22,15 +26,24 @@ def make(tmp_path, monkeypatch):
     def build(route="true", provider="anthropic", demote="3"):
         cfg = {"ALTRON_AUTO_ROUTE": route, "ALTRON_AUTO_ROUTE_DEMOTE_AFTER": demote,
                "AI_MODEL": SONNET, "AI_FAST_MODEL": HAIKU}
-        monkeypatch.setattr(executor_mod, "get_config_value",
-                            lambda *keys, default="", **k: next((cfg[x] for x in keys if x in cfg), default))
-        monkeypatch.setattr(executor_mod, "classify_turn", lambda *a, **k: levels.pop(0))
+        for mod in (executor_mod, router_mod):
+            monkeypatch.setattr(mod, "get_config_value",
+                                lambda *keys, default="", **k: next((cfg[x] for x in keys if x in cfg), default))
+        monkeypatch.setattr(router_mod, "get_provider_config", lambda p: {"model": SONNET, "api_key": "k", "base_url": ""})
+
+        def scripted(*_a, **_k):
+            level = levels.pop(0)
+            return TurnDecision(level, REASON[level])
+        monkeypatch.setattr(complexity, "decide_turn", scripted)
         ai = MagicMock()
         ai._model = ai.model = SONNET
         ai.provider = provider
         ai.manual_model = None
         ai.make_tool_request.side_effect = lambda payload, **k: (sent.append(payload), TEXT)[1]
-        ex = AgentExecutor(ai_client=ai, database=None, memory=ConversationMemory(memory_file=tmp_path / "m.json"))
+        router = ModelRouter(ai, provider)
+        if provider != "anthropic":
+            router._compat = ai  # the other provider's client, without a network
+        ex = AgentExecutor(ai_client=router, database=None, memory=ConversationMemory(memory_file=tmp_path / "m.json"))
         return ex, ai
 
     def run(ex, *lv):
@@ -65,11 +78,13 @@ def test_hysteresis_and_l3_reset(make):
     assert run(ex2, "L3", "L2", "L2", "L3", "L2", "L2", "L2") == [SONNET] * 6 + [HAIKU]
 
 
-def test_l1_does_not_touch_state(make):
-    build, _, _ = make
+def test_l1_does_not_touch_state(make, monkeypatch):
+    build, run, _ = make
     ex, _ = build(demote="2")
-    ex._pick_model("L3")
-    assert ex._pick_model("L1") == SONNET and ex._route_l2_streak == 0 and ex._route_on_primary
+    run(ex, "L3")
+    monkeypatch.setattr(complexity, "decide_turn", decide_turn)
+    ex._ai_client.route("pause", local_intent_hit=True)  # must not count as one of the two chat turns
+    assert [ex._ai_client.route("hello there").model for _ in range(2)] == [SONNET, HAIKU]
 
 
 def test_non_anthropic_unchanged(make):
@@ -110,7 +125,7 @@ def _resume(ex, taint, model=HAIKU):
 def test_resume_escalates_only_when_tainted(make, monkeypatch, taint, level, model):
     build, _, sent = make
     ex, _ = build()
-    monkeypatch.setattr(executor_mod, "classify_turn", classify_turn)  # the fixture stubs it
+    monkeypatch.setattr(complexity, "decide_turn", decide_turn)  # the fixture stubs it
     _resume(ex, taint)
     assert (ex._turn_level, ex._turn_model, [p["model"] for p in sent]) == (level, model, [model])
 
@@ -118,7 +133,7 @@ def test_resume_escalates_only_when_tainted(make, monkeypatch, taint, level, mod
 def test_tainted_resume_with_auto_route_off_keeps_paused_model(make, monkeypatch):
     build, _, sent = make
     ex, _ = build(route="false")
-    monkeypatch.setattr(executor_mod, "classify_turn", classify_turn)
+    monkeypatch.setattr(complexity, "decide_turn", decide_turn)
     _resume(ex, (True, True))
     assert (ex._turn_level, sent[0]["model"]) == ("L3", HAIKU)
 
@@ -126,8 +141,8 @@ def test_tainted_resume_with_auto_route_off_keeps_paused_model(make, monkeypatch
 def test_tainted_resume_respects_manual_model(make, monkeypatch):
     build, _, sent = make
     ex, ai = build()
-    monkeypatch.setattr(executor_mod, "classify_turn", classify_turn)
-    ai.manual_model = "claude-manual-test"
+    monkeypatch.setattr(complexity, "decide_turn", decide_turn)
+    ai.manual_model = ai._model = "claude-manual-test"  # set_active_model sets both
     _resume(ex, (True, True))
     assert (ex._turn_level, sent[0]["model"]) == ("L3", "claude-manual-test")
 
@@ -137,7 +152,7 @@ def test_pause_approve_resume_end_to_end(make, monkeypatch, first_tool, level, r
     """Read something, hit a gated tool, approve it: only the turn that read untrusted content moves to the primary."""
     build, _, sent = make
     ex, ai = build()
-    monkeypatch.setattr(executor_mod, "classify_turn", classify_turn)
+    monkeypatch.setattr(complexity, "decide_turn", decide_turn)
     ex._approvals = ApprovalManager(dispatch=lambda fn: fn())
     ran = []
 
@@ -193,7 +208,7 @@ def test_ai_client_honours_payload_model():
 def test_manual_model_sticks_over_auto_route(make):
     build, run, _ = make
     ex, ai = build()
-    ai.manual_model = "claude-manual-test"
+    ai.manual_model = ai._model = "claude-manual-test"  # set_active_model sets both
     assert run(ex, "L2", "L3", "L2") == ["claude-manual-test"] * 3
 
 

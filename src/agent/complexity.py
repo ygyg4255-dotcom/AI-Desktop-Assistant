@@ -1,5 +1,5 @@
 """Turn complexity classifier: pure, deterministic, zero-LLM. The level is logged and, when ALTRON_AUTO_ROUTE is on,
-picks the model (AgentExecutor._pick_model)."""
+picks the model (ModelRouter.route)."""
 import re
 from typing import NamedTuple, Sequence
 

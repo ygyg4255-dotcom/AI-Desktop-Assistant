@@ -26,7 +26,8 @@ recorded speech (STT only) to Groq Whisper.
   `complexity.py` (`classify_turn()`: pure, deterministic, zero-LLM classifier; L1 = a local
   intent hit, L3 = compound, 2+ tool packs or `dev_coding` matched by this message, a URL/attachment, or research
   verbs in English or Arabic; L2 otherwise. The executor labels every new turn (`Turn <id> level=Lx` at INFO; a
-  resumed turn keeps its level) and records it; the level picks the model when `ALTRON_AUTO_ROUTE` is on). Key points:
+  resumed turn keeps its level, or becomes L3 if it read untrusted content) and records it; level and model both come from
+  `ModelRouter.route()`, see "Auto model routing"). Key points:
   `approvals.py` also holds `describe_action()` (plain-language previews used by HUD and Telegram,
   no raw args in Telegram) and the optional PIN flow (`pin_required`, `verify_pin_and_approve`,
   rate limit and lockout). `files.py` has `file_list` (SAFE), Recycle Bin `file_delete`
@@ -99,7 +100,8 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 - **S2 JSON-only, allow-listed providers:** `AIClient` stays hard-coded to `api.anthropic.com`
   (prompt caching). `ModelRouter` can switch live to openai/gemini/ollama/custom through
   `src/services/openai_compat.py`: fixed endpoints for openai/gemini, Ollama loopback only,
-  custom `https://` or loopback `http://`; keys stay per provider (`PROVIDER_ENV`). The `research` tool's
+  custom `https://` or loopback `http://`; keys stay per provider (`PROVIDER_ENV`). Another provider is used during an
+  outage only if `AI_FALLBACK_PROVIDER` names it (see "Provider fallback"). The `research` tool's
   summarizer is the exception to live switching: it always goes to `api.anthropic.com` via `AIClient`. State-changing endpoints require
   `Content-Type: application/json`. Config values cannot contain line breaks. The only
   other host is `api.groq.com`, hard-coded in `groq_stt.py` and used solely for audio
@@ -136,6 +138,19 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 `ALTRON_AUTO_ROUTE` (default `false`) enables Haiku/Sonnet routing per turn for the Anthropic provider (L2 -> fast model, L3 -> primary);
 `ALTRON_AUTO_ROUTE_DEMOTE_AFTER` (default `3`) is how many consecutive L2 turns demote back to the fast model. `set_active_model`
 pins the model (`AIClient.manual_model`) over auto-routing until the next `update_config(model=...)`.
+`ModelRouter.route()` (`src/services/model_router.py`) is the only place a turn's model is picked: it maps the classifier's reason
+to a task (local, chat, coding, research, analysis; chat -> fast model, the rest -> primary) and counts the L2 turns. The executor
+calls it exactly once per new turn (`_route_turn`); a bare `AIClient` always uses its own model.
+
+## Provider fallback
+In `ModelRouter`, per request, only for an outage (connection error, stream error, or a status in `RETRYABLE_HTTP`), in this order:
+1. the other Claude model: only when Anthropic answered with an error, `ALTRON_AUTO_ROUTE` is on and no model is pinned;
+2. `AI_FALLBACK_PROVIDER` (default empty = off; anthropic/openai/gemini/ollama/custom), with that provider's own key and model.
+   Read by `configure()`: at startup and on a HUD save. A saved key alone never enables it.
+
+Keep these guards: never from a local (loopback) model to a cloud provider; never on a bad key or bad request; never after a cancel
+(`AgentExecutor.cancel()` forwards to the router) or once reply text has streamed; over `ALTRON_DAILY_BUDGET_USD` only the cheaper
+Claude model or a local provider. If every fallback fails, the first error is raised.
 
 ## Prompt constraint
 `prompts/system_prompt.txt` must stay under **6900 characters** (a test enforces it; the cap covers that file only, the embedded `AgentExecutor.SYSTEM_PROMPT` is ~9,395 chars). Trim wording

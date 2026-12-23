@@ -59,18 +59,21 @@ def test_classify_turn_rejects_unknown_signal():
 
 
 def test_real_classifier_with_auto_route(tmp_path, monkeypatch):
-    """The executor's unchanged call still works: L1 makes no API call, L2 -> fast model, L3 -> primary."""
+    """Through the router: L1 makes no API call, L2 -> fast model, L3 -> primary."""
     from src.agent import executor as executor_mod
     from src.agent.memory import ConversationMemory
+    from src.services import model_router as router_mod
     cfg = {"ALTRON_AUTO_ROUTE": "true", "AI_MODEL": "sonnet-test", "AI_FAST_MODEL": "haiku-test"}
-    monkeypatch.setattr(executor_mod, "get_config_value",
-                        lambda *keys, default="", **k: next((cfg[x] for x in keys if x in cfg), default))
+    for mod in (executor_mod, router_mod):
+        monkeypatch.setattr(mod, "get_config_value",
+                            lambda *keys, default="", **k: next((cfg[x] for x in keys if x in cfg), default))
+    monkeypatch.setattr(router_mod, "get_provider_config", lambda p: {"model": cfg["AI_MODEL"], "api_key": "k", "base_url": ""})
     monkeypatch.setattr(executor_mod, "update_hud_status", lambda *a, **k: None)
     sent = []
     ai = MagicMock(_model="sonnet-test", model="sonnet-test", provider="anthropic", manual_model=None)
     ai.make_tool_request.side_effect = lambda payload, **k: (
         sent.append(payload["model"]), {"content": [{"type": "text", "text": "ok"}]})[1]
-    ex = executor_mod.AgentExecutor(ai_client=ai, database=None,
+    ex = executor_mod.AgentExecutor(ai_client=router_mod.ModelRouter(ai, "anthropic"), database=None,
                                     memory=ConversationMemory(memory_file=tmp_path / "m.json"))
     ex._process_sync("what time is it")
     assert (ex._turn_level, sent) == ("L1", [])

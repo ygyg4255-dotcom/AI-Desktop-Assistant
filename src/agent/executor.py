@@ -10,7 +10,7 @@ import threading
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
-from typing import Optional, List, Dict, Any, Callable, Sequence, Union
+from typing import Optional, List, Dict, Any, Callable, Sequence, Tuple, Union
 from dataclasses import dataclass, field
 from enum import Enum
 from concurrent.futures import Future
@@ -43,10 +43,11 @@ from src.agent.verifiers import VERIFIERS, verify_result
 from src.agent.tool_prompts import strip_action_tag, tag_reply, tool_result_prompt
 from src.services.ai_client import AIClient, Message
 from src.services.hud_status import get_hud_status, update_hud_status
+from src.services.model_router import ModelRouter
 from src.services.sentence_chunker import SentenceChunker
 from src.config.log import get_logger, redact_secrets
 from src.config.paths import get_desktop_dir
-from src.config.settings import DEFAULT_FAST_MODEL, DEFAULT_MODEL, get_config_value
+from src.config.settings import get_config_value
 
 APPROVED_OUTCOME_MAX_CHARS = 300
 # Tools whose success reply is built locally (no second LLM call).
@@ -832,8 +833,6 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._turn_level = "L2"  # complexity label; picks the model when auto-routing is on
         self._turn_id = ""
         self._turn_model = ""  # model chosen once per turn (auto-routing); "" before a turn picks one
-        self._route_on_primary = False  # auto-route hysteresis: currently on the primary (Sonnet) model
-        self._route_l2_streak = 0  # consecutive L2 turns spent on the primary model
         self._outcome_base = 0  # a resumed turn only reports its own tool outcomes
         self._stt_done_ts: Optional[float] = None
         self._turn_compound = False
@@ -1477,28 +1476,12 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         m = getattr(self._ai_client, "active_model", None)
         return m if isinstance(m, str) and m else str(getattr(self._ai_client, "_model", ""))
 
-    def _pick_model(self, level: str) -> str:
-        """Model for this turn, chosen once. Off, non-Anthropic or L1: the client's configured model, state untouched."""
-        base = self._client_model()
-        if level == "L1" or not self._auto_route_on() or getattr(self._ai_client, "provider", "") != "anthropic":
-            return base
-        manual = getattr(self._ai_client, "manual_model", None)
-        if isinstance(manual, str) and manual:
-            return manual  # set_active_model pins the model over auto-routing
-        primary = get_config_value("AI_MODEL", "ANTHROPIC_MODEL", default=DEFAULT_MODEL)
-        fast = get_config_value("AI_FAST_MODEL", default=DEFAULT_FAST_MODEL)
-        if level == "L3":
-            self._route_on_primary, self._route_l2_streak = True, 0
-        elif self._route_on_primary:
-            try:
-                after = max(1, int(get_config_value("ALTRON_AUTO_ROUTE_DEMOTE_AFTER", default="3")))
-            except ValueError:
-                after = 3
-            self._route_l2_streak += 1
-            if self._route_l2_streak >= after:
-                self._route_on_primary, self._route_l2_streak = False, 0
-                return fast  # this is the N-th L2 turn: already demoted
-        return primary if self._route_on_primary else fast
+    def _route_turn(self, message: str, **signals) -> Tuple[str, str]:
+        """(level, model) for this turn, from the router. Call it once per turn: the router counts turns."""
+        if isinstance(self._ai_client, ModelRouter):
+            route = self._ai_client.route(message, **signals)
+            return route.level, route.model
+        return classify_turn(message, **signals), self._client_model()  # a bare client has only its own model
 
     def _flush_turn(self, turn_id: str, resp: Optional["AgentResponse"]) -> None:
         """Shadow-mode baseline: hand this turn's outcomes to the usage tracker. Never raises."""
@@ -1594,15 +1577,19 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         # Fast Local Intent Router (Bypass LLM for instant system controls and YouTube playback)
         # Compound requests go to the LLM: a local intent would run only one of the steps.
         local_intent = None if resume_prompt or _is_compound(user_message) else match_local_intent(user_message)
-        if resume_prompt is None:  # the level picks the model when auto-routing is on (_pick_model)
+        if resume_prompt is None:
             self._turn_compound = _is_compound(user_message)
-            self._turn_level = classify_turn(
+            self._turn_level, turn_model = self._route_turn(
                 user_message, local_intent_hit=bool(local_intent), compound=self._turn_compound,
                 active_packs=self._tool_router.matched_packs(user_message))
-        elif self._turn_tainted:  # fail-safe: never finish on the paused turn's cheaper level
-            self._turn_level = classify_turn(user_message, tainted_resume=True)
-        elif resume_level:
-            self._turn_level = resume_level
+        else:  # a resumed turn finishes on the model that started it, unless it is tainted and routed
+            turn_model = resume_model or self._client_model()
+            if self._turn_tainted:  # fail-safe: never finish on the paused turn's cheaper level
+                self._turn_level, routed_model = self._route_turn(user_message, tainted_resume=True)
+                if self._auto_route_on():
+                    turn_model = routed_model
+            elif resume_level:
+                self._turn_level = resume_level
         logger.info("Turn %s level=%s", self._turn_id, self._turn_level)
         stt_done = usage_tracker.take_stt_done() if origin == CHANNEL_VOICE else None
         if local_intent:
@@ -1675,11 +1662,6 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 error=result.error if not result.success else None
             )
 
-        # Chosen once per turn; a resumed turn finishes on the model that started it, unless it is tainted and routed.
-        if resume_prompt is None or (self._turn_tainted and self._auto_route_on()):
-            turn_model = self._pick_model(self._turn_level)
-        else:
-            turn_model = resume_model or self._client_model()
         self._turn_model = turn_model
         iteration = 0
         final_content = ""
@@ -2124,6 +2106,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
     def cancel(self) -> None:
         """Cancel current execution."""
         self._cancel_flag = True
+        self._ai_client.cancel()  # stops retries and provider fallback for a request already in flight
         if self._pending_permission:
             self._pending_permission.reject()
         self._state = AgentState.IDLE
