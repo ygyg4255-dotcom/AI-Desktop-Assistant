@@ -31,7 +31,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from src.agent.permissions import _QUOTE_CONCAT
+from src.agent.permissions import _QUOTE_CONCAT, SECRET_ENV_READ
 from src.config.log import get_logger, redact_secrets
 from src.security import pin as pin_mod
 
@@ -167,7 +167,7 @@ _COMMAND_RISKS = tuple((re.compile(rx, re.IGNORECASE), en, ar) for rx, en, ar in
      r"|\s[-/]e(?:c|nc\w*)?\s", "run hidden or generated code", "تشغيل كود مخفي أو مولّد"),
     (r"\b(?:python[\d.]*|pythonw|py|node|powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32|start-process|saps|start|invoke-item)\b"
      r"(?![\\/])|\.(?:exe|bat|cmd|ps1|vbs|msi)\b", "run a program or script", "تشغيل برنامج أو سكربت"),
-    (r"(?<!\$)\benv:|^\s*set\s*$", "read environment variables (may hold keys)", "قراءة متغيرات النظام (قد تحتوي مفاتيح)"),
+    (r"(?<!\$)\benv:|" + SECRET_ENV_READ, "read environment variables (may hold keys)", "قراءة متغيرات النظام (قد تحتوي مفاتيح)"),
 ))
 _READ_COMMANDS = frozenset((
     "get-childitem get-item get-content get-process get-service get-date get-volume get-psdrive get-ciminstance measure-object select-object "
@@ -211,9 +211,9 @@ def describe_command(args: Dict[str, Any], arabic: bool) -> str:
 
     Read from the command itself, never from the model's summary, so the owner does not have to trust the model."""
     raw = str((args or {}).get("command") or "")
-    text = redact_secrets(_clean(raw))
-    folded = _QUOTE_CONCAT.sub("", text).translate({ord(c): None for c in "^`'\""})  # escapes that split a command name
-    risks = [ar if arabic else en for rx, en, ar in _COMMAND_RISKS if rx.search(text) or rx.search(folded)]
+    plain, text = _clean(raw), redact_secrets(_clean(raw))  # risks come from the real text: redaction must not hide one
+    folded = _QUOTE_CONCAT.sub("", plain).translate({ord(c): None for c in "^`'\""})  # escapes that split a command name
+    risks = [ar if arabic else en for rx, en, ar in _COMMAND_RISKS if rx.search(plain) or rx.search(folded)]
     if risks:
         what = ("أمر يستطيع: " if arabic else "Command that can: ") + " + ".join(risks)
     elif str((args or {}).get("shell") or "powershell").lower() != "cmd" and _only_reads(raw):

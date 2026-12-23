@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from enum import Enum
 
-from src.config.log import get_logger
+from src.config.log import SECRET_ENV_NAME, get_logger
 from src.config.paths import get_runtime_dir, is_network_path
 
 logger = get_logger(__name__)
@@ -402,6 +402,14 @@ _TERMINAL_ASK = re.compile(
     r"|\bsystemctl\s+(?:reboot|poweroff|halt)\b|\binit\s+[06]\b",
     re.IGNORECASE,
 )
+# N-31: reads a secret variable by name (%X%, !X!, $env:X, sh $X) or dumps the environment. Also names the risk on approval cards.
+SECRET_ENV_READ = (
+    rf"[%!]{SECRET_ENV_NAME}(?=[%!:])|\benv:{SECRET_ENV_NAME}|(?-i:\$\{{?{SECRET_ENV_NAME})"
+    r"|(?:^|[;&|({\n]|\s[-/](?:\w*c|k|command)(?=\W|set\b)|\b(?:do|else)\b|\bif\b[^\n]{0,200}\s)[\s@(]*(?:set(?:\s+\w+)?|env(?:\.exe)?)\s*(?=$|[&|;)}>\n])"
+    r"|\bprintenv\b|\bgetenvironmentvariables?\b|\.environment(?:variables)?\b(?!\])|\benvironment::"
+    r"|(?:\bhkcu:?|\bhkey_current_user|\bsession manager)[\\/]+environment\b"
+)
+_SECRET_ENV_READ_RE = re.compile(SECRET_ENV_READ, re.IGNORECASE)
 # cmd ^-escapes, PowerShell backtick escapes and 'Rem'+'ove-Item' concatenation hide words from the regex.
 _QUOTE_CONCAT = re.compile(r"""['"]\s*\+\s*['"]""")
 
@@ -424,10 +432,11 @@ def _risky_terminal_arg(token: str) -> bool:
 
 
 def needs_approval_terminal_command(command: str) -> bool:
-    """True if the command shuts down/restarts, moves/deletes files, uninstalls software, or can't be classified."""
+    """True if the command shuts down/restarts, moves/deletes files, uninstalls software, reads secret variables,
+    or can't be classified."""
     text = str(command or "")
     folded = _QUOTE_CONCAT.sub("", text).translate({ord(c): None for c in "^`'\""})
-    return (not text.strip() or bool(_TERMINAL_ASK.search(text) or _TERMINAL_ASK.search(folded))
+    return (not text.strip() or any(rx.search(t) for rx in (_TERMINAL_ASK, _SECRET_ENV_READ_RE) for t in (text, folded))
             or any(_risky_terminal_arg(t) for t in _ARG_SPLIT.split(text) + _ARG_SPLIT.split(folded))
             or any(_risky_terminal_arg(q.strip()) for m in _QUOTED.findall(text) for q in m if q))
 
