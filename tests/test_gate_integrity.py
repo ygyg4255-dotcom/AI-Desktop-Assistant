@@ -97,6 +97,13 @@ def test_resumed_steps_after_an_approved_download_stay_untrusted(tmp_path):
     assert next(iter(ex._resume_ctx.values()))["taint"] == (True, True)
 
 
+def test_untrusted_prompt_names_the_action_in_a_few_words(tmp_path):
+    ex = _executor(tmp_path)
+    ex._turn_untrusted = True
+    res = ex._execute_tool_with_permission("gui_click", {"x": 1, "y": 2})
+    assert res.permission_message == "Gui click after reading untrusted content"
+
+
 # -- H-2: web_fetch cannot carry data out once the turn read untrusted content -------------
 def _untrusted_turn(tmp_path, user_message, result_repr="{}"):
     ex = _executor(tmp_path, ["gmail_read_message"])

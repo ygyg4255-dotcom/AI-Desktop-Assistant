@@ -7,6 +7,7 @@ import re
 from src.config.log import get_logger, redact_secrets
 import src.agent.screen_geometry as geo
 from src.agent.permissions import foreground_is_shell, needs_approval_gui_hotkey, needs_approval_gui_type, protected_process_reason
+from src.agent.local_router import parse_move_command
 from src.agent.tools.base import ToolResult
 
 logger = get_logger(__name__)
@@ -330,6 +331,10 @@ def _move_application_window(params: Dict[str, Any]) -> ToolResult:
         except Exception as e:
             return ToolResult(success=False, output=None, error=f"Failed to swap windows: {e}")
 
+    command = parse_move_command(window_query)
+    if command:  # never search for a window titled with the whole sentence
+        window_query, position, _kind = command
+
     if not window_query:
         return ToolResult(
             success=False,
@@ -481,16 +486,18 @@ def _move_application_window(params: Dict[str, Any]) -> ToolResult:
         )
 
 
+_WINDOW_WORDS = re.compile(r"\b(?:window|browser)\b|نافذ[ةه]|متصفح", re.IGNORECASE)
+
+
 def handle_desktop_icon_position(params: Dict[str, Any]) -> ToolResult:
     """Handle visual positioning of desktop icons on the Windows screen."""
-    target = params.get("target", "").strip()
+    target = str(params.get("target") or "").strip()
     position = params.get("position", "center")
+    command = parse_move_command(target)
+    if command:  # the model passed the whole sentence instead of the name
+        target, position, _kind = command
     x = params.get("x")
     y = params.get("y")
-
-    # Strict safety net: If target mentions a window, browser, or app, redirect to handle_move_application_window
-    if any(w in target.lower() for w in ("نافذة", "نافذه", "متصفح", "المتصفح", "برنامج", "window", "browser", "omniroute", "chrome", "brave")):
-        return handle_move_application_window({"window_query": target, "position": position})
 
     if not target:
         return ToolResult(
@@ -500,12 +507,15 @@ def handle_desktop_icon_position(params: Dict[str, Any]) -> ToolResult:
         )
 
     try:
-        from src.services.desktop_icon_service import position_desktop_icon
+        from src.services.desktop_icon_service import get_desktop_icons, position_desktop_icon
+        # Only an explicit window word means a window; an icon can be named after an app ("extension chrome").
+        if _WINDOW_WORDS.search(target) and not any(ic["name"].lower() == target.lower() for ic in get_desktop_icons()):
+            return handle_move_application_window({"window_query": target, "position": position})
         res = position_desktop_icon(target=target, position=position, x=x, y=y)
         if res.get("success"):
             return ToolResult(success=True, output=res)
-        else:
-            return ToolResult(success=False, output=None, error=res.get("error", "Failed to move desktop icon"))
+        return ToolResult(success=False, output=res if res.get("results") else None,
+                          error=res.get("error", "Failed to move desktop icon"))
     except Exception as e:
         return ToolResult(success=False, output=None, error=str(e))
 

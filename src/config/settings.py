@@ -11,6 +11,7 @@ import os
 import sys
 import json
 import threading
+import time
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Optional, Dict, Any
@@ -54,7 +55,7 @@ def invalidate_config_cache() -> None:
     with _CONFIG_LOCK:
         _CONFIG_VERSION += 1
     with _ENV_LOCK:
-        _ENV_CACHE.update(path=None, stamp=None, vars={})
+        _ENV_CACHE.update(path=None, stamp=None, vars={}, failed=None)
 
 
 def resolve_env_path(data_dir: Optional[Path] = None) -> Path:
@@ -80,33 +81,55 @@ def resolve_env_path(data_dir: Optional[Path] = None) -> Path:
 # Parsed .env cache keyed on (path, mtime, size) so hot paths (Telegram sends,
 # HUD polls) do not re-read the file on every call.
 _ENV_LOCK = threading.Lock()
-_ENV_CACHE: Dict[str, Any] = {"path": None, "stamp": None, "vars": {}}
+_ENV_CACHE: Dict[str, Any] = {"path": None, "stamp": None, "vars": {}, "failed": None}
 
 
-def read_env_vars(env_path: Optional[Path] = None) -> Dict[str, str]:
-    """Parsed key/values of the .env file (empty dict if it is missing or unreadable)."""
+def _load_env_retrying(path: Path, delays) -> Dict[str, str]:
+    """load_env_file, waiting out the instant in which os.replace (a settings save, OneDrive) blocks readers."""
+    for delay in delays:
+        try:
+            return load_env_file(path)
+        except PermissionError:
+            time.sleep(delay)
+    return load_env_file(path)
+
+
+def read_env_vars(env_path: Optional[Path] = None, strict: bool = False) -> Dict[str, str]:
+    """Parsed key/values of the .env file (empty dict if it is missing or unreadable).
+
+    ``strict`` raises instead when the file exists but cannot be read. A failed read is never cached.
+    """
     path = Path(env_path) if env_path is not None else resolve_env_path()
     stamp = _env_stamp(path)
     with _ENV_LOCK:
         if stamp is not None and _ENV_CACHE["path"] == path and _ENV_CACHE["stamp"] == stamp:
             return dict(_ENV_CACHE["vars"])
+        known_bad = _ENV_CACHE["failed"] == (path, stamp)
     try:
-        values = load_env_file(path)
+        values = _load_env_retrying(path, () if known_bad else (0.02, 0.05, 0.1))  # a lasting failure is not waited on again
     except (OSError, UnicodeDecodeError) as err:
-        logger.warning("Could not read %s, ignoring it: %s", path.name, type(err).__name__)
-        values = {}
+        with _ENV_LOCK:
+            repeated = _ENV_CACHE["failed"] == (path, stamp)
+            _ENV_CACHE["failed"] = (path, stamp)
+        if not repeated:  # the HUD polls: one warning per failure, not one per call
+            logger.warning("Could not read %s (%s): approvals are refused and camera, microphone, files and keyboard "
+                           "are OFF until it is readable", path.name, type(err).__name__)
+        if strict:
+            raise
+        return {}
     with _ENV_LOCK:
-        _ENV_CACHE.update(path=path, stamp=stamp, vars=dict(values))
+        _ENV_CACHE.update(path=path, stamp=stamp, vars=dict(values), failed=None)
     return values
 
 
-def get_config_value(*keys: str, default: str = "", env_path: Optional[Path] = None) -> str:
+def get_config_value(*keys: str, default: str = "", env_path: Optional[Path] = None, strict: bool = False) -> str:
     """Canonical config lookup: .env file, then process environment, then default.
 
     Within each source the keys are tried in order (aliases such as
     "AI_API_KEY", "ANTHROPIC_API_KEY") and the first non-empty value wins.
+    ``strict`` raises when .env exists but cannot be read (see read_env_vars).
     """
-    file_vars = read_env_vars(env_path)
+    file_vars = read_env_vars(env_path, strict)
     for source in (file_vars, os.environ):
         for key in keys:
             value = source.get(key)
@@ -125,7 +148,8 @@ def get_active_config_dict() -> Dict[str, Any]:
         version = _CONFIG_VERSION
         s = Settings()
         value = s.get_config_dict()
-        c.update(stamp=(version, _env_stamp(s.env_path)), env_path=s.env_path, value=value)
+        if _ENV_CACHE["failed"] is None:  # defaults from an unreadable .env must not stick
+            c.update(stamp=(version, _env_stamp(s.env_path)), env_path=s.env_path, value=value)
         return dict(value)
 
 
@@ -153,15 +177,17 @@ def _format_env_value(value: str) -> str:
 
 
 def load_env_file(env_path: Path) -> dict:
-    """Load environment variables from .env file."""
+    """Load environment variables from .env file (empty if missing; any other read error is raised)."""
     env_vars = {}
-    if env_path.exists():
+    try:
         with open(env_path, "r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if line and not line.startswith("#") and "=" in line:
                     key, value = line.split("=", 1)
                     env_vars[key.strip()] = _unquote_env_value(value)
+    except FileNotFoundError:
+        return {}
     return env_vars
 
 
@@ -174,21 +200,22 @@ def is_masked_key(key: str) -> bool:
 
 
 def update_env_file(updates: Dict[str, Optional[str]], env_path: Optional[Path] = None) -> None:
-    """Persist ``updates`` to .env and os.environ; a value of None removes that key."""
+    """Persist ``updates`` to .env (atomically) and os.environ; a value of None removes that key."""
     for k, v in updates.items():
         if any(c in str(v or "") + k for c in "\r\n"):
             raise ValueError(f"Line breaks are not allowed in .env values ({k})")
     if env_path is None:
         env_path = resolve_env_path()
     lines = []
-    if env_path.exists():
-        try:
-            with open(env_path, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-        except Exception as err:
-            # Rebuilding from scratch would drop unrelated settings, so refuse to overwrite.
-            logger.error("Could not read %s: %s", env_path.name, type(err).__name__)
-            raise
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        logger.debug("%s does not exist yet; creating it", env_path.name)
+    except Exception as err:
+        # Rebuilding from scratch would drop unrelated settings, so refuse to overwrite.
+        logger.error("Could not read %s: %s", env_path.name, type(err).__name__)
+        raise
 
     keys_written = set()
     new_lines = []
@@ -208,13 +235,29 @@ def update_env_file(updates: Dict[str, Optional[str]], env_path: Optional[Path] 
         if k not in keys_written and v is not None:
             new_lines.append(f"{k}={_format_env_value(v)}\n")
 
+    # Named .env.*: gitignored and a sensitive path, like the file itself. Unique per thread: the HUD server is threaded.
+    tmp = env_path.with_name(f"{env_path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     try:
         env_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(env_path, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             f.writelines(new_lines)
+            f.flush()
+            os.fsync(f.fileno())
+        for delay in (0.05, 0.1, 0.2, 0.4, None):
+            try:
+                os.replace(tmp, env_path)
+                break
+            except PermissionError:  # Windows refuses while anyone (OneDrive, another thread) has the file open
+                if delay is None:
+                    raise
+                time.sleep(delay)
     except Exception as err:
         # Never include values (they may hold the API key) in the message.
         logger.error("Failed to write %s: %s", env_path.name, type(err).__name__)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as cleanup_err:
+            logger.warning("Could not remove %s: %s", tmp.name, type(cleanup_err).__name__)
         raise
 
     for k, v in updates.items():

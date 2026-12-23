@@ -47,6 +47,7 @@ def _no_ambient_user_permissions(monkeypatch, tmp_path):
     settings.invalidate_config_cache()
     for name in ("camera", "microphone", "files", "keyboard"):  # an import-time .env load can leak these into os.environ
         monkeypatch.delenv(f"ALTRON_ALLOW_{name.upper()}", raising=False)
+    monkeypatch.delenv("ALTRON_DAILY_BUDGET_USD", raising=False)  # a real cap would refuse the model calls tests fake
 
 
 @pytest.fixture(autouse=True)

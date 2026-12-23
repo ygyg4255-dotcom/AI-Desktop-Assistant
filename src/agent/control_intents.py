@@ -8,6 +8,7 @@ transcripts and normal requests cannot shut Ultron down by accident.
 import string
 from typing import Callable, Optional
 
+from src.config import capabilities
 from src.config.log import get_logger
 
 logger = get_logger(__name__)
@@ -155,11 +156,17 @@ class ControlHandler:
             return "تم قفل الموافقات؛ سأطلب الرمز من جديد." if ar else "Locked. Approvals will ask for your PIN again."
         if action == CAMERA_START:
             if self._start_camera is not None and not self._start_camera():
+                if capabilities.settings_error():
+                    return ("تعذر تشغيل الكاميرا لأنه تعذرت قراءة ملف الإعدادات (.env). أغلق أي برنامج يستخدمه ثم أعد المحاولة." if ar else
+                            "I couldn't start the camera: the settings file (.env) cannot be read. Close any program using it, then try again.")
                 return "تعذر تشغيل الكاميرا." if ar else "I couldn't start the camera. Check that it's connected and not in use."
             return "تم تشغيل الكاميرا." if ar else "Camera on. I'll only look when you ask."
         if action == CAMERA_STOP:
             if self._stop_camera is not None:
                 self._stop_camera()
             return "تم إيقاف الكاميرا." if ar else "Camera off."
-        self._clear_memory()
+        if self._clear_memory() is False:
+            return ("مسحت ذاكرة المحادثة، لكن تعذر حذف أرشيف المحادثات لأن برنامجا آخر يستخدمه. أعد المحاولة بعد قليل." if ar else
+                    "I cleared the conversation memory, but couldn't delete the conversation archive because another program is using it. "
+                    "Try again in a moment.")
         return "تم مسح ذاكرة الجلسة السابقة." if ar else "Done. I've cleared the saved conversation memory."

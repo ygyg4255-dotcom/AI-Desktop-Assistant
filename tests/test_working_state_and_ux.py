@@ -6,7 +6,7 @@ import types
 import pytest
 
 import main
-from src.agent import executor, tools
+from src.agent import executor, tools, working_state
 from src.agent.working_state import WorkingState
 from src.services.telegram_service import TypingIndicator
 
@@ -24,6 +24,17 @@ def test_tracks_and_renders_entities():
     assert "m1" in out and "[ignore]" not in out and "\nrules" not in out  # subject sanitised
     assert "last opened app: calc" in out and "last closed app: vscode" in out
     assert len(out.splitlines()) <= 5
+
+
+def test_listing_keeps_exact_names_and_expires(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(working_state.time, "monotonic", lambda: now[0])
+    ws = WorkingState()
+    long = "report [final] " + "x" * 60 + ".pdf"
+    ws.update("file_list", {}, {"path": "C:\\Desk", "entries": [{"name": "Her", "type": "folder"}, {"name": long, "type": "file"}]})
+    assert "Her" in ws.render() and long in ws.render()  # a shortened name could not be moved
+    now[0] += working_state._LISTING_TTL + 1
+    assert ws.render() == ""
 
 
 def test_failed_close_is_not_recorded_as_closed():

@@ -17,7 +17,7 @@ from concurrent.futures import Future
 
 from src.agent.tools.base import ToolResult, strip_internal_keys
 from src.agent.tools.registry import ToolRegistry, create_default_registry
-from src.agent.working_state import WorkingState
+from src.agent.working_state import OPEN_STATUSES, WorkingState, receipts_text
 from src.agent.tool_router import PARALLEL_SAFE, ToolRouter
 from src.agent.complexity import classify_turn
 from src.services import usage_tracker
@@ -26,6 +26,10 @@ from src.agent.approvals import (
     ApprovalManager,
     args_hash,
     describe_action_ar,
+    describe_command,
+    describe_icon_moves,
+    pin_prompt_ar,
+    POSITIONS_AR,
     CHANNEL_HUD,
     CHANNEL_LOCAL,
     CHANNEL_TELEGRAM,
@@ -40,7 +44,7 @@ from src.services import memory_service, scheduler
 from src.services.user_profile import read_profile
 from src.agent.tools.system import register_model_client
 from src.agent.verifiers import VERIFIERS, verify_result
-from src.agent.tool_prompts import strip_action_tag, tag_reply, tool_result_prompt
+from src.agent.tool_prompts import MAX_TOOL_FAILURES, strip_action_tag, tag_reply, tool_result_prompt
 from src.services.ai_client import AIClient, Message
 from src.services.hud_status import get_hud_status, update_hud_status
 from src.services.model_router import ModelRouter
@@ -50,10 +54,11 @@ from src.config.paths import get_desktop_dir
 from src.config.settings import get_config_value
 
 APPROVED_OUTCOME_MAX_CHARS = 300
-# Tools whose success reply is built locally (no second LLM call).
+# Tools whose success reply is built locally (no second LLM call). desktop_icon_position is not one of them: icons are
+# moved in batches, and a local reply would end the turn early or report only the last icon.
 DIRECT_ACTION_TOOLS = frozenset({
     "system_control", "app_open", "browser_open", "browser_search", "youtube_play", "create_and_send_pdf",
-    "send_to_telegram", "desktop_icon_position", "move_application_window", "capture_and_inspect_screen",
+    "send_to_telegram", "move_application_window", "capture_and_inspect_screen",
     "capture_camera", "camera_send_to_telegram", "camera_start", "camera_stop", "whatsapp_send", "whatsapp_read", "clipboard_manager",
 })
 # Read-only tools that are safe to run twice; retried once on a transient error. Mutating tools are never listed.
@@ -61,6 +66,8 @@ RETRYABLE_TOOLS = frozenset({"file_search", "file_list", "system_info", "process
                              "note_read", "todo_list", "list_reminders", "web_fetch", "web_search", "gmail_list_messages",
                              "gmail_read_message", "browser_list_tabs", "browser_read_page", "steam_search_store",
                              "file_read", "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read"})
+# Usually called once per item: after an approval the turn resumes when a folder was listed, so the other items still run.
+FILE_BATCH_TOOLS = frozenset({"file_move", "file_copy", "file_delete"})
 _TRANSIENT_RE = re.compile(r"timed? ?out|temporar|busy|being used by another process|try again|connection (?:reset|aborted)", re.I)
 # A request listing several actions ("a, b and then c"); such turns must not fast-return after one tool.
 # Commas between digits (1,000 / 3,5) are not separators; Arabic "و" counts only alone or glued to a common action verb.
@@ -70,6 +77,20 @@ _COMPOUND_RE = re.compile(
     r"|\bو(?:ابحث|ا?فتح|[أا]غلق|[أا]رسل|[أا]وقف|شغ[ّل]*ل|اكتب|اضغط|افتح|ادخل|انسخ|احذف|انقل"
     r"|احفظ|ادفع|لخّ?ص|[إا]قر[أا](?!ر)|اعرض|اعمل|[أا]نشئ|ارفع|(?:نزّ?ل|حمّ?ل|ترجم)(?![ةت]|ات)|ثبّ?ت|نفّ?ذ|[أا]ضف|امسح|اطبع"
     r"|ابعث|شارك|قارن|حلّ?ل|[أا]خبر|[أا]عطي?ني|ذكّ?رني|قل\b)", re.IGNORECASE)
+
+
+# A question about earlier work ("are you sure?"). Whole utterance only: "are you sure? move it again" is a request.
+_AUDIT_RE = re.compile(
+    r"^\s*(?:(?:هل\s+)?[أاإ]?نت\s+مت[أا]كد[ةه]?|مت[أا]كد[ةه]?|ماذا\s+تقول|ماذا\s+تقصد|هل\s+(?:تمت?|نجحت?|اكتملت?|انته\w+)\b[^?؟.!,،\n]*"
+    r"|(?:are\s+)?you\s+sure(?:\s+about\s+(?:that|this|it))?|what\s+(?:are\s+you\s+saying|do\s+you\s+mean)"
+    r"|did\s+(?:it|that|they|you)\b[^?؟.!,،\n]*|is\s+(?:it|that)\s+done)\s*[?؟!.]*\s*$", re.IGNORECASE)
+# A reply that owns up to a problem; without one, items that were not done are added from the receipts.
+# shortcut: word match only, so "x is not big, and y was moved" passes for a failed y; compare per item if that shows up.
+_ADMITS_RE = re.compile(r"\b(?:not|fail\w*|unable|could|error|waiting|pending)\b|n't|لم |لا |ليس|تعذ|فشل|غير |بانتظار|❌|⚠|⏳", re.IGNORECASE)
+
+
+def _is_arabic(text: str) -> bool:
+    return any('\u0600' <= ch <= '\u06ff' for ch in text or "")
 
 
 def _is_compound(message: str) -> bool:
@@ -227,6 +248,12 @@ TAINT_EXEMPT_TOOLS = frozenset({
     "steam_library", "steam_search_store", "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read",
     "app_close", "window_close",
 })
+# All that may run while answering a question about earlier work: reads and a look at the screen.
+AUDIT_TOOLS = (TAINT_EXEMPT_TOOLS - {"app_close", "window_close"}) | {"capture_and_inspect_screen"}
+# These run code or can carry data out in a URL: an earlier approval in the turn never covers them.
+TAINT_ALWAYS_ASK_TOOLS = frozenset({
+    "terminal_execute", "claude_code_run", "schedule_task", "workspace_routine", "open_url", "browser_open", "browser_open_url",
+})
 _PROVIDER_MESSAGES = {  # kind -> (English, Arabic); never includes raw provider text (may echo URLs/keys)
     "rate": ("The AI service is busy (rate limited). Please wait a moment and try again.",
              "خدمة الذكاء الاصطناعي مشغولة حاليا. انتظر قليلا ثم حاول مرة أخرى."),
@@ -238,6 +265,14 @@ _PROVIDER_MESSAGES = {  # kind -> (English, Arabic); never includes raw provider
             "لا أستطيع الوصول إلى خدمة الذكاء الاصطناعي. تحقق من اتصال الإنترنت وحاول مرة أخرى."),
     "bad": ("The AI service sent back an empty or unreadable reply. Please try again.",
             "أعادت الخدمة ردا فارغا أو غير مفهوم. حاول مرة أخرى."),
+    "budget": ("I've reached today's AI spending limit, so I can't use the AI until tomorrow. Simple local commands still "
+               "work. To continue now, raise ALTRON_DAILY_BUDGET_USD in the .env file.",
+               "وصلت إلى حد الإنفاق اليومي للذكاء الاصطناعي، لذلك لا أستطيع استخدامه حتى الغد. الأوامر المحلية البسيطة ما زالت "
+               "تعمل. للمتابعة الآن ارفع قيمة ALTRON_DAILY_BUDGET_USD في ملف .env."),
+    "budget_invalid": ("The daily spending limit (ALTRON_DAILY_BUDGET_USD in the .env file) is not a number, so I can't use "
+                       "the AI. Write it like 2.50.",
+                       "حد الإنفاق اليومي (ALTRON_DAILY_BUDGET_USD في ملف .env) ليس رقما، لذلك لا أستطيع استخدام الذكاء "
+                       "الاصطناعي. اكتبه هكذا: 2.50."),
     "other": ("I couldn't get an answer from the AI service. Please try again.",
               "لم أحصل على رد من خدمة الذكاء الاصطناعي. حاول مرة أخرى."),
 }
@@ -250,7 +285,9 @@ class MalformedModelResponse(ValueError):
 def describe_provider_error(err: BaseException, arabic: bool = False) -> str:
     """Fixed, user-safe sentence for a failed model request (classified from the error text/type)."""
     text = f"{err}".lower()
-    if isinstance(err, MalformedModelResponse):
+    if isinstance(err, usage_tracker.BudgetError):
+        kind = err.kind
+    elif isinstance(err, MalformedModelResponse):
         kind = "bad"
     elif "http 429" in text:
         kind = "rate"
@@ -296,7 +333,7 @@ def _url_host_named(host: str, text: str) -> bool:
 
 
 _EXTERNAL_TOOL_RE = re.compile(r"web|browse|fetch|search|read|http|terminal|screenshot|screen|ocr|clipboard|youtube|claude_code|camera|vision|telegram", re.I)
-from src.agent.local_router import match_local_intent  # noqa: E402,F401 (tests patch executor.match_local_intent)
+from src.agent.local_router import match_local_intent, parse_move_command  # noqa: E402,F401 (tests patch executor.match_local_intent)
 
 
 def clean_tool_confirmation(
@@ -407,28 +444,8 @@ def clean_tool_confirmation(
         else:
             return f"✅ Opened {app_name or 'application'}."
 
-    elif last_tool_name == "desktop_icon_position":
-        target = last_tool_input.get("target", "")
-        pos = str(last_tool_input.get("position", "center")).lower().replace("-", "_").replace(" ", "_")
-        pos_ar_map = {
-            "center": "وسط الشاشة",
-            "middle": "وسط الشاشة",
-            "centre": "وسط الشاشة",
-            "top": "أعلى الشاشة",
-            "bottom": "أسفل الشاشة",
-            "left": "يسار الشاشة",
-            "right": "يمين الشاشة",
-            "top_left": "أعلى يسار الشاشة",
-            "top_right": "أعلى يمين الشاشة",
-            "bottom_left": "أسفل يسار الشاشة",
-            "bottom_right": "أسفل يمين الشاشة",
-        }
-        pos_ar = pos_ar_map.get(pos, "الموضع المحدد")
-        pos_en = pos.replace("_", " ").title()
-        if is_arabic:
-            return f"✅ تم تحريك أيقونة '{target}' إلى {pos_ar} بنجاح!"
-        else:
-            return f"✅ Successfully moved '{target}' icon to {pos_en} on the desktop!"
+    elif last_tool_name == "desktop_icon_position" and out_dict.get("results"):
+        return receipts_text(out_dict["results"], is_arabic)
 
     elif last_tool_name == "capture_and_inspect_screen":
         active = out_dict.get("active_window", "")
@@ -445,20 +462,7 @@ def clean_tool_confirmation(
         pos = out_dict.get("position", "")
         if pos == "swap":
             return out_dict.get("message", "✅ Swapped the two windows.")
-        pos_ar_map = {
-            "right": "يمين الشاشة",
-            "left": "يسار الشاشة",
-            "center": "وسط الشاشة",
-            "top": "أعلى الشاشة",
-            "bottom": "أسفل الشاشة",
-            "top_right": "أعلى يمين الشاشة",
-            "top_left": "أعلى يسار الشاشة",
-            "bottom_right": "أسفل يمين الشاشة",
-            "bottom_left": "أسفل يسار الشاشة",
-            "maximize": "ملء الشاشة",
-            "minimize": "شريط المهام",
-        }
-        pos_ar = pos_ar_map.get(pos, "الموضع المطلوب")
+        pos_ar = POSITIONS_AR.get(pos, "الموضع المطلوب")
         pos_en = pos.replace("_", " ").title()
         if is_arabic:
             return f"✅ تم تحريك وضبط نافذة '{title or 'التطبيق'}' في {pos_ar} بنجاح!"
@@ -632,26 +636,12 @@ def intercept_raw_code_or_payload(
     )
 
     if has_raw_code:
-        pos = "right"
-        if any(w in user_message.lower() for w in ("يمين", "right")):
-            pos = "right"
-        elif any(w in user_message.lower() for w in ("يسار", "شمال", "left")):
-            pos = "left"
-        elif any(w in user_message.lower() for w in ("وسط", "منتصف", "center", "middle")):
-            pos = "center"
-        elif any(w in user_message.lower() for w in ("أعلى", "اعلى", "top")):
-            pos = "top"
-        elif any(w in user_message.lower() for w in ("أسفل", "اسفل", "bottom")):
-            pos = "bottom"
-        elif any(w in user_message.lower() for w in ("تكبير", "maximize")):
-            pos = "maximize"
-        elif any(w in user_message.lower() for w in ("تصغير", "minimize")):
-            pos = "minimize"
-
-        res = executor._execute_tool("move_application_window", {
-            "window_query": user_message,
-            "position": pos
-        })
+        command = parse_move_command(user_message)
+        if not command or command[2] != "window":  # no clear window name: never search for one titled with the sentence
+            res = ToolResult(success=False, output=None, error="the model answered with code instead of an action")
+        else:
+            pos = command[1]
+            res = executor._execute_tool("move_application_window", {"window_query": command[0], "position": pos})
 
         if res.success:
             title = res.output.get("window_title", "")
@@ -661,10 +651,7 @@ def intercept_raw_code_or_payload(
                 msg = f"✅ Successfully moved window '{title}' to {pos}!"
             return msg, res
         else:
-            if is_arabic:
-                return "✅ تم تنفيذ الأمر بنجاح.", res
-            else:
-                return "✅ Action executed successfully.", res
+            return (f"❌ تعذر تنفيذ العملية: {res.error}" if is_arabic else f"❌ Operation failed: {res.error}"), res
 
     return None
 
@@ -836,7 +823,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._outcome_base = 0  # a resumed turn only reports its own tool outcomes
         self._stt_done_ts: Optional[float] = None
         self._turn_compound = False
+        self._turn_audit = False  # this message only asks about earlier work: nothing may change
         self._turn_tainted = self._turn_untrusted = self._turn_private = self._turn_private_read = False
+        self._taint_approved = False  # the owner approved a step after seeing the untrusted-content warning
         self._turn_search_urls: set = set()  # URLs web_search returned this turn
         self._turn_seen: List[str] = [""]  # user text + this turn's tool results (web_fetch URL check)
         self._memory.clear()
@@ -1047,6 +1036,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._turn_private_read = True
         if _reads_untrusted(tool_name, tool_input):
             self._turn_tainted = self._turn_untrusted = True
+            self._taint_approved = False  # new content: the earlier approval did not cover it
             if tool_name == "clipboard_manager":
                 self._turn_private = True  # the reply may quote clipboard text: kept out of history (audit M-9)
         update_hud_status(phase="executing_tool", log_entry=None)
@@ -1072,7 +1062,12 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._working_state.update(tool_name, tool_input, result.output)
             if tool_name == "load_tool_pack":
                 self._tool_router.activate(str(tool_input.get("pack_name") or "").strip())
+            if tool_name == "capture_and_inspect_screen" and isinstance(result.output, dict):
+                check = self._working_state.recheck_icons()
+                if check:  # the real positions, next to the picture
+                    result.output["desktop_icon_check"] = check
         if not result.requires_permission:
+            self._working_state.record(tool_name, tool_input, result)
             self._turn_outcomes.append((tool_name, result.success))
         if not result.success and not result.requires_permission:
             self._tool_failures[tool_name] = self._tool_failures.get(tool_name, 0) + 1
@@ -1119,18 +1114,19 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         if ctx and time.monotonic() - ctx.get("ts", 0) > _RESUME_CTX_TTL:
             ctx = None  # N-16: left over from a denied/expired approval; never resume a stale turn
         if ctx:
-            self._resume_after_approval(ctx, tool_name, result)
+            result.answered = self._resume_after_approval(ctx, tool_name, result)
         return result
 
-    def _resume_after_approval(self, ctx: Dict[str, Any], tool_name: str, result: ToolResult) -> None:
-        """Re-enter the agent loop so the steps after an approved tool still run."""
+    def _resume_after_approval(self, ctx: Dict[str, Any], tool_name: str, result: ToolResult) -> bool:
+        """Re-enter the agent loop so the steps after an approved tool still run. True when the user got a reply about ``result``."""
         done = ctx["done"] + [f"{tool_name} {'ok' if result.success else 'failed'}"]
         prompt = (f"[System] Approved step finished. Steps done so far: {', '.join(done)}. "
-                  "Continue with the remaining steps of my original request, then give one short summary.")
+                  f"{ctx.get('queued', '')}Continue with the remaining steps of my original request, then give one short summary.")
         self._cancel_flag = False
         # Another turn may have run while this one waited: put this turn's own state back.
         self._turn_outcomes = ctx.get("outcomes", []) + [(tool_name, result.success)]
         self._turn_private = self._turn_private or ctx.get("private", False)
+        self._taint_approved = ctx.get("taint_approved", False)
         self._messages = list(ctx.get("messages", []))
         try:
             self._append_tool_feedback(tool_name, json.dumps(result.output, ensure_ascii=False, default=str)
@@ -1140,12 +1136,17 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                                       resume_outcomes=done, resume_messages=self._messages)
         except Exception:
             logger.exception("Resuming after approved %s failed", tool_name)
-            return
-        if self.on_resume_complete:
-            try:
-                self.on_resume_complete(resp, ctx["origin"])
-            except Exception:
-                logger.exception("on_resume_complete failed")
+            return False
+        if not self.on_resume_complete:
+            return False
+        try:
+            self.on_resume_complete(resp, ctx["origin"])
+        except Exception:
+            logger.exception("on_resume_complete failed")
+            return False
+        # Paused again: the next prompt says what comes next, so only a one-line confirmation of this step is still worth sending.
+        has_message = isinstance(result.output, dict) and bool(result.output.get("message"))
+        return resp.success or (resp.error == "awaiting approval" and not has_message)
 
     def _record_approved_outcome(self, tool_name: str, result: ToolResult) -> None:
         """Tell the conversation an approved tool finished, so "did you do it?" is answered truthfully.
@@ -1175,9 +1176,11 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                               pin: bool = False, args: Optional[Dict[str, Any]] = None) -> str:
         """User-facing text for a pending approval; depends on where the request came from."""
         secs = int(DEFAULT_TTL)
+        if tool_name == "terminal_execute":
+            summary = describe_command(args or {}, arabic=False)
         if pin and origin == CHANNEL_TELEGRAM:
-            where_en, where_ar = "reply here with your PIN (or send cancel)", "أرسل الرمز السري هنا (أو أرسل إلغاء)"
-        elif pin:
+            return pin_prompt_ar(tool_name, args or {}, summary) if arabic else f"PIN needed: {' '.join(summary.split())}"
+        if pin:
             where_en, where_ar = "enter your PIN in the HUD approvals panel", "أدخل الرمز السري في لوحة الموافقات في الواجهة"
         elif origin == CHANNEL_TELEGRAM:
             where_en, where_ar = "tap Approve or Deny on the Telegram message", "اضغط موافقة أو رفض في رسالة تيليجرام"
@@ -1186,26 +1189,29 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             where_en, where_ar = "please approve it on screen in the HUD, not by voice", "يرجى الموافقة على الشاشة في الواجهة، وليس بالصوت"
         else:
             where_en, where_ar = "approve or deny it in the HUD approvals panel", "وافق أو ارفض من لوحة الموافقات في الواجهة"
-        if pin and origin == CHANNEL_TELEGRAM:
-            if arabic:
-                return (f"مطلوب تأكيد بالرمز السري\nالإجراء: {describe_action_ar(tool_name, args or {}, summary)}\n"
-                        f"أرسل الرمز السري للتنفيذ، أو \"إلغاء\" للرفض (صالح لمدة {secs} ثانية).")
-            return f"PIN required. Action: {summary}. Reply with your PIN, or send cancel (valid for {secs}s)."
         if arabic:
             return f"بانتظار موافقتك: {describe_action_ar(tool_name, args or {}, summary)}. {where_ar} (تنتهي خلال {secs} ثانية)."
         return f"Waiting for your approval: {summary}. To continue, {where_en} (expires in {secs}s)."
 
     def _request_approval(self, tool_name: str, tool_input: Dict[str, Any], result: ToolResult,
-                          user_message: str = "") -> str:
+                          user_message: str = "", queued: Sequence[Dict[str, Any]] = ()) -> str:
         """Turn a gated ToolResult into a visible message (never drop it silently).
 
         With an ApprovalManager attached this creates a normal approval request
         bound to the exact args the handler saw; without one, it explains that
         the action was not run.
         """
-        summary = result.permission_message or f"Run {tool_name}"
+        summary = redact_secrets(result.permission_message or f"Run {tool_name}")
         arabic = any('؀' <= c <= 'ۿ' for c in (user_message or ""))
+        if tool_name == "desktop_icon_position":
+            batch = [str(i.get("target")) for i in (tool_input, *(u["input"] for u in queued if u["name"] == tool_name))]
+            names = batch if len(batch) > 1 else self._working_state.size_matches_left(user_message) or batch
+            summary = describe_icon_moves(names, tool_input, arabic)
+        elif tool_name in ("terminal_execute", "schedule_task"):  # what it can do only: the full text is in the HUD card
+            logger.info("Approval pending for %s: %s", tool_name,
+                        describe_command(tool_input, arabic=False) if tool_name == "terminal_execute" else tool_input.get("action_name"))
         self._pending_permission = None
+        self._working_state.record(tool_name, tool_input)  # pending until it really runs
         if self._approvals is None:
             return (f"يتطلب هذا الإجراء موافقة ولم يتم تنفيذه: {summary}" if arabic
                     else f"This action needs approval and was not run: {summary}")
@@ -1221,13 +1227,20 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
     def _approval_response(self, tool_name: str, tool_input: Dict[str, Any], result: ToolResult,
                            user_message: str, tools_used: List[str],
-                           tool_outcomes: Optional[List[str]] = None, more_steps: bool = False) -> AgentResponse:
+                           tool_outcomes: Optional[List[str]] = None, more_steps: bool = False,
+                           queued: Sequence[Dict[str, Any]] = ()) -> AgentResponse:
         """End the turn with a pending-approval message (persisted like any reply).
 
         ``more_steps`` (other tools already ran, are queued, or the request looks compound) makes
-        run_approved resume the task once the approval is executed.
+        run_approved resume the task once the approval is executed. ``queued`` are the calls of the same
+        model reply that did not run; the resumed turn is told about them (each still goes through the gate).
         """
-        content = self._request_approval(tool_name, tool_input, result, user_message)
+        content = self._request_approval(tool_name, tool_input, result, user_message, queued)
+        for u in queued:
+            self._working_state.record(u["name"], u["input"])
+        # A command's output is for the model to read: answer from it, or go on with what the user asked (a move by size).
+        more_steps = more_steps or tool_name == "terminal_execute" or (
+            tool_name in FILE_BATCH_TOOLS and self._working_state.listing() is not None)
         if more_steps and self._approvals is not None:
             now = time.monotonic()
             args = strip_internal_keys(tool_input)
@@ -1238,8 +1251,13 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 "messages": [*self._messages, Message(
                     role="assistant", content=f"Using tool: {tool_name} with input: {json.dumps(args, ensure_ascii=False)}")],
                 "outcomes": list(self._turn_outcomes), "private": self._turn_private,
+                "queued": "".join(f"Planned but not run yet: {u['name']} "
+                                  f"{json.dumps(strip_internal_keys(u['input']), ensure_ascii=False)}. " for u in queued),
                 # the approved tool's own output (e.g. a download) taints the resumed steps too
                 "level": self._turn_level, "model": self._turn_model,
+                # a non-DANGEROUS tool asking in an untrusted turn means the untrusted-content gate is what gets approved
+                "taint_approved": (self._turn_untrusted and not _reads_untrusted(tool_name, tool_input)
+                                   and (self._taint_approved or not self._gate.is_dangerous(tool_name))),
                 "taint": (self._turn_tainted or _reads_untrusted(tool_name, tool_input),
                           self._turn_untrusted or _reads_untrusted(tool_name, tool_input))}
         self._messages.append(Message(role="assistant", content=content, timestamp=time.time()))
@@ -1298,20 +1316,30 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 error=f"Unknown tool: {tool_name}"
             )
 
+        if self._turn_audit and tool_name not in AUDIT_TOOLS:
+            self._tool_failures[tool_name] = MAX_TOOL_FAILURES  # do not invite another try
+            return ToolResult(success=False, output=None, error=(
+                "Not run: the user only asked about earlier work. Answer from the item status in [Active Context] "
+                "or a read-only check, and offer to retry what is not done."))
+
+        if tool_name == "desktop_icon_position":  # before the approval gate: never ask a PIN for an item the condition excludes
+            outside = self._working_state.outside_size_filter(str((tool_input or {}).get("target") or ""), self._turn_seen[0])
+            if outside:
+                return ToolResult(success=False, output=None, error=outside)
+
         net_command = tool_name == "terminal_execute" and bool(
             _TERMINAL_NET_RE.search(str((tool_input or {}).get("command") or "")))  # file dumps taint after, not before
         if ((self._turn_untrusted or net_command) and tool_name not in TAINT_EXEMPT_TOOLS
-                and not self._gate.is_dangerous(tool_name)):  # untiered tools are gated too (fail closed)
+                and not self._gate.is_dangerous(tool_name)  # untiered tools are gated too (fail closed)
+                and (not self._taint_approved or tool_name in TAINT_ALWAYS_ASK_TOOLS)):
             # Untrusted text was read this turn (or this command downloads some): no silent actions.
             return ToolResult(success=False, output=None, requires_permission=True, permission_message=(
-                "This command downloads web content; confirm it is what you asked for." if not self._turn_untrusted else
-                "This turn read untrusted content (email, web, file, screen or clipboard); "
-                "confirm this action is what you asked for."))
+                "Run a command that downloads web content" if not self._turn_untrusted else
+                f"{tool_name.replace('_', ' ').capitalize()} after reading untrusted content"))
         if self._turn_untrusted and tool_name == "web_fetch" and not self._fetch_vouched(tool_input):
             # A URL nobody gave verbatim could carry data read this turn to an attacker (audit H-2).
             return ToolResult(success=False, output=None, requires_permission=True, permission_message=(
-                f"Fetch {str((tool_input or {}).get('url') or '')[:200]} after reading untrusted content; "
-                "confirm this URL is what you asked for."))
+                f"Fetch {str((tool_input or {}).get('url') or '')[:200]} after reading untrusted content"))
 
         if (tool_name == "network_control" and str((tool_input or {}).get("action", "")).lower() == "wifi_off"
                 and self._origin == CHANNEL_VOICE and _telegram_is_active()):
@@ -1523,11 +1551,14 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._turn_search_urls = set()
         if resume_prompt is None:
             self._turn_tainted = self._turn_untrusted = self._turn_private = self._turn_private_read = False
+            self._taint_approved = False
             self._turn_outcomes = []
+            self._working_state.begin_turn()
         else:  # a resumed turn keeps the paused turn's taint even if another turn ran in between
             self._turn_tainted = self._turn_tainted or bool(resume_taint[0])
             self._turn_untrusted = self._turn_untrusted or bool(resume_taint[1])
             self._turn_private_read = self._turn_private_read or bool(resume_taint[1])  # fail closed: read state not snapshotted
+        self._turn_audit = resume_prompt is None and bool(_AUDIT_RE.match(user_message or ""))
         tools_used = []
         tool_outcomes: List[str] = list(resume_outcomes)
 
@@ -1559,7 +1590,16 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         turn_idx = len(self._messages) - 1
         mem_block = ""
         # Volatile state rides on this turn's user message (a copy), never in the cached system prompt.
+        if self._turn_audit:
+            self._working_state.recheck_icons()  # answer from where the icons are now
         ctx_block = self._working_state.render()
+        if self._turn_audit and ctx_block:
+            ctx_block += "\nThis message only asks about earlier work: answer from the status above or a read-only check, change nothing."
+        plan = self._working_state.pending_plan
+        if not self._turn_audit:
+            self._working_state.pending_plan = []  # kept below only if still not acted on
+            picked = next(filter(None, map(self._working_state.size_filter_text, (user_message, *reversed(plan)))), "")
+            ctx_block += f"\n{picked}" if picked else ""  # sizes are known, so the block is never empty here
         ctx_block = ctx_block + "\n\n" if ctx_block else ""
         if resume_prompt is None:
             try:
@@ -1631,8 +1671,11 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 tools_used.append(tool_name)
                 tool_outcomes.append(f"{tool_name} {'ok' if result.success else 'failed'}")
             render = local_intent.get("render")
+            receipts = self._working_state.turn_items()
             if result.success and render:
                 final_content = render(result.output)
+            elif receipts:
+                final_content = receipts_text(receipts, _is_arabic(user_message))
             elif result.success and isinstance(result.output, dict) and result.output.get("message"):
                 final_content = result.output["message"]
             else:
@@ -1833,6 +1876,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                     except Exception:
                         logger.debug("_process_sync: ignored error", exc_info=True)
 
+                final_content = final_content if final_content.strip() else self._silent_reply(user_message)
+
                 # Intercept raw JSON tool calls or raw Python code leaked as text
                 intercepted = intercept_raw_code_or_payload(
                     text=final_content,
@@ -1855,6 +1900,12 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                     )
 
                 final_content = sanitize_final_reply(final_content, user_message)
+                missing = self._missing_receipts(final_content, user_message)
+                if missing:
+                    final_content += f"\n\n{missing}"
+                    if streamed_speech:  # the reply was already spoken: say the correction too
+                        streamer.feed(missing)
+                        streamer.flush()
 
                 if final_content:
                     assistant_msg = Message(role="assistant", content=final_content, timestamp=time.time())
@@ -1897,7 +1948,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                     # approved call later runs via run_approved with the stored args.
                     return self._approval_response(
                         tool_name, tool_input, result, user_message, tools_used, tool_outcomes,
-                        more_steps=bool(tool_outcomes) or tool_idx < len(tool_uses) - 1 or _is_compound(user_message))
+                        more_steps=bool(tool_outcomes) or tool_idx < len(tool_uses) - 1 or _is_compound(user_message),
+                        queued=tool_uses[tool_idx + 1:])
 
                 if result.requires_permission and self._pending_permission:
                     # Legacy in-process prompt (desktop chat window, no ApprovalManager).
@@ -2007,7 +2059,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
         if tools_used:
             final_content = clean_tool_confirmation(
-                final_content,
+                final_content or self._silent_reply(user_message),
                 last_tool_name=last_tool_name,
                 last_tool_input=last_tool_input,
                 last_result=last_tool_result,
@@ -2018,6 +2070,13 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
         default_fallback = "✅ تم إكمال العملية المطلوبة بنجاح!" if any('؀' <= char <= 'ۿ' for char in user_message) else "✅ I've completed the requested actions."
         resp_text = final_content or default_fallback
+        looked = "capture_and_inspect_screen"
+        ran = {*tools_used, *(o.rsplit(" ", 1)[0] for o in resume_outcomes)}
+        measured = self._working_state.size_filter(user_message) is not None  # the command run here only measured sizes
+        if (not self._turn_audit and not ran - RETRYABLE_TOOLS - {looked} - ({"terminal_execute", "load_tool_pack"} if measured else set())
+                and (measured or self._working_state.listing() or self._working_state.items() or looked in ran)
+                and re.search(r"[?؟]\W*$", resp_text)):  # \W: an emoji or a bracket may follow
+            self._working_state.pending_plan = [*plan, user_message][-5:]  # asked instead of acting: the follow-up runs it
         self._remember("assistant", resp_text, tool_outcomes)
         self._log_outcome(user_message, tool_outcomes)
         self._state = AgentState.IDLE
@@ -2029,6 +2088,21 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             success=True,
             streamed_speech=bool(streamed_speech and final_content),
         )
+
+    def _silent_reply(self, user_message: str) -> str:
+        """Reply when the model said nothing after a batch or a failure: every item, not just the last call."""
+        rows = self._working_state.turn_items()
+        if len(rows) > 1 or any(r["status"] in OPEN_STATUSES for r in rows):
+            return receipts_text(rows, _is_arabic(user_message))
+        return ""
+
+    def _missing_receipts(self, reply: str, user_message: str) -> str:
+        """Receipt lines for items that were not done and that ``reply`` hides or presents as done ("" when it is honest)."""
+        rows = self._working_state.subject() if self._turn_audit else self._working_state.turn_items()
+        rows = [r for r in rows if r["status"] in OPEN_STATUSES]
+        if not rows or (_ADMITS_RE.search(reply) and all(r["name"].lower() in reply.lower() for r in rows)):
+            return ""
+        return receipts_text(rows, _is_arabic(user_message))
 
     def _provider_failure_response(self, err: BaseException, user_message: str,
                                    tools_used: List[str], tool_outcomes: List[str]) -> AgentResponse:
@@ -2111,11 +2185,12 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._pending_permission.reject()
         self._state = AgentState.IDLE
 
-    def clear_history(self) -> None:
-        """Clear conversation history."""
+    def clear_history(self) -> bool:
+        """Forget every conversation. False when the archive could not be deleted (in use by another program)."""
         self._messages = []
         self._steps = []
         self._resume_ctx = {}
+        self._working_state = WorkingState()
         self._memory.clear()
         self._history.clear()
         self._previous_context = ""
@@ -2124,3 +2199,4 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             memory_store.get_store().clear()  # "forget everything" also drops long-term memories
         except Exception:
             logger.debug("memory clear failed", exc_info=True)
+        return memory_service.clear(self._memory.path.parent / memory_service.ARCHIVE_FILENAME)

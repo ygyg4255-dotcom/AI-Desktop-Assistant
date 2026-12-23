@@ -8,14 +8,17 @@ before it runs, so it fires at most once even if the callback crashes.
 """
 import json
 import re
+import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from src.config.log import get_logger, redact_secrets
 from src.config.paths import runtime_file
 from src.storage.sqlite_util import connect_closing
+from src.storage.state_files import move_aside
 
 logger = get_logger(__name__)
 
@@ -73,10 +76,35 @@ class SchedulerService:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
-        with self._conn() as c:
+        self._ready = False
+        try:
+            self._prepare()
+        except (sqlite3.Error, OSError) as err:  # startup goes on; every later use tries again
+            logger.error("%s cannot be used yet (%s: %s)", Path(self._path).name, type(err).__name__, err)
+
+    def _prepare(self) -> None:
+        """Create the tables, after moving a corrupt file aside. A locked file raises: that is not corruption."""
+        reason = ""
+        try:
+            with connect_closing(self._path) as c:
+                if c.execute("PRAGMA integrity_check(1)").fetchone()[0] != "ok":
+                    reason = "integrity_check failed"
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError as err:
+            reason = str(err)
+        if reason:
+            for suffix in ("-journal", "-wal", "-shm", ""):  # SQLite would replay a leftover journal into the new file
+                part = Path(self._path + suffix)
+                if part.exists():
+                    move_aside(part, reason)
+        with connect_closing(self._path) as c:
             c.executescript(_SCHEMA)
+        self._ready = True
 
     def _conn(self):
+        if not self._ready:
+            self._prepare()
         return connect_closing(self._path)  # `with` commits AND closes (no leaked connections)
 
     def set_callbacks(self, on_notify=None, run_action=None) -> None:

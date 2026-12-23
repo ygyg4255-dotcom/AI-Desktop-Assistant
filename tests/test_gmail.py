@@ -140,7 +140,7 @@ def test_telegram_executed_event_sends_tool_output():
     req = NS(tool_name="x", channel="telegram", meta={},
              result=NS(success=True, output={"messages": [{"id": "m1"}] * 2000}))
     make_approval_listener([object()], notify_telegram=sent.append)("executed", req)
-    assert '"m1"' in sent[0] and len(sent[0]) <= 4096
+    assert "messages:\n- id: m1\n- id: m1" in sent[0] and "{" not in sent[0] and len(sent[0]) <= 4096
 
 
 def test_send_preview_shows_to_subject_body():

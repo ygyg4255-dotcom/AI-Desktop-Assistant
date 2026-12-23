@@ -3,11 +3,17 @@ import os
 from dataclasses import dataclass, asdict
 from typing import Any, Dict, List, Optional
 
+from src.config.capabilities import settings_error
 from src.config.paths import get_runtime_dir
 from src.config.settings import PROVIDER_ENV, get_active_provider, get_config_value, get_provider_config
 
 # code -> (severity, English, Arabic); {p} = provider name, {path} = directory
 MESSAGES = {
+    "env_unreadable": ("error",
+                       "The settings file (.env) cannot be read: approvals are refused and Camera, Microphone, Files and "
+                       "Keyboard are OFF until it can. Close any program using it.",
+                       "تعذر قراءة ملف الإعدادات (.env): الموافقات مرفوضة، والكاميرا والميكروفون والملفات ولوحة المفاتيح "
+                       "متوقفة حتى تصبح قراءته ممكنة. أغلق أي برنامج يستخدمه."),
     "ai_key_missing": ("error",
                        "No API key for AI provider '{p}'. Add it in the HUD settings or in .env (see .env.example).",
                        "لا يوجد مفتاح API لمزوّد الذكاء الاصطناعي '{p}'. أضفه من إعدادات الواجهة أو في ملف .env (راجع .env.example)."),
@@ -60,6 +66,8 @@ def check_config(lang: Optional[str] = None) -> List[Issue]:
     """Problems first (errors, then warnings, then info)."""
     lang = lang or lang_from_setting()
     issues: List[Issue] = []
+    if settings_error():
+        issues.append(_issue("env_unreadable", lang))
     prov = get_active_provider()
     cfg = get_provider_config(prov)
     if PROVIDER_ENV[prov]["key"] and not cfg["api_key"]:

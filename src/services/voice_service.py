@@ -22,6 +22,7 @@ from src.services.audio_input import (
 )
 from src.services.groq_stt import GroqTranscriber
 from src.services.sentence_chunker import SentenceChunker
+from src.services.wake_gate import WakeGate, sounds_like_wake_word, strip_wake_word
 from src.services.signals import CallbackSignal
 from src.services import piper_voices
 from src.services.voice_fx import FX_NONE, FX_ULTRON, apply_voice_fx, normalize_fx_name
@@ -842,8 +843,11 @@ class SpeechRecognitionListener:
     text_recognized = CallbackSignal()
     error_occurred = CallbackSignal()
     finished_listening = CallbackSignal()
+    _wake_gate: Optional[WakeGate] = None
 
-    def __init__(self, languages: Optional[List[str]] = None, model_size: Optional[str] = None):
+    def __init__(self, languages: Optional[List[str]] = None, model_size: Optional[str] = None,
+                 wake_gate: Optional[WakeGate] = None):
+        self._wake_gate = wake_gate
         self._is_aborted = False
         self._user_paused = False
         self._languages = languages or ["en-US", "ar-SA", "ar-MA"]
@@ -854,7 +858,7 @@ class SpeechRecognitionListener:
             model = "base"
         self._model_size = model
         self._whisper_model = None
-        # Optional fast cloud STT; local faster-whisper stays the fallback.
+        # Optional cloud STT, used only after the wake word was heard locally (or Alt+R); faster-whisper is the fallback.
         self._groq = GroqTranscriber(get_config_value("GROQ_API_KEY"))
 
         # Profiling durations
@@ -862,12 +866,23 @@ class SpeechRecognitionListener:
         self.last_stt_duration = 0.0
 
     def _transcribe(self, raw_pcm: bytes, samples_float32) -> str:
-        """Groq Whisper when configured (short timeout), else/on error local faster-whisper."""
-        text = self._groq.transcribe(raw_pcm)
-        if text is not None:
+        """Text of one utterance. Speech that needs the wake word is checked on this PC first, and only audio that
+        seems to start with it goes to Groq; the local text is used when Groq fails or loses the wake word."""
+        if self._wake_gate is not None and self._groq.enabled and self._wake_gate.needs_wake_word():
+            local = self._transcribe_local(samples_float32)
+            if not sounds_like_wake_word(local):
+                return local  # the gate in main.py ignores it; the audio never left this PC
+            text = self._groq.transcribe(raw_pcm)
+            if text is None or (strip_wake_word(local)[0] and not strip_wake_word(text)[0]):
+                return local
             return text
+        text = self._groq.transcribe(raw_pcm)
+        return text if text is not None else self._transcribe_local(samples_float32)
+
+    def _transcribe_local(self, samples_float32) -> str:
         if self._whisper_model is None:
-            logger.warning("Speech dropped: no Groq transcript and no local Whisper model is loaded")
+            logger.warning("Speech dropped: no local Whisper model is loaded, and Groq is only used after the wake "
+                           "word is heard on this PC (Alt+R works without it)")
             return ""
         try:
             segments, _ = self._whisper_model.transcribe(samples_float32, beam_size=1)

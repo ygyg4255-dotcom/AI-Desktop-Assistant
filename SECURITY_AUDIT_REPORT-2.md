@@ -17,9 +17,33 @@ Fixed in `298127a` with regression tests (suite: 2294 passed, clean under `-W er
 | N-18 | Fixed | `file_copy` runs the write-trigger and persistence checks |
 | N-19 | Fixed | `file_open` risky-extension list widened |
 | R-2 / N-32 | Fixed | Quoted paths are checked against sensitive paths |
-| N-31 | Fixed | Env-secret reads in the terminal now ask |
+| N-31 | Partly fixed | See the 2026-12-23 table |
 
-Still open: R-3, R-4, N-20, N-21/N-34, N-22, N-23, N-24, N-25, N-33 and the N-4 residual. The findings below are the original text and were not re-probed after the fixes.
+## Status re-check (2026-12-23, `b2d88d6` plus uncommitted audit-4 changes)
+
+This table replaces the earlier "still open" list. "Probed" means the decision function was called with the report's own examples; nothing was executed. "Read" means checked in the source only. The findings further down are the original text, kept as history.
+
+| ID | Status | Evidence |
+|---|---|---|
+| R-2 / N-32 | Closed | Probed: the quoted browser-cookie path asks |
+| R-3 | Closed | Probed: `git-bash`, `OpenConsole`, `ubuntu`, `alacritty`, `mintty`, `powershell7`, `pwsh-preview` all ask |
+| R-4 | Closed | Probed: typing plus Enter asks for `ubuntu`, `alacritty`, `mintty`, `powershell_ise` and VS Code (`Code.exe`) |
+| N-18 | Closed | Probed: copying a `.pth` file into `site-packages` asks |
+| N-20 | Closed | Probed: the three `adb` examples ask |
+| N-22 | Closed | Read: only the real PIN, or a PIN-length message containing a digit, is swallowed (`TelegramApprovalBridge.handle_message`) |
+| N-25 | Closed (snapshot) | Read: the snapshot is deleted after upload (`lockdown_service._on_input`). Arming without approval is by design |
+| N-33 | Closed | Read: partial Start-menu matches need whole words, and the resolved name must pass the shell check (`apps._lookup_start_app`) |
+| N-31 | **Partly open** | Probed: `$env:`, `gci env:`, `GetEnvironmentVariables` and `set` ask, but `echo %NAME%` with `shell="cmd"` runs without asking. Known key and token shapes are redacted from the output; `APPROVAL_PIN_HASH` is not |
+| N-21 / N-34 | **Open** | Read: the phone remote still uses `http://` with the token in the URL (`ui_server.py`, `remote_qr_route`). It is reachable only while `ALTRON_REMOTE_ENABLED` is on |
+| N-23 | **Partly open** | Read: `requirements.lock` has hashes and CI enforces them; the README still installs the unpinned `requirements.txt` |
+| N-24 | **Partly open** | Probed: `update_user_profile` shows its text; `log_habit` still shows only "Run log_habit" |
+| N-4 | **Open (residual)** | Probed: `file_search`, `file_list` and `window_control` results do not mark the turn untrusted |
+| N-17 | **Open (residual)** | Probed: `password: my secret pw` leaves "secret pw"; `pass phrase: hunter2` is not redacted |
+| N-1 | Open, accepted | Probed: Ultron's own browser child can be closed by PID. Not a privilege boundary |
+| N-3 | Open, accepted | Read: a query-less URL from a web search is fetched without asking when nothing private was read in the turn |
+| NAT64 | Needs validation | Probed: `64:ff9b::7f00:1` counts as public. It matters only on a network that translates that prefix |
+
+N-9 and N-13 were not re-checked.
 
 ## Status of the prior findings
 

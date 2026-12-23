@@ -303,6 +303,7 @@ class AIClient:
     ) -> Dict[str, Any]:
         """Execute a (tool-enabled) Messages API request."""
         self._cancel_flag = False
+        usage_tracker.check_budget()
         req_payload = apply_prompt_caching(payload)
         req_payload["model"] = payload.get("model") or self._model  # per-turn model routing
         return self._dispatch_http_json(
@@ -323,6 +324,7 @@ class AIClient:
         rather than replayed, so nothing is spoken twice.
         """
         self._cancel_flag = False
+        usage_tracker.check_budget()
         req_payload = apply_prompt_caching(payload)
         req_payload["model"] = payload.get("model") or self._model  # per-turn model routing
         req_payload["stream"] = True

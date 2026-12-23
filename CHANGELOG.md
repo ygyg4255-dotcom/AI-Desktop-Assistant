@@ -4,6 +4,30 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Security and reliability (2026-12-23: audit 4, H3/M1/M4/M5/L5)
+- A second Ultron now exits at once (named Windows mutex) instead of competing for the HUD port, Alt+R and Telegram polling.
+- `.env` is written atomically. If it exists but cannot be read, approvals and PIN-gated settings are refused until it is
+  readable again; no wrong-PIN attempt is counted.
+- `ultron.log` records HUD/voice tool results as tool name + ok/failed, no longer the output. Telegram messages sent through
+  `send_telegram_message` are redacted before they are split.
+- A corrupt `scheduler.db`, `reminders.json`, `usage_stats.json`, `habits.json` or `routines.json` is kept as
+  `<name>.corrupt-<epoch>` instead of stopping startup or being overwritten. A merely locked file is left alone.
+- While `.env` cannot be read, the Camera, Microphone, Files and Keyboard switches are OFF (they used to fall back to ON), a running
+  camera stops, and the tools, HUD status and settings page say why. They return to the saved values by themselves.
+- Photo and file captions sent to Telegram are redacted before they are cut to length. A Wi-Fi password you ask for is still delivered.
+- A locked `notes.json` is reported and never overwritten. A corrupt `conversation_history.json` is kept as
+  `.corrupt-<epoch>` before it is replaced; "forget" deletes those copies too.
+- `ALTRON_DAILY_BUDGET_USD` is now a hard daily cap: new paid AI calls are refused once today's estimated spend reaches it (it only
+  warned before). Ollama stays free; Groq speech and Claude Code are not counted.
+- Prices follow the Anthropic and OpenAI pages read on 2026-12-23, including the higher haiku-5-5 rate above 100,000 prompt tokens.
+  `gemini-2.5-flash` had no published row to verify, so it uses an assumed rate.
+- Speech goes to Groq only after the wake word is heard on this PC, or after Alt+R. "Altron" is accepted as the wake word again.
+- `conversations_archive.jsonl` rotates at 5 MB (one older copy), and "forget everything" deletes both.
+- Approval prompts and Telegram file names are redacted. `ultron.log` keeps the length of a reply and what a pending command can do,
+  not their text; the HUD card's details now show the full command (they were cut at 300 characters).
+- When an unreadable `.env` stops the camera, the HUD says why and how to start it again. It never restarts by itself.
+- Tests: 2796 passing (164 new in `tests/test_audit4_hardening.py` and `tests/test_audit4_closeout.py`).
+
 ### Added (2026-12-18: complexity classifier, turn KPIs, research tool)
 - **Shadow complexity classifier** (`src/agent/complexity.py`): every new turn is labelled L1 (local intent),
   L2 (default) or L3 (compound, 2+ tool packs or the coding pack, a URL or attachment, research verbs in English

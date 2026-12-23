@@ -7,7 +7,7 @@ import subprocess
 import platform
 import re
 from pathlib import Path
-from src.config.log import redact_secrets
+from src.config.log import redact_command_output, redact_secrets
 from src.agent.permissions import is_sensitive_path, needs_approval_file_open, needs_approval_file_copy, needs_approval_file_read, needs_approval_file_write, needs_approval_terminal_command
 from src.config.paths import KNOWN_FOLDER_NAMES, get_desktop_dir, get_known_folder, is_network_path, reject_network_path
 from src.agent.tools.base import ToolResult
@@ -460,14 +460,12 @@ def handle_terminal_command(params: Dict[str, Any], approved: bool = False) -> T
             text=True,
             timeout=_terminal_timeout(params.get("timeout"))
         )
+        # redacted before the cut: half a secret would not be recognised
+        stdout, stderr = (redact_command_output(s.strip())[:_TERMINAL_MAX_CHARS] for s in (proc.stdout, proc.stderr))
         return ToolResult(
             success=(proc.returncode == 0),
-            output={
-                "stdout": redact_secrets(proc.stdout.strip()[:_TERMINAL_MAX_CHARS]),
-                "stderr": redact_secrets(proc.stderr.strip()[:_TERMINAL_MAX_CHARS]),
-                "exit_code": proc.returncode
-            },
-            error=redact_secrets(proc.stderr.strip()[:_TERMINAL_MAX_CHARS]) if proc.returncode != 0 else None
+            output={"stdout": stdout, "stderr": stderr, "exit_code": proc.returncode},
+            error=stderr if proc.returncode != 0 else None
         )
     except subprocess.TimeoutExpired:
         return ToolResult(success=False, output=None, error="Command execution timed out")

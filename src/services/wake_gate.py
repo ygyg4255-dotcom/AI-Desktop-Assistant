@@ -15,18 +15,23 @@ import re
 import threading
 import time
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from typing import Callable
 
 ACTIVE_WINDOW_S = 6.0   # listening window after a bare wake word
 DIRECT_WINDOW_S = 30.0  # how long an Alt+R arm stays valid if nothing is said
 
 _VARIANTS = (
-    r"ultron|ultron|altran|ultran|eltron|oltron|al\s+tron|el\s+tron|ul\s+tron|"
+    r"ultron|altron|altran|ultran|eltron|oltron|al\s+tron|el\s+tron|ul\s+tron|"
     r"الترون|ألترون|إلترون|آلترون|أولترون|اولترون"
 )
+_FILLERS = "hey|hi|hello|ok|okay|yo"
+_NAMES = ("ultron", "altron", "الترون")
+_ALEF = str.maketrans("أإآ", "ااا")
+_NEAR = 0.75  # "الديرون", "ألتر" and "Alt-Run" pass, "التلفزيون" and "election" do not
 # Wake word must open the utterance (optionally after a greeting/filler).
 _LEADING_WAKE = re.compile(
-    rf"^[\s,.!?،؟\"'-]*(?:(?:hey|hi|hello|ok|okay|yo)[\s,]+)?(?:{_VARIANTS})(?![\w؀-ۿ])",
+    rf"^[\s,.!?،؟\"'-]*(?:(?:{_FILLERS})[\s,]+)?(?:{_VARIANTS})(?![\w؀-ۿ])",
     re.IGNORECASE,
 )
 _TRIM = " ,.:;!?،؟-\t\n"
@@ -44,6 +49,18 @@ def strip_wake_word(text: str) -> tuple[bool, str]:
     if not match:
         return False, ""
     return True, text[match.end():].strip(_TRIM)
+
+
+def sounds_like_wake_word(text: str) -> bool:
+    """Loose check for what may be uploaded to Groq: the small local model often misspells the name.
+    ``WakeGate.evaluate`` still decides on the final text, so a wrong guess here only costs one upload."""
+    if strip_wake_word(text)[0]:
+        return True
+    words = re.findall(r"\w+", (text or "").lower().translate(_ALEF))
+    if words and words[0] in _FILLERS.split("|"):
+        words = words[1:]
+    heard = {words[0], "".join(words[:2])} if words else set()
+    return any(SequenceMatcher(None, name, h).ratio() >= _NEAR for name in _NAMES for h in heard)
 
 
 @dataclass(frozen=True)
@@ -72,6 +89,11 @@ class WakeGate:
     def open_active_window(self, window: float = ACTIVE_WINDOW_S) -> None:
         with self._lock:
             self._active_until = self._clock() + window
+
+    def needs_wake_word(self) -> bool:
+        """True while speech counts only if it starts with the wake word. Unlike evaluate, this uses nothing up."""
+        with self._lock:
+            return self.require_wake_word and self._clock() > max(self._direct_until, self._active_until)
 
     def _consume_bypass(self) -> bool:
         now = self._clock()

@@ -50,7 +50,20 @@ _PROSE_VALUES = frozenset({"expired", "invalid", "missing", "required", "incorre
                            "set", "unset", "none", "null", "not", "stored", "saved", "revoked", "rejected", "denied",
                            "accepted", "ok", "fine", "short", "long", "weak", "strong", "hidden", "a", "an", "the",
                            "your", "my", "this", "that", "used", "needed", "ready", "enabled", "disabled"})
+# Environment-style secret names (APPROVAL_PIN_HASH, GROQ_API_KEY, DB_PASSWORD), also used by the terminal gate. MAX_TOKENS is not one.
+# The lookahead finds the word once, then the whole name is taken: linear on long runs.
+SECRET_ENV_NAME = (r"(?<![A-Za-z0-9_])(?=[A-Z0-9_]*?(?:(?:PIN_?HASH|(?:API|ACCESS|PRIVATE|AUTH|ENCRYPTION|SIGNING)_?KEY|SECRET|PASSWORD|PASSWD"
+                   r"|PASSPHRASE|CREDENTIAL|(?<=_)PWD)S?|TOKEN|(?<!BY)PASS)(?![A-Za-z0-9]))[A-Z0-9_]+(?![A-Za-z0-9_])")
+_ENV_SECRET_RE = re.compile(rf"({SECRET_ENV_NAME}[\"']?\s*[=:]\s*)(?!<redacted)(\"[^\"\n]*\"|'[^'\n]*'|[^\s\"',;]+)")
+# The approval PIN hash (src/security/pin.py), whole, cut short, or without its scheme.
+_PIN_HASH_RE = re.compile(r"\bpbkdf2_\w+\$\d+\$[0-9a-fA-F$]*|\b[0-9a-fA-F]{32}\$[0-9a-fA-F]{64}\b")
+# One line of an environment dump: NAME=value with spaces, or PowerShell's "NAME    value" table.
+_ENV_DUMP_LINE_RE = re.compile(rf"(?m)^([ \t]*{SECRET_ENV_NAME}(?:=|[ \t]{{2,}}))(?!<redacted)\S.*$")
 _BASIC_AUTH_RE = re.compile(r"(?i)\b(authorization\s*[:=]\s*basic\s+)[A-Za-z0-9+/=._-]{6,}")
+
+
+def _env_secret(m: "re.Match") -> str:
+    return m.group(0) if m.group(2).strip("\"'.").lower() in _PROSE_VALUES else m.group(1) + "<redacted>"
 
 
 def _inline_cred(m: "re.Match") -> str:
@@ -78,7 +91,21 @@ def redact_secrets(text: object, *tokens: Optional[str]) -> str:
     out = _BEARER_RE.sub("Bearer <redacted>", out)
     out = _GOOGLE_OAUTH_RE.sub("<redacted-google-oauth>", out)
     out = _BASIC_AUTH_RE.sub(r"\1<redacted>", out)
+    out = _PIN_HASH_RE.sub("<redacted>", out)
+    out = _ENV_SECRET_RE.sub(_env_secret, out)
     return _INLINE_CRED_RE.sub(_inline_cred, out)
+
+
+def redact_command_output(text: str) -> str:
+    """redact_secrets for shell output: also hides the live value of every secret variable the shell inherited, in any layout.
+
+    Not for commands or prose: it hides whole lines, which could hide what a command does."""
+    values = [v.strip() for name, v in os.environ.items() if re.fullmatch(SECRET_ENV_NAME, name, re.IGNORECASE)]
+    live = {v for v in values if len(v) >= 6}  # shorter ones would hit ordinary text
+    live |= {part for v in values for part in v.split("$") if len(part) >= 32}  # the PIN hash's salt and digest on their own
+    if live:  # longest first; \s* because PowerShell wraps long values
+        text = re.sub("|".join(r"\s*".join(map(re.escape, "".join(v.split()))) for v in sorted(live, key=len, reverse=True)), "<redacted>", text)
+    return _ENV_DUMP_LINE_RE.sub(r"\1<redacted>", redact_secrets(text))
 
 
 class RedactingFormatter(logging.Formatter):

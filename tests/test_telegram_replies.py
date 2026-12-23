@@ -80,10 +80,19 @@ def test_post_approval_outcome_reaches_the_log(caplog):
     assert "PRIVATE-FILE-TEXT" not in caplog.text  # raw tool output may be private: not written to the log file
 
 
-def test_resumed_reply_reaches_the_log(caplog):
+def test_resumed_reply_is_logged_without_its_text(caplog):
     with caplog.at_level("INFO"):
         main.on_resume_complete(mock.Mock(content="Saved both files."), "hud")
-    assert "Saved both files." in caplog.text
+    assert "hud, resumed, 17 characters" in caplog.text and "Saved both" not in caplog.text  # replies may quote private data
+
+
+def test_resumed_turn_that_asks_again_sends_only_the_card(monkeypatch):
+    sent = []
+    monkeypatch.setattr(main, "send_telegram_message_async", sent.append)
+    main.on_resume_complete(mock.Mock(content="PIN needed: x", error="awaiting approval"), "telegram", object())
+    assert sent == []
+    main.on_resume_complete(mock.Mock(content="Done.", error=None), "telegram", object())
+    assert sent == ["Done."]
 
 
 def test_file_list_is_safe_and_lists(tmp_path):

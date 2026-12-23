@@ -27,8 +27,10 @@ def tool_result_prompt(tool_name: str, result_repr: str, success: bool, failures
     head = f"Tool '{tool_name}' execution result:{NL}{result_repr}{NL}{NL}"
     if success:
         return head + (
-            "Reply to the user in their language (Arabic or English) in one or two natural sentences. "
-            "Report ONLY what the result above shows; do not claim any action that is not in it. "
+            "If the user's request still needs another step, call the next tool now instead of replying. Otherwise "
+            "reply to the user in their language (Arabic or English) in one or two natural sentences. "
+            "Report ONLY what the result above shows (for a batch, every result of this turn); "
+            "do not claim any action that is not in it. "
             "Never output raw JSON, '[Tool Result]' or 'Using tool:' blocks."
         )
     if failures < MAX_TOOL_FAILURES:

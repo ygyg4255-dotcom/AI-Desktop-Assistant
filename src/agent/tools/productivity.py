@@ -136,7 +136,10 @@ def handle_todo_add(params: Dict[str, Any]) -> ToolResult:
 
 
 def handle_todo_list(params: Dict[str, Any]) -> ToolResult:
-    items = get_notes_service().todo_list(include_done=_as_bool(params.get("include_done", False)))
+    try:
+        items = get_notes_service().todo_list(include_done=_as_bool(params.get("include_done", False)))
+    except NotesError as err:
+        return _tool_error(str(err))
     msg = f"{len(items)} to-do item(s)." if items else "Nothing on the to-do list."
     return ToolResult(success=True, output={"todos": items, "message": msg})
 
@@ -167,7 +170,10 @@ def handle_note_save(params: Dict[str, Any]) -> ToolResult:
 
 
 def handle_note_list(params: Dict[str, Any]) -> ToolResult:
-    notes = get_notes_service().note_list()
+    try:
+        notes = get_notes_service().note_list()
+    except NotesError as err:
+        return _tool_error(str(err))
     msg = f"{len(notes)} note(s)." if notes else "No notes saved."
     return ToolResult(success=True, output={"notes": notes, "message": msg})
 

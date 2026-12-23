@@ -169,7 +169,7 @@
     for (const k of ['ai', 'camera', 'gmail', 'telegram']) if (s[k]) parts.push(`${k}: ${s[k].state}`);
     el.textContent = parts.join('  |  ');
     const err = (data.health || []).find((i) => i.severity === 'error');
-    el.title = err ? err.message : '';
+    el.title = [err && err.message, s.camera && s.camera.error].filter(Boolean).join('\n');
   }
 
   // 3. Render State Accents & Subtitle
@@ -505,6 +505,7 @@
       const s = await sjson('/settings');
       renderTelegram(s.telegram);
       Object.entries(s.permissions).forEach(([k, v]) => { sysEl('perm-' + k).checked = v; });
+      note('perm-feedback', s.permissions_error || '', false);
       const st = sysEl('startup-toggle');
       st.checked = s.startup.enabled;
       st.disabled = !s.startup.supported;

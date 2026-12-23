@@ -147,6 +147,159 @@ def test_second_approval_in_a_resumed_turn_resumes_too(make_agent):
     assert replies[-1] == "Both saved."
 
 
+def _screen_then(make_agent, *steps):
+    """A turn that reads the screen (untrusted), then plans ``steps``; every tool is an ungated fake."""
+    ex = make_agent()
+    for name in {n for n in steps if n != "capture_and_inspect_screen"}:
+        ex.registry.register(_tool(name, ex.calls))
+    ex._ai_client.make_tool_request.side_effect = [
+        _tu(i, n) for i, n in enumerate(("capture_and_inspect_screen", *steps))] + [_text("Done.")]
+    ex._process_sync(MSG)
+    return ex
+
+
+def test_one_approval_covers_the_untrusted_content_already_read(make_agent):
+    """Telegram log 2026-12-22: click, type and the final screenshot each asked for a PIN over one screenshot."""
+    ex = _screen_then(make_agent, "gui_click", "gui_type", "capture_and_inspect_screen", "gui_click")
+    assert ex.calls == ["capture_and_inspect_screen"]
+    _approve(ex)
+    assert ex.calls == ["capture_and_inspect_screen", "gui_click", "gui_type", "capture_and_inspect_screen"]
+    assert [p["tool"] for p in ex.approvals.list_pending()] == ["gui_click"]  # the new screenshot asks again
+    assert ex._turn_untrusted  # the turn itself is still untrusted
+
+
+@pytest.mark.parametrize("tool", ["open_url", "terminal_execute", "claude_code_run"])
+def test_resumed_turn_still_asks_before_running_code_or_opening_a_url(make_agent, tool):
+    ex = _screen_then(make_agent, "gui_click", tool)
+    _approve(ex)
+    assert tool not in ex.calls and [p["tool"] for p in ex.approvals.list_pending()] == [tool]
+
+
+def test_approving_a_step_that_reads_new_content_does_not_cover_the_next_one(make_agent):
+    ex = _screen_then(make_agent, "clipboard_manager", "gui_type")
+    _approve(ex)
+    assert "gui_type" not in ex.calls and [p["tool"] for p in ex.approvals.list_pending()] == ["gui_type"]
+
+
+def test_untrusted_approval_does_not_leak_into_the_next_turn(make_agent):
+    ex = _screen_then(make_agent, "gui_click", "gui_type")
+    _approve(ex)
+    assert ex.calls[-1] == "gui_type"
+    ex._ai_client.make_tool_request.side_effect = [_tu(1, "capture_and_inspect_screen"), _tu(2, "gui_type")]
+    ex._process_sync(MSG)
+    assert ex.calls[-1] == "capture_and_inspect_screen"
+    assert [p["tool"] for p in ex.approvals.list_pending()] == ["gui_type"]
+
+
+# --- follow-ups on a listed folder ("just move them") ---------------------------------
+
+MOVE_ALL, JUST_MOVE = "انقل المجلدات إلى أسفل سطح المكتب", "انقلها فقط"
+
+
+def _files_agent(make_agent, *gated):
+    """Fake file tools that record (tool, item); item "bad" fails."""
+    ex = make_agent()
+    listing = {"path": "C:\\Desk", "entries": [{"name": n, "type": "folder"} for n in ("a", "b", "bad")], "count": 3}
+    ex.registry.register(_tool("file_list", ex.calls, result=ToolResult(success=True, output=listing)))
+
+    def register(name):
+        def handler(params, approved=False):
+            if name in gated and not approved:
+                return ToolResult(success=False, output=None, requires_permission=True, permission_message="needs PIN")
+            item = params.get("target") or params.get("source")
+            ex.calls.append((name, item))
+            if item == "bad":
+                return ToolResult(success=False, output=None, error="not found")
+            return ToolResult(success=True, output={"message": f"moved {item}", "source": f"C:\\Desk\\{item}"})
+        ex.registry.register(Tool(name=name, description="t", category=ToolCategory.FILE_SYSTEM, parameters=[],
+                                  handler=handler, requires_permission=name in gated))
+    register("desktop_icon_position")
+    register("file_move")
+    return ex
+
+
+def _many(name, key, items):
+    return {"content": [_tu(i, name, {key: n})["content"][0] for i, n in enumerate(items)]}
+
+
+def _last_user_text(ex, call=-1):
+    return str(ex._ai_client.make_tool_request.call_args_list[call].args[0]["messages"][-1]["content"])
+
+
+def test_icon_batch_is_reported_as_a_whole_not_as_its_last_item(make_agent):
+    """Telegram log 2026-12-22: 23 icon moves ran (one failed) but the reply named only the last icon."""
+    ex = _files_agent(make_agent)
+    ex._ai_client.make_tool_request.side_effect = [
+        _many("desktop_icon_position", "target", ["bad", "a", "b"]), _text("Moved 2 of 3; bad was not found.")]
+    assert ex._process_sync(JUST_MOVE).content == "Moved 2 of 3; bad was not found."
+    assert [i for _, i in ex.calls] == ["bad", "a", "b"]
+    assert "desktop_icon_position FAILED" in _last_user_text(ex)
+
+
+def test_follow_up_gets_the_listing_and_the_unfinished_request(make_agent):
+    ex = _files_agent(make_agent)
+    ex._ai_client.make_tool_request.side_effect = [
+        _tu(1, "file_list"), _text("هل أضعها في موضع واحد؟"),
+        _text("هل أنت متأكد؟"),
+        _tu(2, "desktop_icon_position", {"target": "a"}), _tu(3, "desktop_icon_position", {"target": "b"}), _text("تم نقلها."),
+        _text("ok"),
+    ]
+    ex._process_sync(MOVE_ALL)
+    ex._process_sync(JUST_MOVE)
+    ex._process_sync("لا ترتبها فقط انقلها")
+    asked = _last_user_text(ex, 3)
+    assert '["a", "b", "bad"]' in asked and MOVE_ALL in asked and JUST_MOVE in asked
+    assert ex.calls == ["file_list", ("desktop_icon_position", "a"), ("desktop_icon_position", "b")]  # one at a time still finishes
+
+    ex._process_sync("hello")
+    assert "Unfinished request" not in _last_user_text(ex)  # it was acted on, so it is never replayed
+
+
+@pytest.mark.parametrize("steps", [
+    [_text("Three folders.")],                                                   # answered, nothing left to do
+    [_tu(2, "desktop_icon_position", {"target": "a"}), _text("Moved a. More?")],  # acted, then a polite question
+])
+def test_finished_turn_leaves_no_unfinished_request(make_agent, steps):
+    ex = _files_agent(make_agent)
+    ex._ai_client.make_tool_request.side_effect = [_tu(1, "file_list"), *steps]
+    resp = ex._process_sync("check the folder please")
+    assert resp.content == steps[-1]["content"][0]["text"]
+    assert ex._working_state.pending_plan == [] and ex._working_state.listing()
+
+
+def test_approved_move_continues_with_the_rest_of_the_listed_items(make_agent):
+    ex = _files_agent(make_agent, "file_move")
+    ex._ai_client.make_tool_request.side_effect = [
+        _tu(2, "file_move", {"source": "a"}), _tu(3, "file_move", {"source": "b"}), _text("Moved both.")]
+    replies = []
+    ex.on_resume_complete = lambda res, origin: replies.append(res.content)
+    ex._process_sync("what is on my desktop")  # local route, no model call: the listing is kept all the same
+    ex._process_sync("move them")  # the first call is alone and nothing in the wording says there are several
+    _approve(ex)
+    assert '["b", "bad"]' in _last_user_text(ex)  # what was moved is off the list
+    _approve(ex)
+    assert ex.calls == ["file_list", ("file_move", "a"), ("file_move", "b")] and replies[-1] == "Moved both."
+
+
+def test_calls_queued_behind_an_approval_are_handed_back(make_agent):
+    ex = _files_agent(make_agent, "file_move")
+    ex._ai_client.make_tool_request.side_effect = [_many("file_move", "source", ["a", "b", "c"]), _text("ok")]
+    ex._process_sync(JUST_MOVE)
+    _approve(ex)
+    resumed = _last_user_text(ex)
+    assert 'file_move {"source": "b"}' in resumed and 'file_move {"source": "c"}' in resumed
+    assert ex.calls == [("file_move", "a")]  # handed back to the model, never run past the gate
+
+
+def test_forget_everything_drops_the_listing(make_agent):
+    ex = _files_agent(make_agent)
+    ex._ai_client.make_tool_request.side_effect = [_tu(1, "file_list"), _text("Move them where?")]
+    ex._process_sync("move the folders")
+    assert ex._working_state.pending_plan == ["move the folders"]
+    ex.clear_history()
+    assert ex._working_state.render() == ""
+
+
 def test_forget_everything_drops_a_paused_turn(make_agent):
     ex = make_agent(gated_name="window_hide")
     ex._ai_client.make_tool_request.side_effect = [_tu(1, "app_close"), _tu(2, "window_hide"), _text("Resumed.")]

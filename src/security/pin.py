@@ -17,6 +17,7 @@ ITERATIONS = 200_000
 MAX_ITERATIONS = 10_000_000  # a corrupted hash must not stall approvals (PBKDF2 runs under the manager lock)
 PIN_MIN_LEN, PIN_MAX_LEN = 4, 12
 _SCHEME = "pbkdf2_sha256"
+UNREADABLE = "unreadable"  # configured_hash() when .env cannot be read: "a PIN may be set", and no PIN matches it
 
 
 def valid_pin_format(pin) -> bool:
@@ -44,8 +45,11 @@ def verify_pin(pin, stored: str) -> bool:
 
 
 def configured_hash() -> str:
-    """The live APPROVAL_PIN_HASH ('' when no PIN is set)."""
-    return get_config_value("APPROVAL_PIN_HASH")
+    """The live APPROVAL_PIN_HASH ('' when no PIN is set, UNREADABLE when .env exists but cannot be read)."""
+    try:
+        return get_config_value("APPROVAL_PIN_HASH", strict=True)
+    except (OSError, UnicodeDecodeError):  # already logged by read_env_vars
+        return UNREADABLE
 
 
 def main() -> int:

@@ -31,7 +31,7 @@ from src.services.openai_compat import OpenAICompatClient, private_target_error,
 from src.config.health import check_config
 from src.config.version import __version__
 from src.services.service_health import approval_view, effective_phase, get_services
-from src.services.hud_status import get_hud_status, clear_hud_logs, update_hud_status, get_system_metrics
+from src.services.hud_status import get_hud_status, clear_hud_logs, push_hud_toast, update_hud_status, get_system_metrics
 
 logger = get_logger("hud")
 
@@ -395,7 +395,17 @@ _APPROVE_STATUS = {
     "expired": 409, "already_used": 409,
     "hash_mismatch": 409, "forbidden_channel": 403, "unknown": 404,
     "pin_required": 428, "wrong_pin": 403, "pin_locked": 429, "locked": 423, "no_pin": 409,
+    "config_unreadable": 503,
 }
+_ENV_UNREADABLE = "Refused: the settings file (.env) cannot be read right now. Close any program using it, then try again."
+
+
+def _approve_response(outcome: str, **extra) -> Response:
+    if outcome == "config_unreadable":
+        push_hud_toast(_ENV_UNREADABLE)  # the HUD page does not show /approve errors itself
+    resp = jsonify({"status": outcome, **extra})
+    resp.status_code = _APPROVE_STATUS.get(outcome, 400)
+    return resp
 
 
 @flask_app.route("/approve", methods=["POST"])
@@ -411,17 +421,13 @@ def approve_route():
         if not isinstance(data.get("id"), str) or not isinstance(data["pin"], str):
             return _error(400, "id and pin must be strings")
         result = _APPROVAL_MANAGER.verify_pin_and_approve(data["id"], data["pin"], via="hud")
-        resp = jsonify({"status": result.outcome, "attempts_left": result.attempts_left})
-        resp.status_code = _APPROVE_STATUS.get(result.outcome, 400)
-        return resp
+        return _approve_response(result.outcome, attempts_left=result.attempts_left)
     req_id, decision, digest = data.get("id"), data.get("decision"), data.get("args_hash")
     if not isinstance(req_id, str) or not isinstance(digest, str) or decision not in ("approve", "deny"):
         return _error(400, "id and args_hash must be strings; decision must be 'approve' or 'deny'")
 
     result = _APPROVAL_MANAGER.resolve(req_id, approve=(decision == "approve"), via="hud", expected_hash=digest)
-    resp = jsonify({"status": result.outcome})
-    resp.status_code = _APPROVE_STATUS.get(result.outcome, 400)
-    return resp
+    return _approve_response(result.outcome)
 
 
 @flask_app.route("/reveal", methods=["POST"])
@@ -486,6 +492,8 @@ def config_pin_route():
         return _error(400, "invalid request")
 
     stored = pin_mod.configured_hash()
+    if stored == pin_mod.UNREADABLE:
+        return _error(503, _ENV_UNREADABLE)
     if (action == "set") == bool(stored):
         return _error(409, "a PIN is already set" if stored else "no PIN is set")
     if action in ("set", "change") and not pin_mod.valid_pin_format(new):
@@ -521,6 +529,7 @@ def _settings_view() -> Dict[str, Any]:
     from src.config import capabilities
     from src.services import startup
     return {"telegram": _telegram_view(), "permissions": capabilities.get_all(),
+            "permissions_error": capabilities.settings_error(),
             "startup": {"supported": startup.supported(), "enabled": startup.is_enabled()}}
 
 
@@ -545,6 +554,8 @@ def _settings_pin_error(data: Dict[str, Any]) -> Optional[Response]:
     stored = pin_mod.configured_hash()
     if not stored:
         return None
+    if stored == pin_mod.UNREADABLE:
+        return _error(503, _ENV_UNREADABLE)
     if not isinstance(pin, str) or not pin:
         return _error(428, "PIN required")
     ok, locked_for = (_APPROVAL_MANAGER or _FALLBACK_PIN_GATE).check_pin(pin, stored)
@@ -638,6 +649,8 @@ def settings_permissions_route():
     if (data is None or not body or set(body) - set(capabilities.CAPABILITIES)
             or not all(isinstance(v, bool) for v in body.values())):
         return _error(400, "body must map camera/microphone/files/keyboard to true or false")
+    if problem := capabilities.settings_error():  # nothing can be saved without dropping the other settings
+        return _error(503, problem)
     if any(body.values()) and (denied := _settings_pin_error({"pin": pin})):  # only switching ON needs the PIN
         return denied
     data = body
