@@ -3,6 +3,7 @@
 Provides two-way remote control over Telegram long-polling and delivery functions.
 """
 import os
+import re
 import json
 import threading
 import time
@@ -162,7 +163,8 @@ def send_telegram_message(text: str, token: Optional[str] = None, chat_id: Optio
     if not bot_token or not target_chat_id or not text or not str(text).strip():
         return False
 
-    chunks = chunk_message(str(text).strip(), max_length=4000)
+    # Redact before splitting: a key cut in two by a chunk border would no longer match.
+    chunks = chunk_message(redact_secrets(str(text).strip(), bot_token), max_length=4000)
     all_ok = True
 
     for chunk in chunks:
@@ -257,6 +259,7 @@ def _schedule_delete(api, chat_id: str, message_id: int, delay: float) -> None:
 def send_ephemeral_secret(text: str, ttl_seconds: int = 60) -> bool:
     """Send a secret to the configured chat and delete it after ttl_seconds. Never logs or stores text.
 
+    The one deliberate exception to redact_secrets: only for a Wi-Fi password the owner just asked to see.
     A Timer does the delete; the message id + deadline are also persisted so a restart can finish the job
     (see sweep_ephemeral_messages).
     """
@@ -313,6 +316,18 @@ UPLOAD_TIMEOUT = (10, 30)  # (connect, read/write) seconds; uploads need far mor
 UPLOAD_ATTEMPTS = 2  # one automatic retry on timeout / connection error
 
 
+def _safe_caption(caption: str, bot_token: str) -> str:
+    """Redact before cutting: a key cut in two by the limit would no longer match."""
+    text = redact_secrets(caption, bot_token)
+    return text if len(text) <= _CAPTION_LIMIT else text[:_CAPTION_LIMIT - 3] + "..."
+
+
+def _safe_name(path: Path, bot_token: str) -> str:
+    """File name shown in the chat: secrets removed, extension kept."""
+    name = redact_secrets(path.stem, bot_token) + redact_secrets(path.suffix, bot_token)
+    return re.sub("[<>]", "", redact_secrets(name, bot_token))
+
+
 def _post_file(
     method: str,
     field: str,
@@ -339,12 +354,13 @@ def _post_file(
 
     data = {"chat_id": str(target_chat_id)}
     if caption:
-        data["caption"] = caption if len(caption) <= _CAPTION_LIMIT else caption[:_CAPTION_LIMIT - 3] + "..."
+        data["caption"] = _safe_caption(caption, bot_token)
 
     for attempt in range(UPLOAD_ATTEMPTS):
         try:
             with open(path, "rb") as fh:
-                file_tuple = (path.name, fh, content_type) if content_type else (path.name, fh)
+                name = _safe_name(path, bot_token)
+                file_tuple = (name, fh, content_type) if content_type else (name, fh)
                 resp = _session().post(
                     f"https://api.telegram.org/bot{bot_token}/{method}",
                     data=data,
@@ -453,7 +469,7 @@ def send_photo(
         return False
     data = {"chat_id": str(target_chat_id)}
     if caption:
-        data["caption"] = caption[:_CAPTION_LIMIT]
+        data["caption"] = _safe_caption(caption, bot_token)
     try:
         resp = _session().post(
             f"https://api.telegram.org/bot{bot_token}/sendPhoto",
@@ -560,6 +576,9 @@ def _background(fn: Callable[[], None]) -> None:
 LATE_PIN_WINDOW_S = 600  # how long after a PIN prompt a stray PIN reply is still swallowed
 
 
+_ENV_UNREADABLE_AR = "تعذر قراءة ملف الإعدادات (.env)، لذلك لا يمكن قبول أي موافقة الآن. أغلق أي برنامج يستخدمه ثم أعد المحاولة."
+
+
 class TelegramApprovalBridge:
     """Delivers approval requests as inline keyboards and handles the callbacks.
 
@@ -586,7 +605,7 @@ class TelegramApprovalBridge:
     def request_text(req) -> str:
         # Plain-language summary only: raw args / code stay in the HUD's technical details.
         from src.agent.approvals import describe_action_ar  # lazy: agent imports this module
-        action = describe_action_ar(req.tool_name, req.args, req.summary)[:300]
+        action = redact_secrets(describe_action_ar(req.tool_name, req.args, req.summary))[:300]
         secs = int(req.expires_at - req.created_at)
         return f"مطلوب موافقتك\nالإجراء: {action}\nصالح لمدة {secs} ثانية."
 
@@ -691,6 +710,8 @@ class TelegramApprovalBridge:
             self._say("تجاوزت عدد المحاولات المسموح بها. تم رفض الطلب.")
         elif res.outcome == "pin_locked":
             self._say("تم قفل التحقق من الرمز السري مؤقتاً بسبب محاولات خاطئة كثيرة. حاول لاحقاً.")
+        elif res.outcome == "config_unreadable":
+            self._say(_ENV_UNREADABLE_AR)
         else:
             self._say("هذا الطلب لم يعد قيد الانتظار.")
         return True
@@ -727,6 +748,7 @@ class TelegramApprovalBridge:
             "forbidden_channel": "لا يمكن الموافقة على هذا الطلب من تيليجرام.",
             "pin_required": "مطلوب الرمز السري: أرسله كرد على رسالة الطلب.",
             "unknown": "طلب غير معروف أو منتهي.",
+            "config_unreadable": _ENV_UNREADABLE_AR,
         }
         self._answer(cq_id, replies.get(result.outcome, "لم تتم المعالجة."))
         if result.outcome == "expired" and result.request is not None:

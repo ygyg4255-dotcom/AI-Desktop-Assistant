@@ -1,9 +1,11 @@
 """Full conversation archive (``conversations_archive.jsonl``), read only on demand.
 
 Every completed turn is appended as one JSON line (timestamp, role, text). The archive is never
-injected into prompts; ``search_conversation_archive`` is the only reader.
+injected into prompts; ``search_conversation_archive`` is the only reader. At MAX_ARCHIVE_BYTES the file
+becomes ``.jsonl.1``, replacing the previous one, so at most two files of that size exist.
 """
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -15,11 +17,16 @@ from src.config.paths import runtime_file
 logger = get_logger(__name__)
 
 ARCHIVE_FILENAME = "conversations_archive.jsonl"
+MAX_ARCHIVE_BYTES = 5_000_000
 _lock = threading.Lock()
 
 
 def _path(path: Optional[Path]) -> Path:
     return Path(path) if path is not None else runtime_file(ARCHIVE_FILENAME)
+
+
+def _older(path: Path) -> Path:
+    return path.with_name(path.name + ".1")
 
 
 def append_turn(role: str, text: str, path: Optional[Path] = None) -> None:
@@ -32,10 +39,28 @@ def append_turn(role: str, text: str, path: Optional[Path] = None) -> None:
         try:
             p = _path(path)
             p.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                if p.exists() and p.stat().st_size >= MAX_ARCHIVE_BYTES:
+                    os.replace(p, _older(p))
+            except OSError as err:  # in use: keep appending, the next turn tries again
+                logger.warning("Could not rotate the conversation archive: %s", type(err).__name__)
             with p.open("a", encoding="utf-8") as f:
                 f.write(line + "\n")
         except OSError as err:
             logger.warning("Could not append to conversation archive: %s", err)
+
+
+def clear(path: Optional[Path] = None) -> bool:
+    """Delete the archive and its older copy ("forget everything"). False when a file could not be deleted."""
+    p, done = _path(path), True
+    with _lock:
+        for f in (p, _older(p)):
+            try:
+                f.unlink(missing_ok=True)
+            except OSError as err:
+                logger.warning("Could not delete %s: %s", f.name, type(err).__name__)
+                done = False
+    return done
 
 
 def search(query: str, limit: int = 10, path: Optional[Path] = None) -> List[Dict[str, str]]:
@@ -44,15 +69,17 @@ def search(query: str, limit: int = 10, path: Optional[Path] = None) -> List[Dic
     if not words:
         return []
     hits: List[Dict[str, str]] = []
-    try:
-        with _lock, _path(path).open(encoding="utf-8") as f:
-            lines = f.readlines()
-    except FileNotFoundError:
-        return []
-    except OSError as err:
-        logger.warning("Could not read conversation archive: %s", err)
-        return []
-    for raw in reversed(lines):  # shortcut: linear scan, upgrade to an index if the file gets huge
+    lines: List[str] = []
+    with _lock:
+        for p in (_older(_path(path)), _path(path)):  # oldest first
+            try:
+                with p.open(encoding="utf-8") as f:
+                    lines += f.readlines()
+            except FileNotFoundError:
+                continue
+            except OSError as err:
+                logger.warning("Could not read conversation archive: %s", err)
+    for raw in reversed(lines):  # shortcut: linear scan of at most 2 x MAX_ARCHIVE_BYTES, use an index if that cap grows
         try:
             turn = json.loads(raw)
         except ValueError:

@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
 from src.config.log import get_logger, redact_secrets
+from src.services import usage_tracker
 from src.services.ai_client import RETRYABLE_HTTP, log_usage
 
 logger = get_logger(__name__)
@@ -230,7 +231,12 @@ class OpenAICompatClient:
     def cancel(self) -> None:
         self._cancel_flag = True
 
+    def _billed_as(self, model: str) -> str:
+        return f"ollama/{model}" if self.provider == "ollama" else model  # runs on this PC: counted, but free
+
     def _open(self, body: Dict[str, Any], max_attempts: int, backoff: float):
+        if self.provider != "ollama":
+            usage_tracker.check_budget()
         url = chat_url(self.provider, self._base_url)
         headers = {"Content-Type": "application/json"}
         if self._api_key:
@@ -264,7 +270,7 @@ class OpenAICompatClient:
         self._cancel_flag = False
         with self._open(to_openai_request(payload, self._model), max_attempts, backoff) as resp:
             out = from_openai_response(json.loads(resp.read().decode("utf-8")), self._model)
-        log_usage(out["usage"], out.get("model") or self._model)
+        log_usage(out["usage"], self._billed_as(out.get("model") or self._model))
         return out
 
     def stream_tool_request(self, payload: Dict[str, Any], on_text: Optional[Callable[[str], None]] = None,
@@ -273,7 +279,7 @@ class OpenAICompatClient:
         with self._open(to_openai_request(payload, self._model, stream=True), max_attempts, backoff) as resp:
             out = parse_openai_stream(resp, self._model, on_text, lambda: self._cancel_flag)
         # usage is 0/0 unless the provider sent a usage chunk; record() skips an empty dict only, so zeros still count the call
-        log_usage(out["usage"], out.get("model") or self._model)
+        log_usage(out["usage"], self._billed_as(out.get("model") or self._model))
         return out
 
     def test_connection(self):

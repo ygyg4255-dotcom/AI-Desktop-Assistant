@@ -70,6 +70,7 @@ PIN_REQUIRED = "pin_required"  # resolve(approve=True) while a PIN is configured
 WRONG_PIN = "wrong_pin"
 LOCKED = "locked"  # too many wrong PINs: request denied
 PIN_LOCKED_OUT = "pin_locked"  # process-wide lockout active: nothing was verified
+CONFIG_UNREADABLE = "config_unreadable"  # .env cannot be read, so whether a PIN is set is unknown: nothing is approved
 MAX_PIN_ATTEMPTS = 3
 # Process-wide limit shared by /approve, Telegram and /config/pin: after PIN_FAIL_LIMIT wrong PINs in a
 # row everyone is locked out, 30 s then doubling per further lockout up to 15 min. A correct PIN resets it.
@@ -103,8 +104,8 @@ def args_hash(tool_name: str, args: Dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def summarize_args(args: Dict[str, Any], limit: int = 300) -> str:
-    """Short, single-string preview of the args for display (truncated)."""
+def summarize_args(args: Dict[str, Any], limit: int = 20_000) -> str:
+    """The args as one string for the HUD card's details: the only place a long command can be read in full."""
     try:
         text = json.dumps(args, ensure_ascii=False, sort_keys=True, default=repr)
     except Exception:
@@ -124,7 +125,12 @@ def _where(path: Any) -> tuple:
     p = _clean(path).strip('"').replace("\\", "/").rstrip("/")
     name = p.rsplit("/", 1)[-1] or p or "?"
     parent = p.rsplit("/", 1)[0].rsplit("/", 1)[-1] if "/" in p else ""
-    return name, ("" if parent in ("", "~", ".") else parent)
+    return redact_secrets(name), ("" if parent in ("", "~", ".") else redact_secrets(parent))
+
+
+def _redacted(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Args for display: text is redacted before anything cuts it. The approved call keeps the real values."""
+    return {k: redact_secrets(v) if isinstance(v, str) else v for k, v in args.items()}
 
 
 def _command_card(tool_name: str, a: Dict[str, Any], head: str, said_label: str) -> str:
@@ -201,7 +207,7 @@ def _only_reads(command: str) -> bool:
 
 
 def describe_command(args: Dict[str, Any], arabic: bool) -> str:
-    """One line saying what a terminal command can do and to what, without the command (kept in the log and the HUD card).
+    """One line saying what a terminal command can do and to what, without the command (kept in the HUD card only).
 
     Read from the command itself, never from the model's summary, so the owner does not have to trust the model."""
     raw = str((args or {}).get("command") or "")
@@ -288,11 +294,12 @@ def plain_error(error: Any) -> str:
 
 
 def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") -> str:
-    """Plain-language one-line description of a gated call (no raw args or code)."""
-    a = args or {}
-    name, parent = _where(a.get("path") or a.get("source"))
+    """Plain-language one-line description of a gated call (no raw args or code, secrets redacted)."""
+    args = args or {}
+    name, parent = _where(args.get("path") or args.get("source"))
     loc = f" from {parent}" if parent else ""
-    dest_name, dest_parent = _where(a.get("destination"))
+    dest_name, dest_parent = _where(args.get("destination"))
+    a = _redacted(args)
     if tool_name == "file_delete":
         return f"Move `{name}`{loc} to Recycle Bin"
     if tool_name == "file_write":
@@ -332,15 +339,16 @@ def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") ->
     if tool_name in ("terminal_execute", "claude_code_run"):
         return _command_card(tool_name, a, "Command" if tool_name == "terminal_execute" else "Coding task",
                              "Model's summary (unverified)")
-    return fallback or f"Run {tool_name}"
+    return redact_secrets(fallback) or f"Run {tool_name}"
 
 
 def describe_action_ar(tool_name: str, args: Dict[str, Any], fallback: str = "") -> str:
-    """Plain Arabic one-line description of a gated call (no tool names, no raw args)."""
-    a = args or {}
-    name, parent = _where(a.get("path") or a.get("source"))
+    """Plain Arabic one-line description of a gated call (no tool names, no raw args, secrets redacted)."""
+    args = args or {}
+    name, parent = _where(args.get("path") or args.get("source"))
     loc = f" من {parent}" if parent else ""
-    dest_name, dest_parent = _where(a.get("destination"))
+    dest_name, dest_parent = _where(args.get("destination"))
+    a = _redacted(args)
     dest = dest_parent or dest_name
     if tool_name == "file_delete":
         return f"نقل {name}{loc} إلى سلة المحذوفات"
@@ -363,16 +371,16 @@ def describe_action_ar(tool_name: str, args: Dict[str, Any], fallback: str = "")
         return f"جدولة ({_clean(a.get('run_at_or_delay') or 'لاحقا', 40)}): {inner}"
     if tool_name == "terminal_execute":
         said = _clean(a.get("summary"), 150)
-        return describe_command(a, arabic=True) + (f"\nملخص النموذج (غير موثّق): {said}" if said else "")
+        return describe_command(args, arabic=True) + (f"\nملخص النموذج (غير موثّق): {said}" if said else "")
     if tool_name == "claude_code_run":  # a task in plain words: head and tail are shown, without the English counter
         return re.sub(r" … \(\+\d+ more chars\) … ", " … ", _command_card(tool_name, a, "المهمة", "ملخص النموذج (غير موثّق)"))
-    return fallback or "تنفيذ إجراء على الجهاز"
+    return redact_secrets(fallback) or "تنفيذ إجراء على الجهاز"
 
 
 def pin_prompt_ar(tool_name: str, args: Dict[str, Any], fallback: str = "") -> str:
     """The whole Telegram PIN prompt: one line saying what the PIN is for (no unverified model summary)."""
     action = describe_action_ar(tool_name, {**(args or {}), "summary": ""}, fallback)
-    return f"الرمز السري مطلوب: {_clean(action, 330)}"  # 330 fits _command_card's head and tail
+    return f"الرمز السري مطلوب: {redact_secrets(_clean(action))[:330]}"  # 330 fits _command_card's head and tail
 
 
 @dataclass
@@ -477,7 +485,8 @@ class ApprovalManager:
 
         With ``tool_input`` the window only covers the exact call that was PIN-approved; app_open never
         gets it for a path / .exe / shell (needs_approval_app_open), and a voice turn never does."""
-        if not (tool_name in TRUSTED_TOOLS and self.pin_required and self._clock() < self._trust_until):
+        if not (tool_name in TRUSTED_TOOLS and self._clock() < self._trust_until
+                and self._pin_hash() not in ("", None, pin_mod.UNREADABLE)):
             return False
         if origin == CHANNEL_VOICE:
             return False
@@ -589,8 +598,9 @@ class ApprovalManager:
                 return ResolveResult(ALREADY_USED, req)
             if via not in req.approver_channels:
                 return ResolveResult(FORBIDDEN_CHANNEL, req)
-            if approve and self.pin_required:
-                return ResolveResult(PIN_REQUIRED, req)
+            stored = self._pin_hash() if approve else ""
+            if stored:
+                return ResolveResult(CONFIG_UNREADABLE if stored == pin_mod.UNREADABLE else PIN_REQUIRED, req)
             if len(expected_hash) < MIN_HASH_PREFIX or not hmac.compare_digest(
                 req.args_hash[: len(expected_hash)].encode(), expected_hash.encode()
             ):
@@ -631,6 +641,8 @@ class ApprovalManager:
                 return ResolveResult(ALREADY_USED, req)
             if via not in req.approver_channels:
                 return ResolveResult(FORBIDDEN_CHANNEL, req)
+        if stored == pin_mod.UNREADABLE:  # not a wrong PIN: no attempt is counted and the request stays pending
+            return ResolveResult(CONFIG_UNREADABLE, req)
         ok, locked_for = self.check_pin(pin, stored)  # slow PBKDF2: outside self._lock
         with self._lock:
             if req.status != PENDING:  # resolved or expired while we were hashing

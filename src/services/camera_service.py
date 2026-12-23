@@ -16,7 +16,9 @@ from dataclasses import dataclass
 from typing import Callable, Deque, Optional, Tuple
 
 from src.config import capabilities
+from src.config.health import lang_from_setting
 from src.config.log import get_logger
+from src.services.hud_status import push_hud_toast
 
 logger = get_logger(__name__)
 
@@ -27,6 +29,11 @@ MAX_WIDTH = 1280
 JPEG_QUALITY = 75
 MAX_CONSECUTIVE_FAILURES = 50    # unplugged / revoked camera: give up instead of spinning
 JOIN_TIMEOUT = 5.0
+_ENV_STOPPED = {  # stays off on purpose: the camera never comes back on without the user asking
+    "en": "Camera stopped: the settings file (.env) could not be read. It stays off. When the file can be read again, "
+          "say \"start camera\".",
+    "ar": "توقفت الكاميرا لأنه تعذرت قراءة ملف الإعدادات (.env)، وستبقى متوقفة. عندما تصبح قراءة الملف ممكنة قل: شغل الكاميرا.",
+}
 
 
 class CameraServiceError(RuntimeError):
@@ -109,7 +116,7 @@ class CameraService:
         if self.is_running:
             return True
         if not capabilities.is_enabled("camera"):
-            return self._fail("Camera access is turned OFF in Ultron's Settings.")
+            return self._fail(capabilities.off_reason("camera"))
         try:
             import cv2
         except ImportError:
@@ -170,6 +177,17 @@ class CameraService:
         last_snapshot = float("-inf")
         try:
             while not self._stop_event.is_set():
+                if not capabilities.is_enabled("camera"):  # switched OFF, or .env became unreadable
+                    unreadable = bool(capabilities.settings_error())
+                    self._last_error = _ENV_STOPPED[lang_from_setting()] if unreadable else capabilities.off_reason("camera")
+                    logger.warning("Camera service stopping: %s", self._last_error)
+                    self._stop_event.set()
+                    with self._lock:
+                        self._latest_frame = None
+                        self._snapshots.clear()
+                    if unreadable:  # nobody switched it off, so say it
+                        push_hud_toast(self._last_error)
+                    break
                 try:
                     ok, frame = cap.read()
                 except Exception as e:

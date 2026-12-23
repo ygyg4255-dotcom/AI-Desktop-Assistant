@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from src.config.log import get_logger
 from src.config.paths import runtime_file
+from src.storage.state_files import read_json_state
 
 logger = get_logger(__name__)
 
@@ -58,14 +59,7 @@ def clean_steps(steps: Any) -> List[Dict[str, Any]]:
 
 
 def _load() -> Dict[str, List[Dict[str, Any]]]:
-    try:
-        data = json.loads(runtime_file(ROUTINES_FILENAME).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError) as err:
-        logger.warning("Ignoring unreadable routines file: %s", err)
-        return {}
-    return data if isinstance(data, dict) else {}
+    return read_json_state(runtime_file(ROUTINES_FILENAME), dict)
 
 
 def _save(routines: Dict[str, List[Dict[str, Any]]]) -> None:

@@ -154,13 +154,13 @@ def test_record_and_cost(tmp_path):
     data = json.loads((tmp_path / "ultron-data" / "usage_stats.json").read_text())
     row = data[date.today().isoformat()]["claude-sonnet-5-5"]
     assert row["calls"] == 2 and row["cache_read"] == 14000 and row["output"] == 1000
-    one = (1000 * 3 + 2000 * 3.75 + 7000 * 0.3 + 500 * 15) / 1e6
+    one = (1000 * 2 + 2000 * 2.5 + 7000 * 0.1 + 500 * 10) / 1e6
     assert row["cost"] == pytest.approx(2 * one)
 
 
 def test_model_price_tiers():
-    assert usage_tracker.estimate_cost("claude-haiku-5-5", 1_000_000, 0, 0, 0) == pytest.approx(1.0)
-    assert usage_tracker.estimate_cost("claude-opus-5-5", 0, 0, 0, 1_000_000) == pytest.approx(75.0)
+    assert usage_tracker.estimate_cost("claude-haiku-5-5", 1_000_000, 0, 0, 0) == pytest.approx(0.5)  # over 100K tokens
+    assert usage_tracker.estimate_cost("claude-opus-5-5", 0, 0, 0, 1_000_000) == pytest.approx(20.0)
 
 
 def test_usage_summary_tool(monkeypatch):

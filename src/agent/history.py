@@ -14,6 +14,7 @@ from typing import Dict, List, Optional, Union
 
 from src.config.log import get_logger, redact_secrets
 from src.config.paths import runtime_file
+from src.storage.state_files import read_json_state
 from src.agent.vision import scrub_image_data
 
 logger = get_logger(__name__)
@@ -37,16 +38,8 @@ class PersistentHistory:
         return self._path
 
     def _read(self) -> List[Dict[str, str]]:
-        try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return []
-        except (OSError, ValueError) as err:
-            logger.warning("Ignoring unreadable conversation history (%s): %s", self._path.name, err)
-            return []
-        if not isinstance(data, list):
-            return []
-        return [t for t in data if isinstance(t, dict) and t.get("role") in ("user", "assistant")
+        """A corrupt file is moved aside first; a locked one raises OSError so it is never saved over."""
+        return [t for t in read_json_state(self._path, list) if isinstance(t, dict) and t.get("role") in ("user", "assistant")
                 and isinstance(t.get("content"), str)]
 
     def _write(self, turns: List[Dict[str, str]]) -> None:
@@ -70,7 +63,11 @@ class PersistentHistory:
 
     def turns(self) -> List[Dict[str, str]]:
         with self._lock:
-            return self._read()
+            try:
+                return self._read()
+            except OSError as err:
+                logger.warning("Could not read conversation history: %s", err)
+                return []
 
     def load_reference(self, max_turns: int = REFERENCE_TURNS, max_chars: int = REFERENCE_CHARS) -> str:
         """Compact labelled block of the latest turns, or "" when there is nothing saved."""
@@ -87,8 +84,11 @@ class PersistentHistory:
         return "\n".join(lines)
 
     def clear(self) -> None:
+        """Empty the history and delete the kept corrupt copies: they hold the same private chat."""
         with self._lock:
             try:
-                self._write([])
+                self._write([])  # first: a copy that cannot be deleted must not keep the live history
+                for aside in self._path.parent.glob(f"{self._path.name}.corrupt-*"):
+                    aside.unlink(missing_ok=True)
             except OSError as err:
                 logger.warning("Could not clear conversation history: %s", err)

@@ -3,7 +3,7 @@
 Everything is stored in ``notes.json`` under ``runtime_file`` (audit S8), so it survives
 restarts and never lands in the OneDrive-synced project folder. Writes are atomic
 (temp file + ``os.replace``) and serialised by a lock. A corrupt file is moved aside
-rather than overwritten, so no data is silently discarded.
+rather than overwritten, and a locked one raises NotesError, so no data is silently discarded.
 """
 import json
 import os
@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Union
 
 from src.config.log import get_logger
 from src.config.paths import runtime_file
+from src.storage.state_files import move_aside, read_json_state
 
 logger = get_logger(__name__)
 
@@ -28,7 +29,7 @@ MAX_NOTES = 200
 
 
 class NotesError(ValueError):
-    """The request is invalid or refers to something that does not exist."""
+    """The request is invalid, refers to something that does not exist, or the store cannot be read now."""
 
 
 def _new_id(existing: Dict[str, object]) -> str:
@@ -65,22 +66,19 @@ class NotesService:
 
     # -- persistence -------------------------------------------------------
     def _load(self) -> None:
-        if not self._path.exists():
-            return
+        """Raises NotesError when the file is locked: get_notes_service() then builds no service and retries next time."""
         try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                raise ValueError("top-level JSON value is not an object")
-            self._todos = {str(t["id"]): t for t in data.get("todos", [])}
-            self._notes = {str(n["id"]): n for n in data.get("notes", [])}
-        except (OSError, ValueError, KeyError, TypeError) as err:
-            aside = self._path.with_name(f"{self._path.name}.corrupt-{int(time.time())}")
-            logger.warning("notes file unreadable (%s); moved aside to %s", err, aside.name)
+            data = read_json_state(self._path, dict)
             try:
-                os.replace(self._path, aside)
-            except OSError as move_err:
-                logger.error("could not move corrupt notes file aside: %s", move_err)
-            self._todos, self._notes = {}, {}
+                self._todos = {str(t["id"]): t for t in data.get("todos", [])}
+                self._notes = {str(n["id"]): n for n in data.get("notes", [])}
+            except (KeyError, TypeError) as err:
+                self._todos, self._notes = {}, {}
+                move_aside(self._path, f"damaged entry: {type(err).__name__}")
+        except OSError as err:
+            logger.warning("%s cannot be read (%s); left untouched", self._path.name, type(err).__name__)
+            raise NotesError("The notes file cannot be read right now, so nothing was changed. "
+                             "Close any program using it, then try again.") from err
 
     def _save_locked(self) -> None:
         payload = {"todos": list(self._todos.values()), "notes": list(self._notes.values())}

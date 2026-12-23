@@ -264,6 +264,14 @@ _PROVIDER_MESSAGES = {  # kind -> (English, Arabic); never includes raw provider
             "لا أستطيع الوصول إلى خدمة الذكاء الاصطناعي. تحقق من اتصال الإنترنت وحاول مرة أخرى."),
     "bad": ("The AI service sent back an empty or unreadable reply. Please try again.",
             "أعادت الخدمة ردا فارغا أو غير مفهوم. حاول مرة أخرى."),
+    "budget": ("I've reached today's AI spending limit, so I can't use the AI until tomorrow. Simple local commands still "
+               "work. To continue now, raise ALTRON_DAILY_BUDGET_USD in the .env file.",
+               "وصلت إلى حد الإنفاق اليومي للذكاء الاصطناعي، لذلك لا أستطيع استخدامه حتى الغد. الأوامر المحلية البسيطة ما زالت "
+               "تعمل. للمتابعة الآن ارفع قيمة ALTRON_DAILY_BUDGET_USD في ملف .env."),
+    "budget_invalid": ("The daily spending limit (ALTRON_DAILY_BUDGET_USD in the .env file) is not a number, so I can't use "
+                       "the AI. Write it like 2.50.",
+                       "حد الإنفاق اليومي (ALTRON_DAILY_BUDGET_USD في ملف .env) ليس رقما، لذلك لا أستطيع استخدام الذكاء "
+                       "الاصطناعي. اكتبه هكذا: 2.50."),
     "other": ("I couldn't get an answer from the AI service. Please try again.",
               "لم أحصل على رد من خدمة الذكاء الاصطناعي. حاول مرة أخرى."),
 }
@@ -276,7 +284,9 @@ class MalformedModelResponse(ValueError):
 def describe_provider_error(err: BaseException, arabic: bool = False) -> str:
     """Fixed, user-safe sentence for a failed model request (classified from the error text/type)."""
     text = f"{err}".lower()
-    if isinstance(err, MalformedModelResponse):
+    if isinstance(err, usage_tracker.BudgetError):
+        kind = err.kind
+    elif isinstance(err, MalformedModelResponse):
         kind = "bad"
     elif "http 429" in text:
         kind = "rate"
@@ -1192,14 +1202,15 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         bound to the exact args the handler saw; without one, it explains that
         the action was not run.
         """
-        summary = result.permission_message or f"Run {tool_name}"
+        summary = redact_secrets(result.permission_message or f"Run {tool_name}")
         arabic = any('؀' <= c <= 'ۿ' for c in (user_message or ""))
         if tool_name == "desktop_icon_position":
             batch = [str(i.get("target")) for i in (tool_input, *(u["input"] for u in queued if u["name"] == tool_name))]
             names = batch if len(batch) > 1 else self._working_state.size_matches_left(user_message) or batch
             summary = describe_icon_moves(names, tool_input, arabic)
-        elif tool_name in ("terminal_execute", "schedule_task"):  # prompts only describe the command: its full text is kept here
-            logger.info("Approval pending for %s: %s", tool_name, json.dumps(strip_internal_keys(tool_input), ensure_ascii=False, default=str))
+        elif tool_name in ("terminal_execute", "schedule_task"):  # what it can do only: the full text is in the HUD card
+            logger.info("Approval pending for %s: %s", tool_name,
+                        describe_command(tool_input, arabic=False) if tool_name == "terminal_execute" else tool_input.get("action_name"))
         self._pending_permission = None
         self._working_state.record(tool_name, tool_input)  # pending until it really runs
         if self._approvals is None:
@@ -2185,8 +2196,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._pending_permission.reject()
         self._state = AgentState.IDLE
 
-    def clear_history(self) -> None:
-        """Clear conversation history."""
+    def clear_history(self) -> bool:
+        """Forget every conversation. False when the archive could not be deleted (in use by another program)."""
         self._messages = []
         self._steps = []
         self._resume_ctx = {}
@@ -2199,3 +2210,4 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             memory_store.get_store().clear()  # "forget everything" also drops long-term memories
         except Exception:
             logger.debug("memory clear failed", exc_info=True)
+        return memory_service.clear(self._memory.path.parent / memory_service.ARCHIVE_FILENAME)

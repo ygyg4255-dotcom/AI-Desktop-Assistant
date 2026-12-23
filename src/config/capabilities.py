@@ -1,10 +1,11 @@
 """User permission toggles (Camera / Microphone / Files / Keyboard & Input), enforced in Tool.run.
 
 Stored as ALTRON_ALLOW_<NAME>=true|false through the normal config path (default: allowed).
+While .env exists but cannot be read, the saved choice is unknown, so every switch is OFF.
 """
 from typing import Dict, Optional, Tuple
 
-from src.config.settings import get_config_value, update_env_file
+from src.config.settings import get_config_value, read_env_vars, update_env_file
 
 CAPABILITIES = ("camera", "microphone", "files", "keyboard")
 _OFF = ("0", "false", "no", "off")
@@ -24,7 +25,25 @@ _LABEL = {"camera": "Camera", "microphone": "Microphone", "files": "Files", "key
 
 
 def is_enabled(capability: str) -> bool:
-    return get_config_value(f"ALTRON_ALLOW_{capability.upper()}", default="true").lower() not in _OFF
+    try:
+        return get_config_value(f"ALTRON_ALLOW_{capability.upper()}", default="true", strict=True).lower() not in _OFF
+    except (OSError, UnicodeDecodeError):  # already logged by read_env_vars
+        return False
+
+
+def settings_error() -> str:
+    """Why every switch is OFF right now, or '' when the saved choices can be read."""
+    try:
+        read_env_vars(strict=True)
+    except (OSError, UnicodeDecodeError):
+        return ("The settings file (.env) cannot be read, so Camera, Microphone, Files and Keyboard are OFF "
+                "until it can. Close any program using it, then try again.")
+    return ""
+
+
+def off_reason(capability: str) -> str:
+    """User-facing reason a capability is OFF."""
+    return settings_error() or f"{_LABEL[capability]} access is turned OFF in Ultron's Settings."
 
 
 def get_all() -> Dict[str, bool]:
@@ -41,6 +60,8 @@ def set_enabled(values: Dict[str, bool]) -> None:
 def refusal(tool_name: str) -> Optional[str]:
     """Clear refusal message when the tool's capability is switched off, else None."""
     cap = next((c for c in TOOL_CAPABILITY.get(tool_name, ()) if not is_enabled(c)), None)  # any group OFF refuses
+    if cap and (error := settings_error()):
+        return f"{tool_name} cannot run. {error}"
     if cap:
         return (f"{_LABEL[cap]} access is turned OFF in Ultron's Settings, so {tool_name} cannot run. "
                 f"Ask the user to switch {_LABEL[cap]} ON in the HUD settings if they want this.")

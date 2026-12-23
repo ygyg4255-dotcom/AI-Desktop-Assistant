@@ -57,7 +57,7 @@ from src.agent.approvals import (
 from src.config.health import check_config, lang_from_setting
 from src.services.battery_monitor import get_battery_monitor
 from src.services.lockdown_service import get_lockdown_service
-from src.services import usage_tracker
+from src.services import single_instance, usage_tracker
 from src.services.hud_status import init_hud_status, push_hud_toast, update_hud_status
 from src.services.voice_service import (
     TTSManager,
@@ -88,9 +88,18 @@ logger = get_logger("main")
 
 def _log_step(step) -> None:
     """Internal execution steps go to the logger only, never the HUD chat feed."""
+    result = getattr(step, "tool_result", None)
+    if result is not None:  # its content is the whole tool output (mail, files, web pages): log the status only
+        logger.info("Step: %s %s", step.tool_name, "ok" if result.success else "failed")
+        return
     content = getattr(step, "content", None)
     if content:
         logger.info("Step: %s", content)
+
+
+def _log_reply(source: str, text: str) -> None:
+    """Replies can quote mail, files or messages: ultron.log gets their size only (the HUD chat has the text)."""
+    logger.info("Ultron replied (%s, %d characters)", source, len(text))
 
 
 def apply_ai_config(ai_client, cfg: dict) -> None:
@@ -133,17 +142,17 @@ def make_approval_listener(bridge_ref: list, notify_telegram=send_telegram_messa
             if res is not None and getattr(res, "success", False):
                 out = getattr(res, "output", None)
                 message = out.get("message") if isinstance(out, dict) else None
-                text = logged = f"تم التنفيذ: {message or 'تم بنجاح.'}"
+                text, logged = f"تم التنفيذ: {message or 'تم بنجاح.'}", "ok"
                 shown = plain_output(out).strip() if out and not message else ""
                 if shown:
                     # Telegram caps messages at 4096 chars; the output is already redacted-at-source.
                     text = f"تم التنفيذ:\n{shown}"[:4000]
             else:
                 err = getattr(res, "error", None) or req.meta.get("run_error") or "unknown"
-                logged = f"تعذر تنفيذ الإجراء: {err}"
+                logged = f"failed: {plain_error(err)[:200]}"
                 text = f"تعذر تنفيذ الإجراء: {plain_error(err) if req.tool_name == 'terminal_execute' else err}"
-            # Raw tool output (a file, a terminal dump) may be private: it is shown to the owner, not logged.
-            logger.info("Ultron (approved %s): %s", req.tool_name, logged[:500])
+            # The result (a file, a terminal dump) may be private: it is shown to the owner, not logged.
+            logger.info("Ultron (approved %s): %s", req.tool_name, logged)
             if getattr(res, "answered", False) is True and res.success:
                 return  # the resumed turn already replied; a raw dump after it only adds noise
             update_hud_status(log_entry=f"Ultron: {text}")
@@ -154,7 +163,7 @@ def make_approval_listener(bridge_ref: list, notify_telegram=send_telegram_messa
 
 def on_resume_complete(res, origin, bridge=None) -> None:
     """Deliver the final reply of a task that resumed after an approval."""
-    logger.info("Ultron: %s", res.content)
+    _log_reply(f"{origin}, resumed", res.content)
     update_hud_status(state="Idle", log_entry=f"Ultron: {res.content}")
     if origin == CHANNEL_TELEGRAM and not is_duplicate_approval_reply(res, bridge):
         send_telegram_message_async(res.content)
@@ -241,11 +250,15 @@ def make_reminder_handler(tts, notify_telegram=send_telegram_message_async,
 
 def main() -> None:
     """Coordinate and supervise all Ultron subsystems concurrently."""
+    log_path = setup_logging()
+    # Before anything shared is touched: status.json, the HUD port, Alt+R, the microphone and Telegram polling.
+    if not single_instance.acquire():
+        logger.warning("Ultron is already running; this second copy is closing.")
+        return
     # Per-monitor DPI awareness before any screen metrics are read, so GUI clicks and screenshots
     # share physical pixel coordinates on scaled displays.
     from src.agent.screen_geometry import ensure_dpi_aware
     ensure_dpi_aware()
-    log_path = setup_logging()
     logger.info("Starting Ultron %s (log file: %s)", __version__, log_path)
 
     # Initialize shared HUD status
@@ -375,7 +388,7 @@ def main() -> None:
     hotkey.start()
 
     def _reply_control(reply: str, speak: bool = True) -> None:
-        logger.info("Ultron: %s", reply)
+        _log_reply("control", reply)
         update_hud_status(state="Idle", log_entry=f"Ultron: {reply}")
         send_telegram_message_async(reply)
         if speak and tts_manager.is_enabled and not tts_manager.is_muted:
@@ -403,7 +416,7 @@ def main() -> None:
 
         def _on_complete(res):
             if res and res.content:
-                logger.info("Ultron: %s", res.content)
+                _log_reply(CHANNEL_HUD, res.content)
                 update_hud_status(state="Idle", log_entry=f"Ultron: {res.content}")
                 mirror_to_telegram(res)
                 # Sentences were already queued for speech while streaming.
@@ -446,7 +459,7 @@ def main() -> None:
     def _run_voice():
         while not shutdown_event.is_set():
             try:
-                worker = SpeechRecognitionListener()
+                worker = SpeechRecognitionListener(wake_gate=wake_gate)
                 active_voice_worker[0] = worker
                 if control.muted:
                     worker.pause()
@@ -493,7 +506,7 @@ def main() -> None:
                         agent_time = time.perf_counter() - t_agent_start
 
                         if response and response.content:
-                            logger.info("Ultron: %s", response.content)
+                            _log_reply(CHANNEL_VOICE, response.content)
                             update_hud_status(log_entry=f"Ultron: {response.content}")
                             mirror_to_telegram(response)
 
@@ -579,7 +592,7 @@ def main() -> None:
                     def _on_complete(res):
                         typing.stop()
                         if res and res.content:
-                            logger.info("Ultron (Telegram reply): %s", res.content)
+                            _log_reply(CHANNEL_TELEGRAM, res.content)
                             update_hud_status(state="Idle", log_entry=f"Ultron: {res.content}")
                             if not is_duplicate_approval_reply(res, tg_bridge[0]):
                                 send_telegram_message_async(res.content)

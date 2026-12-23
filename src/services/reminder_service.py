@@ -19,6 +19,7 @@ from typing import Callable, Dict, List, Optional, Union
 
 from src.config.log import get_logger, redact_secrets
 from src.config.paths import runtime_file
+from src.storage.state_files import read_json_state
 
 logger = get_logger(__name__)
 
@@ -140,6 +141,7 @@ class ReminderService:
         self._thread: Optional[threading.Thread] = None
         self._stopping = False
         self._reminders: Dict[str, Reminder] = {}
+        self._loaded = False
         self._load()
 
     # -- wiring ---------------------------------------------------------
@@ -152,14 +154,16 @@ class ReminderService:
 
     # -- persistence ----------------------------------------------------
     def _load(self) -> None:
+        """Merge the saved reminders in. While the file is locked this is retried on every save and firing check."""
+        if self._loaded:
+            return
         try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
+            data = read_json_state(self._path, list)
+        except OSError as err:
+            logger.warning("Could not read %s, will retry: %s", self._path.name, err)
             return
-        except (OSError, ValueError) as err:
-            logger.warning("Ignoring unreadable reminders file (%s): %s", self._path.name, err)
-            return
-        for item in data if isinstance(data, list) else []:
+        self._loaded = True
+        for item in data:
             try:
                 rem = Reminder(str(item["id"]), str(item["message"]), float(item["due"]), float(item["created"]))
             except (KeyError, TypeError, ValueError):
@@ -168,6 +172,9 @@ class ReminderService:
             self._reminders[rem.id] = rem
 
     def _save_locked(self) -> None:
+        self._load()
+        if not self._loaded:
+            return  # saving now would erase the reminders that could not be read
         payload = [asdict(r) for r in sorted(self._reminders.values(), key=lambda r: r.due)]
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -209,6 +216,7 @@ class ReminderService:
     def fire_due(self) -> List[Reminder]:
         """Fire every reminder whose time has come (oldest first) and return them."""
         with self._cond:
+            self._load()
             now = self._clock()
             due = sorted((r for r in self._reminders.values() if r.due <= now), key=lambda r: r.due)
             for rem in due:

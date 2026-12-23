@@ -11,7 +11,8 @@ recorded speech (STT only) to Groq Whisper.
 - Launch: `python main.py`. This is the only supported entry point.
 - `main.py`: orchestrator. It calls `setup_logging()`, then starts the HUD server, the voice
   listener and the Telegram listener on **plain `threading.Thread`s** and supervises them.
-  It must not import PySide6.
+  It must not import PySide6. `src/services/single_instance.py` (named mutex, taken right after `setup_logging()`) makes a second
+  launch log a warning and exit before it touches any shared state.
   When `DYNAMIC_ISLAND_ENABLED` is true (default), it also spawns `main.py --island <pid>` (frozen: `Ultron.exe --island`):
   `src/ui/dynamic_island.py`, a PySide6 top-center notch with reactive eyes. One fixed 260x54 translucent canvas (geometry never set during animation); the black island is painted inside it: 150x36 at rest, spring-expanded (210x54, the single expanded size) on hover or on alert/done/error: eyes only, **no text is ever rendered in any state**, eyes centered and scaled with the animated island, 340 ms bezier collapse, min-show and hold timers (done 5 s, error 8 s), per-state bottom Alert Wash, `setMask` click-through. Eye colour: white idle, blue listening/thinking/executing, green done, amber alert, red error. Timers stop when settled (0% idle CPU). It runs in its own process. It follows
   Ultron by polling `status.json` (phase, toast, last log), exits when the parent pid dies and is terminated on shutdown.
@@ -35,7 +36,7 @@ recorded speech (STT only) to Groq Whisper.
   resumed turn keeps its level) and records it; the level picks the model when `ALTRON_AUTO_ROUTE` is on). Key points:
   `approvals.py` also holds `describe_action()` (plain-language previews used by HUD and Telegram,
   no raw args in Telegram; for `terminal_execute` Telegram gets `describe_command()`: the risks and targets read from the command itself, never
-  from the model's summary, "read-only" only when `_only_reads` knows every part; the full command is in `ultron.log` and the HUD card;
+  from the model's summary, "read-only" only when `_only_reads` knows every part; the full command is only in the HUD card's details (never in `ultron.log`); every preview redacts secrets, while the args hash and the approved call keep the real values;
   `plain_output()` turns tool output into lines, never JSON) and the optional PIN flow (`pin_required`, `verify_pin_and_approve`,
   rate limit and lockout). `files.py` has `file_list` (SAFE), Recycle Bin `file_delete`
   (`SHFileOperationW`), `file_restore` (SAFE) and one shared Desktop resolver (OneDrive-aware) for
@@ -70,7 +71,7 @@ recorded speech (STT only) to Groq Whisper.
   `sendChatAction` has a 3 s timeout and is skipped while another is in flight; `sendMessage`
   uses a 10 s timeout with 2 retries (0.5 s, 1.5 s) on timeout/`URLError`; `getUpdates` long-polls 10 s with a 15 s socket timeout), `hud_status.py`
   (in-memory HUD state, flushed atomically to `status.json`), `signals.py` (Qt-free
-  `CallbackSignal`), `service_health.py` (HUD `phase`/`approval`/`services` payload: AI, camera, Gmail, Telegram), `battery_monitor.py` (one-shot `battery_alert` tool: below/above thresholds, daemon thread polls psutil every 45 s only while an alert exists, notifies via Telegram + HUD toast; started lazily, stopped in `main.py` shutdown), `web_search_service.py` (`web_search` tool via the `ddgs` package over plain HTTP, no browser; its results mark the turn untrusted), `usage_tracker.py` (Anthropic token and estimated USD cost per day and model in runtime `usage_stats.json`, fed by `AIClient` on every call; atomic writes, never raises; `ALTRON_DAILY_BUDGET_USD` logs a once-a-day budget warning; the `usage_summary` tool reads it. It also keeps a **per-turn record**: the executor calls `begin_turn` / `finalize_turn` around each turn, storing level label, model (`local` for L1), origin, compound/tainted flags, tokens, cost, tool successes/failures, first-try recovery, an "unnecessary escalation" flag (L2/L3 turn with at most one tool call, no failure and a reply of 180 chars or less) and voice latency (STT done to first spoken sentence); capped at the last 2000 turns. `summarize_turns(days)` returns the 6 baseline KPIs), plus desktop icon and OmniRoute helpers.
+  `CallbackSignal`), `service_health.py` (HUD `phase`/`approval`/`services` payload: AI, camera, Gmail, Telegram), `battery_monitor.py` (one-shot `battery_alert` tool: below/above thresholds, daemon thread polls psutil every 45 s only while an alert exists, notifies via Telegram + HUD toast; started lazily, stopped in `main.py` shutdown), `web_search_service.py` (`web_search` tool via the `ddgs` package over plain HTTP, no browser; its results mark the turn untrusted), `usage_tracker.py` (Anthropic token and estimated USD cost per day and model in runtime `usage_stats.json`, fed by `AIClient` on every call; atomic writes, never raises; `ALTRON_DAILY_BUDGET_USD` is a hard daily cap: `check_budget()` runs before every paid request in `AIClient` and `OpenAICompatClient` and raises `BudgetError` once today's estimate reaches it; a non-numeric value also refuses, a locked `.env` keeps the last cap, Ollama is free, Groq STT and Claude Code are not counted, and calls already running can pass the cap. `PRICES` holds only rates read from the providers' pages (date in the comment); a model without one, such as `gemini-2.5-flash`, uses the assumed `UNLISTED` rate; the `usage_summary` tool reads it. It also keeps a **per-turn record**: the executor calls `begin_turn` / `finalize_turn` around each turn, storing level label, model (`local` for L1), origin, compound/tainted flags, tokens, cost, tool successes/failures, first-try recovery, an "unnecessary escalation" flag (L2/L3 turn with at most one tool call, no failure and a reply of 180 chars or less) and voice latency (STT done to first spoken sentence); capped at the last 2000 turns. `summarize_turns(days)` returns the 6 baseline KPIs), plus desktop icon and OmniRoute helpers.
 - `src/security/`: `pin.py` (PBKDF2 approval PIN hash/verify; `python -m src.security.pin`).
 - `src/config/`: `version.py` (`__version__ = "1.0.0"`, the only place the release version is set; read by settings, the startup log, `/status` and `build_exe.py`), `health.py` (bilingual en/ar startup diagnostics, `check_config`; never returns secrets), `settings.py` (configuration), `paths.py` (runtime dir, `get_known_folder()`: the one OneDrive-aware resolver for Desktop/Documents/Downloads/Pictures/Music/Videos, used by every file tool via `tools.resolve_user_path`), `log.py`
   (logging).
@@ -80,6 +81,8 @@ recorded speech (STT only) to Groq Whisper.
   uses it). Do not read `os.environ` or `.env` directly.
 - Precedence, everywhere: explicit argument > `.env` (`resolve_env_path()`) > process
   environment > default.
+- `.env` writes are atomic (`update_env_file`: temp file + `os.replace`, short retry while a reader holds it). A failed read is never
+  cached; `get_config_value(..., strict=True)` raises when `.env` exists but cannot be read.
 - Default models live only in `settings.py`: `DEFAULT_MODEL = "claude-sonnet-5-5"` and
   `DEFAULT_FAST_MODEL = "claude-haiku-5-5"`.
 - Never read, print, edit or commit `.env` (it is gitignored; only `.env.example` is tracked). A PreToolUse hook blocks edits to it; use `.env.example`.
@@ -111,7 +114,8 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   summarizer is the exception to live switching: it always goes to `api.anthropic.com` via `AIClient`. State-changing endpoints require
   `Content-Type: application/json`. Config values cannot contain line breaks. The only
   other host is `api.groq.com`, hard-coded in `groq_stt.py` and used solely for audio
-  transcription (never chat, never configurable).
+  transcription (never chat, never configurable). Audio is uploaded only after local Whisper hears something close to the wake
+  word (`wake_gate.sounds_like_wake_word`), after Alt+R / a bare "Ultron", or with `ALTRON_REQUIRE_WAKE_WORD=false`. No local model: nothing else is uploaded.
 - **S3 approval cannot be forged:** `Tool.run` strips every `_`-prefixed key from model input.
   Approval arrives only as the executor's `approved=` kwarg.
 - **S4 tiers:** SAFE (auto), CONDITIONAL (per-call `needs_approval_*` check, no blanket
@@ -126,6 +130,10 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   DANGEROUS. After email/web/screen text is read, non-exempt tools still ask (taint gate). Approving one such step covers the rest of that
   resumed turn until it reads new untrusted content; `TAINT_ALWAYS_ASK_TOOLS` (run code or open a URL) always ask again.
 - **User permission toggles:** HUD `/settings*` routes (Telegram setup with live reload, microphone device, Camera/Microphone/Files/Keyboard toggles, Start with Windows via `src/services/startup.py`). Toggles live in `src/config/capabilities.py` (`ALTRON_ALLOW_*`) and are enforced in `Tool.run` (even for approved calls), `CameraService.start` and the voice listener's pause check. The Telegram token is never returned by any GET.
+- **S5 unreadable `.env`:** `pin.configured_hash()` returns `pin.UNREADABLE`, so every approval and PIN-gated setting is refused
+  (`config_unreadable`, HTTP 503) without counting a wrong PIN; deny still works and it recovers by itself. All four `ALTRON_ALLOW_*`
+  switches also read OFF (`capabilities.settings_error()` is the reason shown by tools, `/settings` and the `env_unreadable` health
+  issue), and a running camera stops with a HUD toast saying how to restart it (it never restarts by itself). A missing `.env` still means ON.
 - **S5 approvals (PIN):** with `APPROVAL_PIN_HASH` set, approval needs the PIN (HUD `/config/pin`
   and `/approve`, or Telegram reply). Only the hash is stored; never log or echo the PIN.
 - **S5 approvals:** non-blocking `ApprovalManager`, resolved from the HUD (token) or a
@@ -139,7 +147,13 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   quoted on write. A failed `.env` write raises an error and is never swallowed.
 - **S7 command execution:** no `shell=True`. Resolve executables with `shutil.which` and
   pass argument lists.
-- **S8 runtime files:** everything mutable goes in `~/.ai-desktop-assistant/` (see above).
+- **S6 step logs and Telegram:** `main._log_step` logs a tool result as name + ok/failed only, `main._log_reply` logs a reply as source + length, and a pending approval is logged as what it can do. Commands the user types or says are still logged. Uploaded file names are redacted (`_safe_name`). `send_telegram_message` redacts the
+  whole text before splitting it, and `_safe_caption` redacts photo/file captions before cutting them; `send_ephemeral_secret`
+  (a Wi-Fi password the owner asked for) is the one deliberate exception.
+- **S8 runtime files:** everything mutable goes in `~/.ai-desktop-assistant/` (see above). Read JSON state through
+  `src/storage/state_files.read_json_state` (corrupt: kept as `<name>.corrupt-<epoch>`; locked: raises, never overwritten).
+  "Forget" (`AgentExecutor.clear_history`) also deletes the kept `conversation_history.json.corrupt-*` copies and `conversations_archive.jsonl`
+  with its older copy `.jsonl.1` (rotated at 5 MB); it does not touch `ultron.log` or chat rows in `assistant.db`.
 
 ## Auto model routing
 `ALTRON_AUTO_ROUTE` (default `false`) enables Haiku/Sonnet routing per turn for the Anthropic provider (L2 -> fast model, L3 -> primary);
@@ -151,7 +165,7 @@ pins the model (`AIClient.manual_model`) over auto-routing until the next `updat
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **2632 passed** (full suite, run 2026-12-23) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **2796 passed** (full suite, run 2026-12-23) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

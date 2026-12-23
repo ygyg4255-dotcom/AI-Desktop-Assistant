@@ -102,7 +102,7 @@ Copy `.env.example` to `.env` and edit it. Precedence everywhere: explicit argum
 | `ALTRON_REMOTE_ENABLED` | `true` enables the LAN phone remote (default `false`) |
 | `ADB_PATH` | Optional full path to `adb.exe` if it is not on `PATH` |
 | `APPROVAL_PIN_HASH` | Approval PIN hash. Set it from the HUD (recommended) or with `python -m src.security.pin`. Never store the plain PIN |
-| `GROQ_API_KEY` | Optional. Sends recorded speech (STT only) to Groq Whisper; local faster-whisper is the fallback |
+| `GROQ_API_KEY` | Optional. Sends speech (STT only) to Groq Whisper after the wake word is heard on this PC, or after Alt+R; local faster-whisper is the fallback |
 | `ALTRON_MIC_DEVICE`, `ALTRON_REQUIRE_WAKE_WORD`, `ALTRON_CAMERA_AUTOSTART` | Microphone, wake-word and webcam behaviour |
 | `ALTRON_VOICE_FX`, `PIPER_MODEL_PATH`, `PIPER_MODEL_PATH_AR`, `PIPER_LENGTH_SCALE` | Voice settings |
 | `DYNAMIC_ISLAND_ENABLED` | Set `false` to disable the island overlay |

@@ -4,6 +4,7 @@ File shape: {"YYYY-MM-DD": {"<model>": {calls, input, cache_create, cache_read, 
              "turns": [<per-turn baseline record>, ... capped at MAX_TURNS]}
 """
 import json
+import math
 import os
 import threading
 import time
@@ -13,14 +14,33 @@ from typing import Any, Dict, Optional
 from src.config.log import get_logger
 from src.config.paths import runtime_file
 from src.config.settings import get_config_value
+from src.storage.state_files import read_json_state
 
 logger = get_logger(__name__)
 
-# USD per million tokens: (input, output). Cache write = 1.25x input, cache read = 0.1x input.
-# shortcut: list prices as of writing, update when pricing changes; unknown models use the Sonnet row.
-PRICES = {"opus": (15.0, 75.0), "sonnet": (3.0, 15.0), "haiku": (1.0, 5.0)}
+# USD per million tokens: (input, output, cache read). Cache write = 1.25x input (the 5-minute cache AIClient uses).
+# Read on 2026-12-23 from platform.claude.com/docs/en/about-claude/pricing and developers.openai.com. The first match wins.
+PRICES = (
+    ("ollama/", (0.0, 0.0, 0.0)),  # runs on this PC
+    ("opus-5-6", (4.0, 20.0, 0.20)), ("opus-5-5", (4.0, 20.0, 0.20)), ("opus-5", (5.0, 25.0, 0.50)),
+    ("opus-4-8", (5.0, 25.0, 0.50)), ("opus-4-7", (5.0, 25.0, 0.50)), ("opus-4-6", (5.0, 25.0, 0.50)),
+    ("opus-4-5", (5.0, 25.0, 0.50)),
+    ("sonnet-5-6", (2.0, 10.0, 0.10)), ("sonnet-5-5", (2.0, 10.0, 0.10)), ("sonnet-5", (2.0, 10.0, 0.20)),
+    ("haiku-5-5", (0.10, 0.50, 0.01)),
+    ("fable-5-2", (8.0, 40.0, 0.20)), ("mythos-5-2", (8.0, 40.0, 0.20)),
+    ("fable-5-1", (10.0, 50.0, 0.25)), ("mythos-5-1", (10.0, 50.0, 0.25)),
+    ("gpt-4o-mini", (0.15, 0.60, 0.075)),
+    # Any other model of a family: its dearest listed price, so an unknown model never looks cheaper than it is.
+    ("opus", (15.0, 75.0, 1.50)), ("sonnet", (3.0, 15.0, 0.30)), ("haiku", (1.0, 5.0, 0.10)),
+    ("fable", (10.0, 50.0, 1.00)), ("mythos", (10.0, 50.0, 1.00)),
+)
+HAIKU_5_5_LONG = (0.50, 2.50, 0.05)  # haiku-5-5 when one request's prompt, cache included, is over LONG_PROMPT tokens
+LONG_PROMPT = 100_000
+UNLISTED = (3.0, 15.0, 0.30)  # an assumption, not a provider rate: no verified price (gemini-2.5-flash, custom models)
 _lock = threading.Lock()
 _warned_day = ""
+_last_budget = 0.0  # last cap read from .env, kept while .env is locked
+_seen = ("", 0.0)  # (day, spend this process knows of): still counts when the usage file is locked or was reset
 MAX_TURNS = 2000
 SHORT_REPLY_CHARS = 180
 _tls = threading.local()  # .turn_id: the turn this thread is working on
@@ -64,25 +84,30 @@ def record_latency(turn_id: str, ms: float) -> None:
             acc["voice_latency_ms"] = round(float(ms), 1)
 
 
-def _price(model: str) -> tuple:
-    m = (model or "").lower()
-    return next((p for k, p in PRICES.items() if k in m), PRICES["sonnet"])
+class BudgetError(RuntimeError):
+    """A paid model call was refused. ``kind`` picks the reply in executor.describe_provider_error."""
+
+    def __init__(self, message: str, kind: str = "budget"):
+        super().__init__(message)
+        self.kind = kind
+
+
+def _price(model: str, prompt_tokens: int = 0) -> tuple:
+    m = (model or "").lower().replace(".", "-")
+    if "haiku-5-5" in m and prompt_tokens > LONG_PROMPT:
+        return HAIKU_5_5_LONG
+    return next((p for k, p in PRICES if k in m), UNLISTED)
 
 
 def estimate_cost(model: str, inp: int, cache_create: int, cache_read: int, out: int) -> float:
-    pin, pout = _price(model)
-    return (inp * pin + cache_create * pin * 1.25 + cache_read * pin * 0.1 + out * pout) / 1_000_000
+    """USD for ONE request (haiku-5-5 is priced by the size of each prompt)."""
+    pin, pout, pread = _price(model, inp + cache_create + cache_read)
+    return (inp * pin + cache_create * pin * 1.25 + cache_read * pread + out * pout) / 1_000_000
 
 
 def _load() -> Dict[str, Any]:
-    try:
-        data = json.loads(runtime_file("usage_stats.json").read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError) as err:
-        logger.warning("usage_stats.json unreadable, starting fresh: %s", err)
-        return {}
+    """Call under _lock: a corrupt file is moved aside, which must not race a save."""
+    return read_json_state(runtime_file("usage_stats.json"), dict)
 
 
 def _save(data: Dict[str, Any]) -> None:
@@ -93,10 +118,21 @@ def _save(data: Dict[str, Any]) -> None:
 
 
 def _budget() -> float:
+    """The daily cap in USD, 0 = off. Raises BudgetError when it is set but is not a number."""
+    global _last_budget
     try:
-        return float(get_config_value("ALTRON_DAILY_BUDGET_USD", default="0") or 0)
+        raw = get_config_value("ALTRON_DAILY_BUDGET_USD", default="0", strict=True)
+    except (OSError, UnicodeDecodeError):
+        return _last_budget
+    try:
+        value = float(raw)
     except ValueError:
-        return 0.0
+        value = math.nan
+    if math.isnan(value):  # a typo must not silently remove the cap
+        raise BudgetError("ALTRON_DAILY_BUDGET_USD is not a number, so paid AI calls are refused. Write it like 2.50.",
+                          "budget_invalid")
+    _last_budget = max(0.0, value)
+    return _last_budget
 
 
 def today_cost(data: Optional[Dict[str, Any]] = None, day: Optional[str] = None) -> float:
@@ -105,16 +141,43 @@ def today_cost(data: Optional[Dict[str, Any]] = None, day: Optional[str] = None)
 
 
 def budget_notice(data: Optional[Dict[str, Any]] = None) -> str:
-    budget = _budget()
+    try:
+        budget = _budget()
+    except BudgetError as err:
+        return str(err)
     spent = today_cost(data)
-    if budget > 0 and spent > budget:
-        return f"Budget notice: today's estimated API spend ${spent:.2f} exceeds the daily budget ${budget:.2f}."
+    if budget > 0 and spent >= budget:
+        return (f"Budget notice: today's estimated API spend ${spent:.2f} exceeds the daily budget ${budget:.2f}. "
+                "Paid AI calls are refused until tomorrow.")
     return ""
+
+
+def _seen_today() -> float:
+    return _seen[1] if _seen[0] == date.today().isoformat() else 0.0
+
+
+def check_budget() -> None:
+    """Raise BudgetError once today's estimated spend has reached ALTRON_DAILY_BUDGET_USD. Call before every paid request.
+
+    shortcut: a call's cost is known only when it ends, so calls already running can pass the cap; reserve an
+    estimate per call if that overshoot ever matters."""
+    budget = _budget()
+    if budget <= 0:
+        return
+    with _lock:
+        spent = _seen_today()
+        try:
+            spent = max(spent, today_cost(_load()))
+        except OSError as err:
+            logger.debug("usage file not readable, using this session's total: %s", type(err).__name__)
+    if spent >= budget:
+        raise BudgetError(f"Daily budget reached: today's estimated AI spend is ${spent:.2f} and the limit "
+                          f"(ALTRON_DAILY_BUDGET_USD) is ${budget:.2f}.")
 
 
 def record(model: str, usage: Dict[str, Any]) -> None:
     """Add one API call to today's totals. Never raises (tracking must not break a reply)."""
-    global _warned_day
+    global _warned_day, _seen
     try:
         def n(key: str) -> int:
             try:
@@ -124,14 +187,16 @@ def record(model: str, usage: Dict[str, Any]) -> None:
         inp, cc, cr, out = (n("input_tokens"), n("cache_creation_input_tokens"),
                             n("cache_read_input_tokens"), n("output_tokens"))
         day = date.today().isoformat()
+        cost = estimate_cost(model, inp, cc, cr, out)
         with _lock:
+            _seen = (day, _seen_today() + cost)
             acc = _open.get(current_turn_id() or "")
             if acc is not None:
                 acc["input"] += inp
                 acc["cache_create"] += cc
                 acc["cache_read"] += cr
                 acc["output"] += out
-                acc["cost"] += estimate_cost(model, inp, cc, cr, out)
+                acc["cost"] += cost
             data = _load()
             row = data.setdefault(day, {}).setdefault(
                 model or "unknown", {"calls": 0, "input": 0, "cache_create": 0, "cache_read": 0, "output": 0, "cost": 0.0})
@@ -140,7 +205,7 @@ def record(model: str, usage: Dict[str, Any]) -> None:
             row["cache_create"] += cc
             row["cache_read"] += cr
             row["output"] += out
-            row["cost"] += estimate_cost(model, inp, cc, cr, out)
+            row["cost"] += cost
             _save(data)
             notice = budget_notice(data)
         if notice and _warned_day != day:
@@ -153,7 +218,8 @@ def record(model: str, usage: Dict[str, Any]) -> None:
 def summarize(days: int = 1) -> Dict[str, Any]:
     """Per-model totals over the last ``days`` days (1 = today) plus cache hit rate and cost."""
     days = max(1, min(int(days or 1), 365))
-    data = _load()
+    with _lock:
+        data = _load()
     wanted = {(date.today() - timedelta(d)).isoformat() for d in range(days)}
     models: Dict[str, Dict[str, Any]] = {}
     for day in wanted & data.keys():
@@ -211,7 +277,9 @@ def summarize_turns(days: int = 7) -> Dict[str, Any]:
     """The 6 baseline KPIs over the last ``days`` days (None where there is no data)."""
     days = max(1, min(int(days or 7), 365))
     cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
-    turns = [t for t in (_load().get("turns") or []) if isinstance(t, dict) and t.get("ts", "") >= cutoff]
+    with _lock:
+        data = _load()
+    turns = [t for t in (data.get("turns") or []) if isinstance(t, dict) and t.get("ts", "") >= cutoff]
 
     def avg(vals: list) -> Optional[float]:
         return round(sum(vals) / len(vals), 4) if vals else None

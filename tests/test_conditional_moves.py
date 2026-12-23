@@ -86,10 +86,13 @@ def test_cmd_lines_are_never_called_read_only():
     assert "changes nothing" not in describe_command({"command": "Get-Date", "shell": "cmd"}, False)
 
 
-def test_full_command_stays_in_the_log(agent, caplog):
+def test_full_command_is_in_the_hud_card_and_not_in_the_log(agent, caplog):
+    command = MEASURE + "ConvertTo-Json # " + "x" * 900 + " MIDDLE " + "y" * 900
     with caplog.at_level("INFO"):
-        _say(agent, ASK, _calls(_tu("terminal_execute", command=MEASURE + "ConvertTo-Json")))
-    assert any("Get-ChildItem" in r.getMessage() and "ConvertTo-Json" in r.getMessage() for r in caplog.records)
+        _say(agent, ASK, _calls(_tu("terminal_execute", command=command)))
+    assert "Approval pending for terminal_execute" in caplog.text and "Get-ChildItem" not in caplog.text
+    (card,) = agent.approvals.list_pending()
+    assert command in json.loads(card["args_preview"])["command"]  # all of it: the log no longer has a copy
 
 
 # --- (b) output ---------------------------------------------------------------------------

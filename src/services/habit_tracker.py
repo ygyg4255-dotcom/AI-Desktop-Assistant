@@ -5,10 +5,9 @@ import threading
 import time
 from typing import Any, Dict, List
 
-from src.config.log import get_logger, redact_secrets
+from src.config.log import redact_secrets
 from src.config.paths import runtime_file
-
-logger = get_logger(__name__)
+from src.storage.state_files import read_json_state
 
 HABITS_FILENAME = "habits.json"
 MAX_HABITS = 200
@@ -21,14 +20,7 @@ def _part_of_day() -> str:
 
 
 def _load() -> List[Dict[str, Any]]:
-    try:
-        data = json.loads(runtime_file(HABITS_FILENAME).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError) as err:
-        logger.warning("Ignoring unreadable habits file: %s", err)
-        return []
-    return [h for h in data if isinstance(h, dict) and h.get("habit")] if isinstance(data, list) else []
+    return [h for h in read_json_state(runtime_file(HABITS_FILENAME), list) if isinstance(h, dict) and h.get("habit")]
 
 
 def log_habit(habit: str, kind: str = "routine") -> Dict[str, Any]:
