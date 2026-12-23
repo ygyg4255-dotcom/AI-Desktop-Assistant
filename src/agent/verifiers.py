@@ -15,10 +15,32 @@ from src.config.log import get_logger
 
 logger = get_logger(__name__)
 
+_READ_TRIES = 4  # a sync client or antivirus can hold a new file for a moment
+
 
 def _file_write(inp: Dict[str, Any], res: ToolResult) -> Optional[str]:
     path = resolve_user_path(inp.get("path", ""))
-    return None if path.exists() else f"Verification failed: {path} does not exist after the write."
+    if not path.exists():
+        return f"Verification failed: {path} does not exist after the write."
+    if not path.is_file():
+        return f"Verification failed: {path} is not a file."
+    if not isinstance(inp.get("content"), str):
+        return None
+    want = inp["content"].encode("utf-8")
+    for attempt in range(1, _READ_TRIES + 1):
+        try:
+            got = path.read_bytes()
+            break
+        except OSError as err:
+            logger.debug("read-back %d/%d of %s failed: %s", attempt, _READ_TRIES, path, err)
+            if attempt == _READ_TRIES:  # not None: the executor would report the write as verified
+                return f"Verification failed: {path} exists but could not be read back to check its content."
+            time.sleep(0.25)
+    if got == want:
+        return None
+    if want.startswith(got):
+        return f"Verification failed: partial write, {len(got)} of {len(want)} bytes are in {path}."
+    return f"Verification failed: the contents of {path} do not match what was written."
 
 
 def _file_move(inp: Dict[str, Any], res: ToolResult) -> Optional[str]:
@@ -29,7 +51,7 @@ def _file_move(inp: Dict[str, Any], res: ToolResult) -> Optional[str]:
     if not final.exists():
         return f"Verification failed: {final} does not exist after the move."
     if src.exists():
-        return f"Verification failed: {src} still exists after the move."
+        return f"Verification failed: partial move, {final} exists but {src} still exists after the move."
     return None
 
 
@@ -69,7 +91,9 @@ def _app_close(inp: Dict[str, Any], res: ToolResult) -> Optional[str]:
         if not running:
             return None
         if time.time() >= deadline:
-            return f"Verification failed: '{pid or name}' is still running after close."
+            closed = res.output.get("count") if isinstance(res.output, dict) else 0
+            partial = f"partial close, {closed} process(es) closed but " if closed and not pid else ""
+            return f"Verification failed: {partial}'{pid or name}' is still running after close."
         time.sleep(0.25)
 
 

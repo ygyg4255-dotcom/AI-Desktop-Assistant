@@ -1,11 +1,14 @@
 """Local router routes (EN/AR), post-run verifiers, failure counter, PySide6-free services."""
 import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 import src.agent.executor as executor_mod
+import src.agent.verifiers as verifiers
 from src.agent.executor import AgentExecutor
 from src.agent.local_router import match_local_intent
 from src.agent.memory import ConversationMemory
@@ -92,6 +95,117 @@ def test_verifier_flips_missing_file_write(tmp_path):
     assert verify_result("file_write", {"path": str(ok)}, res) is None
     assert "still exists" in verify_result("file_delete", {"path": str(ok)}, res)
     assert "file_move" in VERIFIERS
+
+
+class _Clock:
+    """Stands in for the time module: sleeping advances the clock, so retry limits run instantly."""
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    fake = _Clock()
+    monkeypatch.setattr(verifiers, "time", fake)
+    return fake
+
+
+def _verify_write(path, content):
+    return verify_result("file_write", {"path": str(path), "content": content}, ToolResult(True, {}))
+
+
+@pytest.mark.parametrize("text", ["", "line1\nline2\r\n", "مرحبا 👋"])
+def test_file_write_with_exact_content_passes(tmp_path, text):
+    f = tmp_path / "f.txt"
+    f.write_bytes(text.encode("utf-8"))
+    assert _verify_write(f, text) is None
+
+
+@pytest.mark.parametrize("on_disk,problem", [
+    (b"", "partial write, 0 of 5 bytes"),
+    (b"hel", "partial write, 3 of 5 bytes"),
+    (b"hellX", "do not match"),  # same size: only a content check sees it
+    (b"hello!", "do not match"),
+])
+def test_file_write_tells_partial_from_corrupted(tmp_path, on_disk, problem):
+    f = tmp_path / "f.txt"
+    f.write_bytes(on_disk)
+    detail = _verify_write(f, "hello")
+    assert problem in detail and "hello" not in detail  # file content never reaches the error or the log
+
+
+def test_file_write_to_a_folder_path_fails(tmp_path):
+    assert "is not a file" in _verify_write(tmp_path, "hello")
+
+
+def _locked_reads(monkeypatch, failures):
+    """Path.read_bytes raises like a locked file for the first ``failures`` calls; returns the call list."""
+    real, calls = Path.read_bytes, []
+
+    def read_bytes(self):
+        calls.append(self)
+        if len(calls) <= failures:
+            raise PermissionError("locked by another process")
+        return real(self)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    return calls
+
+
+def test_file_write_read_back_survives_a_brief_lock(tmp_path, monkeypatch, clock):
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"hello")
+    calls = _locked_reads(monkeypatch, failures=2)
+    assert _verify_write(f, "hello") is None and len(calls) == 3
+
+
+def test_file_write_read_back_gives_up_after_four_tries(tmp_path, monkeypatch, clock):
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"hello")
+    calls = _locked_reads(monkeypatch, failures=99)
+    assert "could not be read back" in _verify_write(f, "hello")
+    assert len(calls) == 4 and clock.now <= 1.0
+
+
+def test_partial_write_is_reported_unverified_by_the_executor(tmp_path, monkeypatch):
+    ex = _executor(tmp_path, monkeypatch)
+
+    def half_write(p):
+        Path(p["path"]).write_bytes(b"hel")
+        return ToolResult(True, {"path": p["path"]})
+    ex.registry.register(Tool(name="file_write", description="t", category=ToolCategory.FILE_SYSTEM, parameters=[],
+                              handler=half_write, requires_permission=False))
+    res = ex._execute_tool("file_write", {"path": str(tmp_path / "f.txt"), "content": "hello"})
+    assert not res.success and "partial write" in res.error and res.output["verified"] is False
+
+
+def test_file_move_tells_full_from_partial(tmp_path):
+    src, dst = tmp_path / "a.txt", tmp_path / "b.txt"
+    dst.write_text("x")
+    args = {"source": str(src), "destination": str(dst)}
+    assert verify_result("file_move", args, ToolResult(True, {})) is None
+    src.write_text("x")
+    assert "partial move" in verify_result("file_move", args, ToolResult(True, {}))
+
+
+@pytest.mark.parametrize("closed,partial", [(2, True), (0, False)])
+def test_app_close_gives_up_and_tells_partial_from_none(monkeypatch, clock, closed, partial):
+    monkeypatch.setattr("psutil.process_iter", lambda attrs: [SimpleNamespace(info={"name": "notepad.exe"})])
+    detail = verify_result("app_close", {"app_name": "notepad"}, ToolResult(True, {"count": closed}))
+    assert "still running" in detail and ("partial close, 2" in detail) is partial
+    assert clock.now <= 1.75
+
+
+def test_app_open_gives_up_when_the_process_never_appears(monkeypatch, clock):
+    monkeypatch.setattr(verifiers.shutil, "which", lambda name: "C:/bin/ghostapp.exe")
+    monkeypatch.setattr("psutil.process_iter", lambda attrs: [])
+    assert "no running process" in verify_result("app_open", {"app_name": "ghostapp"}, ToolResult(True, {}))
+    assert clock.now <= 2.25
 
 
 def test_verifier_failure_flips_result_and_counts(tmp_path, monkeypatch):
