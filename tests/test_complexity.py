@@ -1,6 +1,9 @@
+from unittest.mock import MagicMock
+
 import pytest
 
-from src.agent.complexity import classify_turn
+from src.agent.complexity import classify_turn, decide_turn
+from src.agent.memory import ACTIVE_WINDOW
 
 
 @pytest.mark.parametrize("msg,kw,want", [
@@ -24,6 +27,57 @@ from src.agent.complexity import classify_turn
 ])
 def test_classify(msg, kw, want):
     assert classify_turn(msg, **kw) == want
+
+
+@pytest.mark.parametrize("msg,kw,want", [
+    ("hi", {}, ("L2", "default")),
+    ("open notepad", {"local_intent_hit": True}, ("L1", "local_intent")),
+    ("do a then b", {"compound": True}, ("L3", "compound")),
+    ("hi", {"active_packs": ["browser", "office_docs"]}, ("L3", "multi_pack")),
+    ("hi", {"active_packs": ["dev_coding"]}, ("L3", "code_pack")),
+    ("hi", {"has_attachments_or_urls": True}, ("L3", "url_or_attachment")),
+    ("summarize https://example.com/a", {}, ("L3", "url_or_attachment")),
+    ("compare these two laptops", {}, ("L3", "research")),
+    # a full rolling window is a normal chat; only a depth beyond it is deep
+    ("hi", {"history_depth": ACTIVE_WINDOW}, ("L2", "default")),
+    ("hi", {"history_depth": ACTIVE_WINDOW + 1}, ("L3", "deep_history")),
+    # a local action needs no context, so a long chat never moves it to a paid route
+    ("open notepad", {"local_intent_hit": True, "history_depth": 500}, ("L1", "local_intent")),
+    # fail-safe: resuming after untrusted content outranks every other signal, including a local hit
+    ("hi", {"tainted_resume": True}, ("L3", "tainted_resume")),
+    ("open notepad", {"tainted_resume": True, "local_intent_hit": True}, ("L3", "tainted_resume")),
+    ("do a then b", {"tainted_resume": True, "compound": True}, ("L3", "tainted_resume")),
+])
+def test_decision_level_and_reason(msg, kw, want):
+    assert decide_turn(msg, **kw) == want
+    assert classify_turn(msg, **kw) == want[0]
+
+
+def test_classify_turn_rejects_unknown_signal():
+    with pytest.raises(TypeError):
+        classify_turn("hi", histroy_depth=99)
+
+
+def test_real_classifier_with_auto_route(tmp_path, monkeypatch):
+    """The executor's unchanged call still works: L1 makes no API call, L2 -> fast model, L3 -> primary."""
+    from src.agent import executor as executor_mod
+    from src.agent.memory import ConversationMemory
+    cfg = {"ALTRON_AUTO_ROUTE": "true", "AI_MODEL": "sonnet-test", "AI_FAST_MODEL": "haiku-test"}
+    monkeypatch.setattr(executor_mod, "get_config_value",
+                        lambda *keys, default="", **k: next((cfg[x] for x in keys if x in cfg), default))
+    monkeypatch.setattr(executor_mod, "update_hud_status", lambda *a, **k: None)
+    sent = []
+    ai = MagicMock(_model="sonnet-test", model="sonnet-test", provider="anthropic", manual_model=None)
+    ai.make_tool_request.side_effect = lambda payload, **k: (
+        sent.append(payload["model"]), {"content": [{"type": "text", "text": "ok"}]})[1]
+    ex = executor_mod.AgentExecutor(ai_client=ai, database=None,
+                                    memory=ConversationMemory(memory_file=tmp_path / "m.json"))
+    ex._process_sync("what time is it")
+    assert (ex._turn_level, sent) == ("L1", [])
+    ex._process_sync("what is a mutex")
+    assert (ex._turn_level, sent) == ("L2", ["haiku-test"])
+    ex._process_sync("compare these two laptops")
+    assert (ex._turn_level, sent) == ("L3", ["haiku-test", "sonnet-test"])
 
 
 @pytest.mark.parametrize("msg", ["open Chrome and play music", "افتح المتصفح ثم ابحث عن الطقس",

@@ -1599,6 +1599,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._turn_level = classify_turn(
                 user_message, local_intent_hit=bool(local_intent), compound=self._turn_compound,
                 active_packs=self._tool_router.matched_packs(user_message))
+        elif self._turn_tainted:  # fail-safe: never finish on the paused turn's cheaper level
+            self._turn_level = classify_turn(user_message, tainted_resume=True)
         elif resume_level:
             self._turn_level = resume_level
         logger.info("Turn %s level=%s", self._turn_id, self._turn_level)
@@ -1673,8 +1675,12 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 error=result.error if not result.success else None
             )
 
-        # Chosen once per turn; a resumed turn finishes on the model that started it.
-        turn_model = self._turn_model = resume_model or (self._client_model() if resume_prompt else self._pick_model(self._turn_level))
+        # Chosen once per turn; a resumed turn finishes on the model that started it, unless it is tainted and routed.
+        if resume_prompt is None or (self._turn_tainted and self._auto_route_on()):
+            turn_model = self._pick_model(self._turn_level)
+        else:
+            turn_model = resume_model or self._client_model()
+        self._turn_model = turn_model
         iteration = 0
         final_content = ""
         last_tool_name = ""

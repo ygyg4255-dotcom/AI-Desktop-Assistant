@@ -3,6 +3,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from src.agent import executor as executor_mod
+from src.agent.approvals import ApprovalManager
+from src.agent.complexity import classify_turn
 from src.agent.executor import AgentExecutor
 from src.agent.memory import ConversationMemory
 from src.agent.tools.base import Tool, ToolCategory, ToolResult
@@ -96,6 +98,66 @@ def test_resume_keeps_paused_model(make):
     ctx = {"user_message": "u", "origin": "local", "done": [], "level": "L2", "model": SONNET}
     ex._resume_after_approval(ctx, "t", ToolResult(success=True, output={}))
     assert sent[0]["model"] == SONNET  # an L2 resume would otherwise pick Haiku
+
+
+def _resume(ex, taint, model=HAIKU):
+    ctx = {"user_message": "hello there", "origin": "local", "done": [], "level": "L2", "model": model, "taint": taint}
+    ex._resume_after_approval(ctx, "t", ToolResult(success=True, output={}))
+
+
+@pytest.mark.parametrize("taint,level,model", [
+    ((True, True), "L3", SONNET), ((True, False), "L3", SONNET), ((False, False), "L2", HAIKU)])
+def test_resume_escalates_only_when_tainted(make, monkeypatch, taint, level, model):
+    build, _, sent = make
+    ex, _ = build()
+    monkeypatch.setattr(executor_mod, "classify_turn", classify_turn)  # the fixture stubs it
+    _resume(ex, taint)
+    assert (ex._turn_level, ex._turn_model, [p["model"] for p in sent]) == (level, model, [model])
+
+
+def test_tainted_resume_with_auto_route_off_keeps_paused_model(make, monkeypatch):
+    build, _, sent = make
+    ex, _ = build(route="false")
+    monkeypatch.setattr(executor_mod, "classify_turn", classify_turn)
+    _resume(ex, (True, True))
+    assert (ex._turn_level, sent[0]["model"]) == ("L3", HAIKU)
+
+
+def test_tainted_resume_respects_manual_model(make, monkeypatch):
+    build, _, sent = make
+    ex, ai = build()
+    monkeypatch.setattr(executor_mod, "classify_turn", classify_turn)
+    ai.manual_model = "claude-manual-test"
+    _resume(ex, (True, True))
+    assert (ex._turn_level, sent[0]["model"]) == ("L3", "claude-manual-test")
+
+
+@pytest.mark.parametrize("first_tool,level,resumed_model", [("note_read", "L3", SONNET), ("file_list", "L2", HAIKU)])
+def test_pause_approve_resume_end_to_end(make, monkeypatch, first_tool, level, resumed_model):
+    """Read something, hit a gated tool, approve it: only the turn that read untrusted content moves to the primary."""
+    build, _, sent = make
+    ex, ai = build()
+    monkeypatch.setattr(executor_mod, "classify_turn", classify_turn)
+    ex._approvals = ApprovalManager(dispatch=lambda fn: fn())
+    ran = []
+
+    def handler(name, gated):
+        def run(_params, approved=False):
+            if gated and not approved:
+                return ToolResult(success=False, output=None, requires_permission=True, permission_message="m")
+            ran.append(name)
+            return ToolResult(success=True, output={"m": "x"})
+        return run
+    for name, gated in ((first_tool, False), ("demo_gated", True)):
+        ex.registry.register(Tool(name=name, description="t", category=ToolCategory.UTILITY, parameters=[],
+                                  handler=handler(name, gated), requires_permission=gated))
+    replies = [{"content": [{"type": "tool_use", "id": n, "name": n, "input": {}}]} for n in (first_tool, "demo_gated")] + [TEXT]
+    ai.make_tool_request.side_effect = lambda payload, **k: (sent.append(payload), replies[len(sent) - 1])[1]
+    assert ex._process_sync("hello there").error == "awaiting approval"
+    assert (ex._turn_level, ran) == ("L2", [first_tool])
+    ex.run_approved("demo_gated", {})
+    assert ran == [first_tool, "demo_gated"]
+    assert ([p["model"] for p in sent], ex._turn_level) == ([HAIKU, HAIKU, resumed_model], level)
 
 
 def test_resume_ctx_stores_model(make):
