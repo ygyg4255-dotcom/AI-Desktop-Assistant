@@ -314,7 +314,7 @@ def create_default_registry() -> ToolRegistry:
         description="Visually move DESKTOP ICONS, shortcut files, or folders located on the Windows Desktop wallpaper background. NEVER use this tool for open application windows, browsers, or running programs.",
         category=ToolCategory.SYSTEM,
         parameters=[
-            ToolParameter("target", "string", "Name of the desktop shortcut/file to move on desktop background (e.g. 'her', 'main', 'PlayerMusic', or 'all')"),
+            ToolParameter("target", "string", "Exact name of ONE desktop item, never the user's sentence (e.g. 'her', 'extension chrome', or 'all'). A preset uses the nearest free spot, so several items can go to the same one"),
             ToolParameter("position", "string", "Target screen position preset: 'center', 'top', 'bottom', 'left', 'right', 'top_left', 'top_right', 'bottom_left', 'bottom_right'", required=False, default="center", enum=["center", "top", "bottom", "left", "right", "top_left", "top_right", "bottom_left", "bottom_right"]),
             ToolParameter("x", "number", "Optional exact X screen coordinate", required=False, default=None),
             ToolParameter("y", "number", "Optional exact Y screen coordinate", required=False, default=None)

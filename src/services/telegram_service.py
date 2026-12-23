@@ -546,16 +546,6 @@ class TypingIndicator:
 CANCEL_WORDS = ("cancel", "إلغاء", "الغاء")
 
 
-def pin_prompt_ar(req) -> str:
-    from src.agent.approvals import describe_action_ar  # lazy: agent imports this module
-    secs = int(req.expires_at - req.created_at)
-    action = describe_action_ar(req.tool_name, req.args, req.summary)[:300]
-    return (
-        "مطلوب تأكيد بالرمز السري\n"
-        f"الإجراء: {action}\n"
-        f"أرسل الرمز السري للتنفيذ، أو \"إلغاء\" للرفض (صالح لمدة {secs} ثانية)."
-    )
-
 _STATUS_LABELS = {
     "approved": "تمت الموافقة",
     "denied": "تم الرفض",
@@ -605,7 +595,8 @@ class TelegramApprovalBridge:
         h = req.args_hash[:16]
         if self._manager.pin_required:
             # PIN mode: no buttons. The owner's next message is the PIN (see handle_message).
-            text = pin_prompt_ar(req)
+            from src.agent.approvals import pin_prompt_ar  # lazy: agent imports this module
+            text = pin_prompt_ar(req.tool_name, req.args, req.summary)
             with self._lock:
                 self._pin_pending.append(req.id)
                 self._last_pin_prompt = time.monotonic()

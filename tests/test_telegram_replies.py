@@ -86,6 +86,15 @@ def test_resumed_reply_reaches_the_log(caplog):
     assert "Saved both files." in caplog.text
 
 
+def test_resumed_turn_that_asks_again_sends_only_the_card(monkeypatch):
+    sent = []
+    monkeypatch.setattr(main, "send_telegram_message_async", sent.append)
+    main.on_resume_complete(mock.Mock(content="PIN needed: x", error="awaiting approval"), "telegram", object())
+    assert sent == []
+    main.on_resume_complete(mock.Mock(content="Done.", error=None), "telegram", object())
+    assert sent == ["Done."]
+
+
 def test_file_list_is_safe_and_lists(tmp_path):
     (tmp_path / "a.txt").write_text("x")
     (tmp_path / "sub").mkdir()

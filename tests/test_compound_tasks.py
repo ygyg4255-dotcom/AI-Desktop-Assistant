@@ -147,6 +147,50 @@ def test_second_approval_in_a_resumed_turn_resumes_too(make_agent):
     assert replies[-1] == "Both saved."
 
 
+def _screen_then(make_agent, *steps):
+    """A turn that reads the screen (untrusted), then plans ``steps``; every tool is an ungated fake."""
+    ex = make_agent()
+    for name in {n for n in steps if n != "capture_and_inspect_screen"}:
+        ex.registry.register(_tool(name, ex.calls))
+    ex._ai_client.make_tool_request.side_effect = [
+        _tu(i, n) for i, n in enumerate(("capture_and_inspect_screen", *steps))] + [_text("Done.")]
+    ex._process_sync(MSG)
+    return ex
+
+
+def test_one_approval_covers_the_untrusted_content_already_read(make_agent):
+    """Telegram log 2026-12-22: click, type and the final screenshot each asked for a PIN over one screenshot."""
+    ex = _screen_then(make_agent, "gui_click", "gui_type", "capture_and_inspect_screen", "gui_click")
+    assert ex.calls == ["capture_and_inspect_screen"]
+    _approve(ex)
+    assert ex.calls == ["capture_and_inspect_screen", "gui_click", "gui_type", "capture_and_inspect_screen"]
+    assert [p["tool"] for p in ex.approvals.list_pending()] == ["gui_click"]  # the new screenshot asks again
+    assert ex._turn_untrusted  # the turn itself is still untrusted
+
+
+@pytest.mark.parametrize("tool", ["open_url", "terminal_execute", "claude_code_run"])
+def test_resumed_turn_still_asks_before_running_code_or_opening_a_url(make_agent, tool):
+    ex = _screen_then(make_agent, "gui_click", tool)
+    _approve(ex)
+    assert tool not in ex.calls and [p["tool"] for p in ex.approvals.list_pending()] == [tool]
+
+
+def test_approving_a_step_that_reads_new_content_does_not_cover_the_next_one(make_agent):
+    ex = _screen_then(make_agent, "clipboard_manager", "gui_type")
+    _approve(ex)
+    assert "gui_type" not in ex.calls and [p["tool"] for p in ex.approvals.list_pending()] == ["gui_type"]
+
+
+def test_untrusted_approval_does_not_leak_into_the_next_turn(make_agent):
+    ex = _screen_then(make_agent, "gui_click", "gui_type")
+    _approve(ex)
+    assert ex.calls[-1] == "gui_type"
+    ex._ai_client.make_tool_request.side_effect = [_tu(1, "capture_and_inspect_screen"), _tu(2, "gui_type")]
+    ex._process_sync(MSG)
+    assert ex.calls[-1] == "capture_and_inspect_screen"
+    assert [p["tool"] for p in ex.approvals.list_pending()] == ["gui_type"]
+
+
 # --- follow-ups on a listed folder ("just move them") ---------------------------------
 
 MOVE_ALL, JUST_MOVE = "انقل المجلدات إلى أسفل سطح المكتب", "انقلها فقط"

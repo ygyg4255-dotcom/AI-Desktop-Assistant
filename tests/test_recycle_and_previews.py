@@ -31,7 +31,9 @@ def test_telegram_shows_summary_not_raw_args():
     text = TelegramApprovalBridge.request_text(
         _req("terminal_execute", {"command": code, "summary": "Delete the temp folder"}))
     assert "terminal_execute" not in text and "Args:" not in text
-    assert "Remove-Item" in text and "Delete the temp folder" in text  # L-4: the Telegram owner sees the real command
+    # L-4: what the command can do and to what, read from the command itself, comes before the model's labelled claim
+    assert "Remove-Item" not in text and "حذف ملفات" in text and "secret (C:)" in text
+    assert text.index("حذف ملفات") < text.index("غير موثّق") < text.index("Delete the temp folder")
 
 
 def test_hud_view_has_summary_and_technical_details():

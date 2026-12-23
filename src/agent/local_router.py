@@ -3,10 +3,60 @@ import difflib
 import re
 import shutil
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 
 _SHOT_WORDS = {"screenshot", "screen", "take", "capture", "grab", "a", "the", "my", "send", "please", "me", "shot"}
+
+
+# --- "move X to <place>" -> (X, place, kind). Whole utterance, verb first; anything less clear goes to the LLM. ---
+_AR_AT = r"(?:إلى|الى|الي|في|على|لـ)"
+_AR_SIDE = r"(?:ال|لل)?(?:يمين|يسار|شمال)"
+_AR_PLACE = (rf"(?:(?:(?:ال|لل|ل)?[أا](?:على|سفل)|ل?فوق|ل?تحت)(?:\s+(?:{_AR_AT}\s+)?{_AR_SIDE})?|{_AR_SIDE}"
+             r"|(?:ال|لل)?(?:وسط|منتصف|مركز)|(?:ملء|كامل) الشاش[ةه]|تكبير|تصغير)")
+_EN_PLACE = r"(?:(?:top|bottom)(?:[ _-](?:left|right))?|left|right|center|middle|centre|maximize|minimize)"
+_MOVE_RES = tuple(re.compile(rx, re.IGNORECASE) for rx in (
+    rf"^(?:حر[ّ]?ك|انقل|أنقل|ضع|ودي|جيب|خلي)\s+(?P<t>.+?)\s+(?:{_AR_AT}\s+)?(?P<p>{_AR_PLACE})"
+    rf"(?:\s+(?:(?:{_AR_AT}|من)\s+)?(?P<d>الشاش[ةه]|سطح المكتب))?$",
+    rf"^(?:move|position|place|relocate|put|set|snap)\s+(?P<t>.+?)\s+(?:(?:to|at|in|on)\s+(?:the\s+)?)?(?P<p>{_EN_PLACE})"
+    r"(?:\s+(?:side|corner|half|edge))?(?:\s+(?:(?:of|on|in)\s+)?(?:the\s+|my\s+)?(?P<d>screen|desktop))?$",
+    r"^(?P<p>maximize|minimize|كب[ّ]?ر|تكبير|صغ[ّ]?ر|تصغير|اخفاء)\s+(?P<t>.+)$",
+))
+_PLACE_WORDS = (
+    ("maximize", r"maximi|كب[ّ]?ر|تكبير|ملء|كامل"), ("minimize", r"minimi|صغ[ّ]?ر|تصغير|اخفاء"),
+    ("top", r"top|[أا]على|فوق"), ("bottom", r"bottom|سفل|تحت"),
+    ("left", r"left|يسار|شمال"), ("right", r"right|يمين"),
+)
+_ON_DESKTOP = re.compile(r"\s+(?:على سطح المكتب|on (?:the |my )?desktop)$", re.IGNORECASE)
+_ICON_NOUN = re.compile(r"^(?:(?:ال)?(?:ملف|مجلد|[أا]يقون[ةه]|عنصر|اختصار)|(?:desktop\s+)?(?:icon|file|folder|item|shortcut))\s+"
+                        r"|\s+(?:icon|shortcut)$", re.IGNORECASE)
+_WINDOW_NOUN = re.compile(r"نافذ[ةه]|متصفح|\bwindow\b|\bbrowser\b", re.IGNORECASE)
+_APP_HINT = re.compile(r"تطبيق|برنامج|كروم|بريف|[اإ]يدج|موقع|app|chrome|brave|\bedge\b|vscode|omniroute", re.IGNORECASE)
+# Pronouns, groups and "from <folder>": these need the conversation or a file tool, so they are not one icon's name.
+_NOT_ONE_NAME = re.compile(
+    r"(?<!\S)(?:all|everything|files|folders|icons|items|it|them|this|that|these|those|rest|from|كل|جميع|الكل|الملفات"
+    r"|المجلدات|ال[أا]يقونات|العناصر|الباقي|هذا|هذه|هذي|من)(?!\S)", re.IGNORECASE)
+
+
+def parse_move_command(text: str) -> Optional[Tuple[str, str, str]]:
+    """(target, position, "icon" | "window") of one clear move command, else None. The target is never the sentence."""
+    text = re.sub(r"[.,!?؟\s]+$", "", (text or "").strip())
+    m = next((m for m in (rx.match(text) for rx in _MOVE_RES) if m), None)
+    if not m:
+        return None
+    place = m["p"].lower()
+    position = "_".join(name for name, rx in _PLACE_WORDS if re.search(rx, place)) or "center"
+    target = re.sub(r"^the\s+", "", m["t"].strip(), flags=re.IGNORECASE)
+    on_desktop = (m.groupdict().get("d") or "").lower() in ("desktop", "سطح المكتب") or bool(_ON_DESKTOP.search(target))
+    target = _ON_DESKTOP.sub("", target)
+    if _WINDOW_NOUN.search(target):
+        return target.strip("\"' "), position, "window"
+    name = _ICON_NOUN.sub("", target).strip("\"' ")
+    if name != target.strip("\"' ") or on_desktop:
+        # "chrome ... of the desktop" can be the window or its shortcut
+        unclear = not name or _NOT_ONE_NAME.search(name) or (name == target and _APP_HINT.fullmatch(name))
+        return None if unclear or position in ("maximize", "minimize") else (name, position, "icon")
+    return (name, position, "window") if _APP_HINT.search(name) else None
 
 
 def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
@@ -41,136 +91,16 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
             return True
         return difflib.SequenceMatcher(None, token, target).ratio() >= min_ratio
 
-    # 0a. Application Window Movement Intent (STRICT PRIORITY when window/browser/app is mentioned)
-    window_markers_ar = ("نافذة", "نافذه", "متصفح", "المتصفح", "برنامج", "تطبيق", "كروم", "بريف", "ايدج", "موقع")
-    window_markers_en = ("window", "browser", "app", "application", "chrome", "brave", "edge", "vscode", "omniroute")
-    has_window_marker = any(w in clean_p_norm for w in window_markers_ar) or any(w in clean_p_norm for w in window_markers_en)
-
-    ar_pos_map = {
-        "وسط": "center", "الوسط": "center", "للوسط": "center", "منتصف": "center", "المنتصف": "center", "للمنتصف": "center",
-        "مركز": "center", "المركز": "center", "للمركز": "center",
-        "يمين": "right", "اليمين": "right", "لليمين": "right", "في يمين": "right", "على يمين": "right",
-        "يسار": "left", "اليسار": "left", "لليسار": "left", "شمال": "left", "الشمال": "left", "للشمال": "left", "في يسار": "left", "على يسار": "left",
-        "اعلى": "top", "أعلى": "top", "الاعلى": "top", "الأعلى": "top", "للاعلى": "top", "للأعلى": "top", "فوق": "top", "لفوق": "top",
-        "اسفل": "bottom", "أسفل": "bottom", "الاسفل": "bottom", "الأسفل": "bottom", "للاسفل": "bottom", "للأسفل": "bottom", "تحت": "bottom", "لتحت": "bottom",
-        "اعلى اليمين": "top_right", "أعلى اليمين": "top_right", "فوق يمين": "top_right", "لأعلى اليمين": "top_right",
-        "اعلى اليسار": "top_left", "أعلى اليسار": "top_left", "فوق يسار": "top_left", "لأعلى اليسار": "top_left",
-        "اسفل اليمين": "bottom_right", "أسفل اليمين": "bottom_right", "تحت يمين": "bottom_right", "لأسفل اليمين": "bottom_right",
-        "اسفل اليسار": "bottom_left", "أسفل اليسار": "bottom_left", "تحت يسار": "bottom_left", "لأسفل اليسار": "bottom_left",
-        "تكبير": "maximize", "كبر": "maximize", "ملء الشاشة": "maximize", "كامل الشاشة": "maximize",
-        "تصغير": "minimize", "صغر": "minimize", "اخفاء": "minimize"
-    }
-    pos_keys = "|".join(sorted(ar_pos_map.keys(), key=len, reverse=True))
-
-    if has_window_marker:
-        ar_win_pat = re.compile(
-            rf'^(?:حرك|انقل|ضع|ودي|جيب|خلي|سوي|اعمل)?\s*(.+?)\s+(?:إلى|الى|في|لـ|ل|على)?\s*({pos_keys})(?:\s+(?:من\s+)?الشاشة)?$',
-            re.IGNORECASE
-        )
-        en_win_pat = re.compile(
-            r'^(?:move|position|place|relocate|put|set|snap)\s+(.+?)\s+(?:to\s+(?:the\s+)?|at\s+(?:the\s+)?|in\s+(?:the\s+)?)(center|middle|centre|top|bottom|left|right|top[ -_]left|top[ -_]right|bottom[ -_]left|bottom[ -_]right|maximize|minimize)(?:\s+(?:of\s+)?(?:the\s+)?(?:screen))?$',
-            re.IGNORECASE
-        )
-        m_ar_win = ar_win_pat.match(clean_p)
-        m_en_win = en_win_pat.match(clean_p)
-
-        if m_ar_win:
-            raw_target = m_ar_win.group(1).strip()
-            raw_pos = m_ar_win.group(2).strip()
-            win_pos = ar_pos_map.get(raw_pos, "right")
-            pos_ar_desc = {
-                "center": "وسط الشاشة",
-                "top": "أعلى الشاشة",
-                "bottom": "أسفل الشاشة",
-                "left": "يسار الشاشة",
-                "right": "يمين الشاشة",
-                "top_right": "أعلى يمين الشاشة",
-                "top_left": "أعلى يسار الشاشة",
-                "bottom_right": "أسفل يمين الشاشة",
-                "bottom_left": "أسفل يسار الشاشة",
-                "maximize": "كامل الشاشة",
-                "minimize": "شريط المهام"
-            }.get(win_pos, "يمين الشاشة")
-
-            return {
-                "tool_name": "move_application_window",
-                "tool_input": {"window_query": raw_target or clean_p, "position": win_pos},
-                "confirmation": f"✅ تم ضبط وتحريك النافذة إلى {pos_ar_desc} بنجاح."
-            }
-
-        elif m_en_win:
-            raw_target = m_en_win.group(1).strip()
-            raw_pos = m_en_win.group(2).strip().lower().replace(" ", "_").replace("-", "_")
-            if raw_pos in ("middle", "centre"):
-                raw_pos = "center"
-            return {
-                "tool_name": "move_application_window",
-                "tool_input": {"window_query": raw_target or clean_p, "position": raw_pos},
-                "confirmation": f"✅ Successfully moved window to {raw_pos.replace('_', ' ')}."
-            }
-        else:
-            # Fallback for general window movement with position
-            found_pos = None
-            for pkey, pval in ar_pos_map.items():
-                if pkey in clean_p:
-                    found_pos = pval
-                    break
-            if not found_pos:
-                for pword in ("right", "left", "center", "top", "bottom", "maximize", "minimize"):
-                    if pword in clean_p.lower():
-                        found_pos = pword
-                        break
-
-            if found_pos:
-                return {
-                    "tool_name": "move_application_window",
-                    "tool_input": {"window_query": clean_p, "position": found_pos},
-                    "confirmation": f"✅ تم تحريك وضبط النافذة بنجاح." if is_arabic else f"✅ Successfully adjusted window position."
-                }
-
-    # 0b. Desktop Icon Positioning Intent (STRICTLY ONLY when NO window/browser mentioned)
-    if not has_window_marker:
-        ar_desktop_pat = re.compile(
-            rf'^(?:حرك|انقل|ضع|ودي|جيب)\s+(?:ملف|ايقونة|أيقونة|عنصر)\s*(.+?)\s+(?:إلى|الى|في|لـ|ل)?\s*({pos_keys})(?:\s+(?:من\s+)?الشاشة|\s+(?:من\s+)?سطح المكتب)?$',
-            re.IGNORECASE
-        )
-        en_desktop_pat = re.compile(
-            r'^(?:move|position|place|relocate|put|set)\s+(?:desktop\s+)?(?:icon|file|item)\s+(.+?)\s+(?:to\s+(?:the\s+)?|at\s+(?:the\s+)?|in\s+(?:the\s+)?)(center|middle|centre|top|bottom|left|right|top[ -_]left|top[ -_]right|bottom[ -_]left|bottom[ -_]right)(?:\s+(?:of\s+)?(?:the\s+)?(?:screen|desktop))?$',
-            re.IGNORECASE
-        )
-
-        m_en_dt = en_desktop_pat.match(clean_p)
-        m_ar_dt = ar_desktop_pat.match(clean_p)
-        if m_en_dt:
-            dt_target = m_en_dt.group(1).strip().strip('"\'')
-            dt_pos = m_en_dt.group(2).strip().lower().replace(" ", "_").replace("-", "_")
-            if dt_pos in ("middle", "centre"):
-                dt_pos = "center"
-            return {
-                "tool_name": "desktop_icon_position",
-                "tool_input": {"target": dt_target, "position": dt_pos},
-                "confirmation": f"✅ Successfully moved '{dt_target}' icon to {dt_pos.replace('_', ' ')}."
-            }
-        elif m_ar_dt:
-            dt_target = m_ar_dt.group(1).strip().strip('"\'')
-            dt_pos_raw = m_ar_dt.group(2).strip()
-            dt_pos = ar_pos_map.get(dt_pos_raw, "center")
-            pos_ar_desc = {
-                "center": "وسط الشاشة",
-                "top": "أعلى الشاشة",
-                "bottom": "أسفل الشاشة",
-                "left": "يسار الشاشة",
-                "right": "يمين الشاشة",
-                "top_right": "أعلى يمين الشاشة",
-                "top_left": "أعلى يسار الشاشة",
-                "bottom_right": "أسفل يمين الشاشة",
-                "bottom_left": "أسفل يسار الشاشة"
-            }.get(dt_pos, "وسط الشاشة")
-            return {
-                "tool_name": "desktop_icon_position",
-                "tool_input": {"target": dt_target, "position": dt_pos},
-                "confirmation": f"✅ تم تحريك أيقونة '{dt_target}' إلى {pos_ar_desc} بنجاح."
-            }
+    # 0. "move X to <place>": a desktop icon or an application window
+    moved = parse_move_command(prompt)
+    if moved:
+        target, position, kind = moved
+        window = kind == "window"
+        return {
+            "tool_name": "move_application_window" if window else "desktop_icon_position",
+            "tool_input": {"window_query" if window else "target": target, "position": position},
+            "confirmation": "✅ تم." if is_arabic else "✅ Done."
+        }
 
     # 1. YouTube Play (Priority if explicit YouTube search/play query, but NOT when asking to summarize)
     is_summarize_query = any(w in clean_p for w in ("لخص", "تلخيص", "ملخص", "شرح", "عن ماذا", "محتوى", "تفاصيل", "اعطني ملخص", "اعطني تفاصيل", "summarize", "summary", "tldr", "tl;dr", "explain", "what is it about"))

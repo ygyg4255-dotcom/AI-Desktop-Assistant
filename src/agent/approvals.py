@@ -23,6 +23,7 @@ import copy
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import threading
 import time
@@ -30,6 +31,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from src.agent.permissions import _QUOTE_CONCAT
 from src.config.log import get_logger, redact_secrets
 from src.security import pin as pin_mod
 
@@ -135,6 +137,156 @@ def _command_card(tool_name: str, a: Dict[str, Any], head: str, said_label: str)
     return f"{out}\n{said_label}: {said[:150]}" if said else out
 
 
+# What a terminal command can do, read from its own text. Every hit is named, so a risky tail cannot hide behind a harmless
+# start. A miss is never called safe: it ends up as "unclassified" unless _only_reads knows every command in the line.
+_COMMAND_RISKS = tuple((re.compile(rx, re.IGNORECASE), en, ar) for rx, en, ar in (
+    (r"(?<![\w.$-])(?:remove-item|rmdir|erase|unlink|rmtree|delete\w*|clear-(?:content|disk|item|recyclebin)|diskpart|format-volume"
+     r"|remove-partition|(?<![\\/])(?:rm|rd|del|ri|clc))\b|\.delete\w*\(|\bformat\s+[a-z]:|robocopy\b.*/(?:mir|purge)",
+     "delete files or data", "حذف ملفات أو بيانات"),
+    (r"(?<![\w.$-])(?:move\w*|rename\w*|(?<![\\/])(?:mv|mi|ren|rni))\b|\.move\w*\(|robocopy\b.*/mov",
+     "move or rename files", "نقل ملفات أو إعادة تسميتها"),
+    (r"(?<![\w.$-])(?:set-content|add-content|out-file|copy-item|xcopy|robocopy|new-item|tee-object|export-\w+|compress-archive"
+     r"|expand-archive|mklink|(?<![\\/])(?:copy|cp|cpi|ni|md|mkdir|sc|ac|tee))\b|(?<!2)>{1,2}(?!\s*(?:&|\$null|nul\b))",
+     "write or copy files", "كتابة ملفات أو نسخها"),
+    (r"\b(?:shutdown|restart-computer|stop-computer|reboot|poweroff|win32shutdown)\b",
+     "shut down or restart the PC", "إيقاف الجهاز أو إعادة تشغيله"),
+    (r"\buninstall|\bremove-appx|\b(?:msiexec|winget|choco)\b|\b(?:pip[\d.]*|npm|yarn|pnpm)\s+\w",
+     "install or remove programs", "تثبيت برامج أو إزالتها"),
+    (r"\b(?:taskkill|stop-process|stop-service|spps|kill)\b", "stop programs or services", "إيقاف برامج أو خدمات"),
+    (r"\b(?:reg(?=\s|\.exe)|set-itemproperty|new-itemproperty|schtasks|netsh|set-mppreference|new-service|net\s+(?:user|localgroup|share))\b",
+     "change system settings", "تغيير إعدادات النظام"),
+    (r"https?://|(?:^|[\s'\"(=])[\\/]{2}[\w.]|\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer|bitsadmin"
+     r"|certutil|webclient|ssh|scp|ftp)\b", "use the network", "الاتصال بالشبكة"),
+    (r"\b(?:iex|invoke-expression|invoke-command|icm|frombase64string|scriptblock|encodedcommand|encodedarguments|add-type)\b"
+     r"|\s[-/]e(?:c|nc\w*)?\s", "run hidden or generated code", "تشغيل كود مخفي أو مولّد"),
+    (r"\b(?:python[\d.]*|pythonw|py|node|powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32|start-process|saps|start|invoke-item)\b"
+     r"(?![\\/])|\.(?:exe|bat|cmd|ps1|vbs|msi)\b", "run a program or script", "تشغيل برنامج أو سكربت"),
+    (r"(?<!\$)\benv:|^\s*set\s*$", "read environment variables (may hold keys)", "قراءة متغيرات النظام (قد تحتوي مفاتيح)"),
+))
+_READ_COMMANDS = frozenset((
+    "get-childitem get-item get-content get-process get-service get-date get-volume get-psdrive get-ciminstance measure-object select-object "
+    "sort-object where-object foreach-object group-object format-table format-list out-string convertto-json convertto-csv test-path").split())
+_TARGET_RE = re.compile(  # URL, quoted path, bare path, bare file name
+    r"""(https?://[^\s'"|;]+)|'([^']*[\\/][^']*)'|"([^"]*[\\/][^"]*)"|((?:\b[a-z]:|~|\$env:\w+|\$home)[\\/][^\s'"|;,<>(){}]+)"""
+    r"""|(?<![\w$.)\\/:-])([\w-]+\.[a-z]\w{0,3})\b(?!\()""", re.IGNORECASE)
+
+
+def _only_reads(command: str) -> bool:
+    """True only when every command in a PowerShell line is a known reader; anything unusual gives False."""
+    if re.search("[\u2018-\u201f]", command):  # PowerShell ends strings at curly quotes too
+        return False
+    text = re.sub(r"""'[^']*'|"(?:[^"`$]|\$(?!\())*\"""", "0", command)  # left to right: a quote inside quotes hides nothing
+    text = re.sub(r"\[(?:math|environment)\]::(?:round|floor|ceiling|truncate|getfolderpath)\(", "(", text, flags=re.IGNORECASE)
+    if re.search(r"""[&`%>#'"]|::|@(?![{(])|\.\w+\s*(?:\(|[-+*/]?=)|foreach-object(?!\s*\{)""", text, re.IGNORECASE):
+        return False
+    openers, starts, before = [], True, ""  # starts: the next word is run as a command
+    for token in re.findall(r"@?[{(]|[})|;=\n]|[^\s{}()|;=@]+", text):
+        if token[-1] in "{(":
+            openers.append(token)
+            starts = True
+        elif token in ")}":
+            if openers:
+                openers.pop()
+            starts = token == "}"
+        elif token in "|;=\n":
+            starts = True
+        elif starts:
+            is_key = bool(openers) and openers[-1] == "@{" and before in ("@{", ";", "\n")
+            if not (is_key or token.lower() in _READ_COMMANDS
+                    or re.fullmatch(r"[$!\[-].*|\d[\d.]*(?:[kmgt]b)?|[-+*/,]", token, re.IGNORECASE)):
+                return False
+            starts = False
+        before = token
+    return bool(text.strip())
+
+
+def describe_command(args: Dict[str, Any], arabic: bool) -> str:
+    """One line saying what a terminal command can do and to what, without the command (kept in the log and the HUD card).
+
+    Read from the command itself, never from the model's summary, so the owner does not have to trust the model."""
+    raw = str((args or {}).get("command") or "")
+    text = redact_secrets(_clean(raw))
+    folded = _QUOTE_CONCAT.sub("", text).translate({ord(c): None for c in "^`'\""})  # escapes that split a command name
+    risks = [ar if arabic else en for rx, en, ar in _COMMAND_RISKS if rx.search(text) or rx.search(folded)]
+    if risks:
+        what = ("أمر يستطيع: " if arabic else "Command that can: ") + " + ".join(risks)
+    elif str((args or {}).get("shell") or "powershell").lower() != "cmd" and _only_reads(raw):
+        sizes = re.search(r"\blength\b", text, re.IGNORECASE)
+        if arabic:
+            what = f"قراءة {'الأحجام' if sizes else 'معلومات'} فقط دون تغيير أي شيء"
+        else:
+            what = f"Read {'sizes' if sizes else 'information'} only, changes nothing"
+    else:
+        what = "أمر غير مصنّف، راجع نصه في لوحة الموافقات" if arabic else "Unclassified command, see its text in the HUD approvals panel"
+    targets = []
+    for m in _TARGET_RE.finditer(text):
+        name, parent = _where(next(filter(None, m.groups())))
+        targets.append(f"{name[:60]} ({parent[:40]})" if parent and risks else name[:60])
+    targets = list(dict.fromkeys(targets))
+    if len(targets) > 4:
+        targets[4:] = [f"و{len(targets) - 4} غيرها" if arabic else f"and {len(targets) - 4} more"]
+    return what + (f" [{', '.join(targets)}]" if targets else "")
+
+
+POSITIONS_AR = {
+    "right": "يمين الشاشة", "left": "يسار الشاشة", "center": "وسط الشاشة", "top": "أعلى الشاشة", "bottom": "أسفل الشاشة",
+    "top_right": "أعلى يمين الشاشة", "top_left": "أعلى يسار الشاشة", "bottom_right": "أسفل يمين الشاشة", "bottom_left": "أسفل يسار الشاشة",
+    "maximize": "ملء الشاشة", "minimize": "شريط المهام",
+}
+
+
+def describe_icon_moves(names: List[str], args: Dict[str, Any], arabic: bool) -> str:
+    """The whole planned batch of desktop icon moves: approving the first one lets the rest of the turn run."""
+    where = str(args.get("position") or "center")
+    if args.get("x") is not None and args.get("y") is not None:
+        where = f"({args['x']}, {args['y']})"
+    elif arabic:
+        where = POSITIONS_AR.get(where, where)
+    shown = ("، " if arabic else ", ").join(_clean(n, 40) for n in names[:8])
+    if len(names) > 8:
+        shown += f" و{len(names) - 8} غيرها" if arabic else f" and {len(names) - 8} more"
+    return (f"تحريك أيقونات سطح المكتب إلى {where} ({len(names)}): {shown}" if arabic
+            else f"Move desktop icons to {where.replace('_', ' ')} ({len(names)}): {shown}")
+
+
+def _inline(value: Any) -> str:
+    if isinstance(value, dict):
+        if len(value) == 2:  # the usual listing row: {"Name": "her", "MB": 6276.14}
+            (_, name), (key, amount) = value.items()
+            unit = re.search(r"[KMG]B$", key)
+            return f"{_inline(name)}: {_inline(amount)}" + (f" {unit[0]}" if unit else "")
+        return ", ".join(f"{k}: {_inline(v)}" for k, v in value.items())
+    if isinstance(value, list):
+        return ", ".join(_inline(v) for v in value)
+    return "-" if value is None else str(value)
+
+
+def plain_output(output: Any) -> str:
+    """Tool output as readable lines, never JSON; a terminal result is reduced to what it printed."""
+    if isinstance(output, dict) and "stdout" in output:
+        output = output["stdout"] or output.get("stderr") or ""
+    if isinstance(output, str):
+        text = output.strip()
+        if text[:1] not in ("{", "["):
+            return output
+        try:
+            output = json.loads(text)
+        except ValueError:  # not JSON after all, or JSON cut off by the output limit
+            return re.sub(r'[{}\[\]",]+', "", text) if re.search(r'"\s*:', text) else output
+    if isinstance(output, list):
+        return "\n".join(f"- {_inline(v)}" for v in output)
+    if isinstance(output, dict):  # a list of records under a key gets one line per record
+        return "\n".join(f"{k}:\n{plain_output(v)}" if isinstance(v, list) and v and isinstance(v[0], dict) else f"{k}: {_inline(v)}"
+                         for k, v in output.items())
+    return _inline(output)
+
+
+def plain_error(error: Any) -> str:
+    """A PowerShell error without the echoed command line and its position."""
+    text = re.split(r"\r?\n(?:At line:|\s*\+ )", str(error), maxsplit=1)[0]
+    return re.sub(r"^[A-Za-z]+-[A-Za-z]+ : ", "", text.strip())
+
+
 def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") -> str:
     """Plain-language one-line description of a gated call (no raw args or code)."""
     a = args or {}
@@ -206,9 +358,21 @@ def describe_action_ar(tool_name: str, args: Dict[str, Any], fallback: str = "")
         return f"إرسال بريد إلكتروني إلى {a.get('to', '؟')}"
     if tool_name == "gmail_trash":
         return "نقل رسالة بريد إلى سلة المهملات"
-    if tool_name in ("terminal_execute", "claude_code_run"):
-        return _command_card(tool_name, a, "الأمر" if tool_name == "terminal_execute" else "المهمة", "ملخص النموذج (غير موثّق)")
+    if tool_name == "schedule_task":
+        inner = describe_action_ar(str(a.get("action_name") or ""), {**(a.get("action_args") or {}), "summary": ""})
+        return f"جدولة ({_clean(a.get('run_at_or_delay') or 'لاحقا', 40)}): {inner}"
+    if tool_name == "terminal_execute":
+        said = _clean(a.get("summary"), 150)
+        return describe_command(a, arabic=True) + (f"\nملخص النموذج (غير موثّق): {said}" if said else "")
+    if tool_name == "claude_code_run":  # a task in plain words: head and tail are shown, without the English counter
+        return re.sub(r" … \(\+\d+ more chars\) … ", " … ", _command_card(tool_name, a, "المهمة", "ملخص النموذج (غير موثّق)"))
     return fallback or "تنفيذ إجراء على الجهاز"
+
+
+def pin_prompt_ar(tool_name: str, args: Dict[str, Any], fallback: str = "") -> str:
+    """The whole Telegram PIN prompt: one line saying what the PIN is for (no unverified model summary)."""
+    action = describe_action_ar(tool_name, {**(args or {}), "summary": ""}, fallback)
+    return f"الرمز السري مطلوب: {_clean(action, 330)}"  # 330 fits _command_card's head and tail
 
 
 @dataclass

@@ -49,6 +49,8 @@ class ToolResult:
     image_kind: str = "screenshot"  # "screenshot" or "camera": picks the text placeholder
     # Extra transient content blocks (e.g. a label plus a second image) sent after ``image``.
     extra_content: List[Dict[str, Any]] = field(default_factory=list, repr=False)
+    # Set by the executor: the turn resumed after this approved call already told the user what came of it.
+    answered: bool = field(default=False, repr=False)
 
     def __post_init__(self):
         if self.message and isinstance(self.output, dict) and "message" not in self.output:

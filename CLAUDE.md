@@ -23,17 +23,25 @@ recorded speech (STT only) to Groq Whisper.
   `permissions.py` (tiers), `approvals.py` (out-of-band approvals), `memory.py`
   (conversation memory), `history.py` (reference-only cross-session history),
   `control_intents.py` (strict whole-utterance shutdown / mute / forget commands),
+  `working_state.py` (RAM only, 15 min: last listing, unfinished request, and a receipt per item (moved/copied/deleted/written,
+  failed, unverified, pending); `subject()` is what "it"/"انقلها" means, i.e. the items not done of the last turn that touched any.
+  The executor adds hidden failures to the reply from these receipts, and `_AUDIT_RE` questions ("هل أنت متأكد", "ماذا تقول") may only
+  run `AUDIT_TOOLS`. It also keeps the folder sizes a `terminal_execute` listing measured on the Desktop (JSON or a two-column table, real
+  desktop items only): `size_filter()` applies "أقل من 10MB" / "smaller than" in code, strictly, and the executor refuses
+  `desktop_icon_position` for items outside it), `local_router.parse_move_command()` (the one "move X to <place>" parser: clean name or None, never the sentence),
   `complexity.py` (`classify_turn()`: pure, deterministic, zero-LLM classifier; L1 = a local
   intent hit, L3 = compound, 2+ tool packs or `dev_coding` matched by this message, a URL/attachment, or research
   verbs in English or Arabic; L2 otherwise. The executor labels every new turn (`Turn <id> level=Lx` at INFO; a
   resumed turn keeps its level) and records it; the level picks the model when `ALTRON_AUTO_ROUTE` is on). Key points:
   `approvals.py` also holds `describe_action()` (plain-language previews used by HUD and Telegram,
-  no raw args in Telegram) and the optional PIN flow (`pin_required`, `verify_pin_and_approve`,
+  no raw args in Telegram; for `terminal_execute` Telegram gets `describe_command()`: the risks and targets read from the command itself, never
+  from the model's summary, "read-only" only when `_only_reads` knows every part; the full command is in `ultron.log` and the HUD card;
+  `plain_output()` turns tool output into lines, never JSON) and the optional PIN flow (`pin_required`, `verify_pin_and_approve`,
   rate limit and lockout). `files.py` has `file_list` (SAFE), Recycle Bin `file_delete`
   (`SHFileOperationW`), `file_restore` (SAFE) and one shared Desktop resolver (OneDrive-aware) for
   all file tools; `system.py` has `power_control` (shutdown/restart gated via `needs_approval_power_control`).
   `executor.py` runs compound requests to completion (local-intent bypass disabled for them) and
-  resumes the remaining steps after an approval (resume-completion callback wired in `main.py`).
+  resumes the remaining steps after an approval (always after `terminal_execute`: its output goes back to the model; resume-completion callback wired in `main.py`).
 - `src/agent/tools/` (was `tools.py`): `base.py` (`Tool`, `ToolResult`, `ToolCategory`, `ToolParameter`,
   `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 103 tools,
   `create_default_registry()`: every tool, schema and tier), and domain modules: `files.py` (file tools,
@@ -115,7 +123,8 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   (PIN when set). `gui_type`, `gui_hotkey`, `gui_click`, `system_info`, file read/create and app launch/close run directly.
   `terminal_execute` / `file_write` / `file_copy` are CONDITIONAL: `needs_approval_terminal_command` asks for power, move/delete,
   uninstall and unclassifiable (encoded / `iex`) commands; overwriting asks. `code_edit`, `gmail_send_email`, `whatsapp_send` stay
-  DANGEROUS. The untrusted-content (taint) gate is unchanged: after email/web text is read, non-exempt tools still ask.
+  DANGEROUS. After email/web/screen text is read, non-exempt tools still ask (taint gate). Approving one such step covers the rest of that
+  resumed turn until it reads new untrusted content; `TAINT_ALWAYS_ASK_TOOLS` (run code or open a URL) always ask again.
 - **User permission toggles:** HUD `/settings*` routes (Telegram setup with live reload, microphone device, Camera/Microphone/Files/Keyboard toggles, Start with Windows via `src/services/startup.py`). Toggles live in `src/config/capabilities.py` (`ALTRON_ALLOW_*`) and are enforced in `Tool.run` (even for approved calls), `CameraService.start` and the voice listener's pause check. The Telegram token is never returned by any GET.
 - **S5 approvals (PIN):** with `APPROVAL_PIN_HASH` set, approval needs the PIN (HUD `/config/pin`
   and `/approve`, or Telegram reply). Only the hash is stored; never log or echo the PIN.
@@ -142,7 +151,7 @@ pins the model (`AIClient.manual_model`) over auto-routing until the next `updat
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **2482 passed** (full suite, run 2026-12-22) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **2632 passed** (full suite, run 2026-12-23) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

@@ -143,7 +143,7 @@ def test_telegram_pin_mode_has_no_buttons_and_pin_reply_runs_it():
     bridge.send_request(mgr.get(rid))
     method, payload = api.calls[0]
     assert method == "sendMessage" and "reply_markup" not in payload
-    assert "الرمز السري" in payload["text"] and "إلغاء" in payload["text"] and "Args:" not in payload["text"]
+    assert payload["text"] == "الرمز السري مطلوب: list"
 
     assert bridge.handle_message(tg_msg(PIN)) is True
     assert runner.calls == [("terminal_run", {"cmd": "dir"})]

@@ -8,7 +8,7 @@ from ctypes import wintypes
 import difflib
 import platform
 import re
-from pathlib import Path
+from pathlib import PureWindowsPath
 from typing import Optional, List, Dict, Any, Tuple
 
 # Win32 Constants for List-View Control
@@ -16,7 +16,9 @@ LVM_FIRST = 0x1000
 LVM_GETITEMCOUNT = LVM_FIRST + 4         # 0x1004
 LVM_SETITEMPOSITION = LVM_FIRST + 15     # 0x100F
 LVM_GETITEMPOSITION = LVM_FIRST + 16     # 0x1010
+LVM_GETITEMSPACING = LVM_FIRST + 51      # 0x1033
 LVM_GETITEMTEXTW = LVM_FIRST + 115       # 0x1073
+LVS_AUTOARRANGE = 0x0100
 
 # Process Memory Access Rights
 PROCESS_VM_OPERATION = 0x0008
@@ -27,6 +29,8 @@ MEM_RESERVE = 0x2000
 MEM_RELEASE = 0x8000
 PAGE_READWRITE = 0x04
 LVIF_TEXT = 0x0001
+
+ALL_TARGETS = ("all", "all icons", "الكل", "كل الايقونات", "جميع الايقونات", "كل الملفات")
 
 
 class LVITEMW(ctypes.Structure):
@@ -91,6 +95,8 @@ def get_screen_dimensions() -> Tuple[int, int]:
     """Return primary display resolution (width, height) in pixels."""
     if platform.system() != "Windows":
         return 1920, 1080
+    from src.agent.screen_geometry import ensure_dpi_aware  # lazy: src.agent imports the services
+    ensure_dpi_aware()  # icon coordinates are physical pixels; a scaled size puts "bottom" mid-screen
     user32 = ctypes.windll.user32
     return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
 
@@ -230,23 +236,91 @@ def calculate_screen_coordinates(
     return target_x, target_y
 
 
+def _grid_cell(hwnd: Optional[int]) -> Tuple[int, int]:
+    """Width and height of one desktop grid cell in pixels."""
+    spacing = ctypes.windll.user32.SendMessageW(hwnd, LVM_GETITEMSPACING, 0, 0)
+    return (spacing & 0xFFFF) or 85, ((spacing >> 16) & 0xFFFF) or 90
+
+
+def _auto_arrange_on(hwnd: int) -> bool:
+    return bool(ctypes.windll.user32.GetWindowLongW(hwnd, -16) & LVS_AUTOARRANGE)  # GWL_STYLE
+
+
+def _set_icon_position(hwnd: int, index: int, x: int, y: int) -> None:
+    # MAKELPARAM: loword = x, hiword = y
+    ctypes.windll.user32.SendMessageW(hwnd, LVM_SETITEMPOSITION, index, (x & 0xFFFF) | ((y & 0xFFFF) << 16))
+
+
+def _repaint(hwnd: int) -> None:
+    ctypes.windll.user32.InvalidateRect(hwnd, None, True)
+    ctypes.windll.user32.UpdateWindow(hwnd)
+
+
+def _free_cell(near: Tuple[int, int], taken: List[Tuple[int, int]], cell: Tuple[int, int],
+               grid: Tuple[int, int], screen: Tuple[int, int]) -> Tuple[int, int]:
+    """The grid cell closest to ``near`` that no icon occupies (``grid`` is any point on the grid)."""
+    cw, ch = cell
+    cells = [(cx, cy) for cx in range(grid[0] % cw, screen[0] - cw + 1, cw) for cy in range(grid[1] % ch, screen[1] - ch + 1, ch)
+             if not any(abs(cx - tx) < cw / 2 and abs(cy - ty) < ch / 2 for tx, ty in taken)]
+    return min(cells, key=lambda c: (c[0] - near[0]) ** 2 + (c[1] - near[1]) ** 2, default=near)
+
+
+def match_icons(target: str, icons: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Icons meant by ``target``: exact label, then without extension / "shortcut", then substring, then closest."""
+    if target.lower() in ALL_TARGETS:
+        return icons
+    name = PureWindowsPath(target).name.lower() or target.lower()  # a full path names its last part
+    # Explorer hides extensions, so "Chrome.lnk" is labelled "Chrome", and the reverse when they are shown.
+    loose = {name, PureWindowsPath(name).stem, re.sub(r"\s+(?:icon|shortcut|file|folder)$", "", name)}
+    for test in (lambda label: label == name,
+                 lambda label: label in loose or PureWindowsPath(label).stem == name,
+                 lambda label: name in label):
+        found = [ic for ic in icons if test(ic["name"].lower())]
+        if found:
+            return found
+    ratio, best = max(((difflib.SequenceMatcher(None, name, ic["name"].lower()).ratio(), ic) for ic in icons),
+                      key=lambda pair: pair[0], default=(0, None))
+    return [best] if ratio > 0.60 else []
+
+
+def check_icons(wanted: List[Tuple[str, Tuple[int, int]]]) -> List[Tuple[str, str]]:
+    """(status, detail) per (name, (x, y)), read back from the desktop: "moved", "failed" or "unverified"."""
+    icons, (cw, ch) = get_desktop_icons(), _grid_cell(get_desktop_listview_hwnd())
+    out = []
+    for name, (x, y) in wanted:
+        # two icons may share a label (user + public desktop): judge the one closest to the target
+        here = min((ic for ic in icons if ic["name"] == name), key=lambda ic: abs(ic["x"] - x) + abs(ic["y"] - y), default=None)
+        if not icons:
+            out.append(("unverified", "the desktop could not be read back"))
+        elif here is None:
+            out.append(("failed", "it is no longer on the desktop"))
+        elif abs(here["x"] - x) >= cw or abs(here["y"] - y) >= ch:  # snap-to-grid may shift it by less than a cell
+            out.append(("failed", f"it is at ({here['x']}, {here['y']}), not at the requested ({x}, {y})"))
+        else:
+            over = next((ic["name"] for ic in icons if ic is not here
+                         and abs(ic["x"] - here["x"]) < cw / 2 and abs(ic["y"] - here["y"]) < ch / 2), None)
+            out.append(("unverified", f"it overlaps '{over}'") if over else ("moved", ""))
+    return out
+
+
 def position_desktop_icon(
     target: str,
     position: Optional[str] = None,
     x: Optional[int] = None,
     y: Optional[int] = None
 ) -> Dict[str, Any]:
-    """Visually move one or more desktop icons to specific screen coordinates or presets.
+    """Visually move one or more desktop icons, then read the desktop back to see what really happened.
 
     Args:
         target: Name of the desktop icon/file (e.g. 'her', 'main', 'PlayerMusic') or 'all'.
         position: Preset name: 'center', 'top', 'bottom', 'left', 'right',
-                  'top_left', 'top_right', 'bottom_left', 'bottom_right'.
+                  'top_left', 'top_right', 'bottom_left', 'bottom_right' (the nearest free cell is used).
         x: Optional explicit X screen coordinate.
         y: Optional explicit Y screen coordinate.
 
     Returns:
-        Dict with status, moved items list, coordinates, and friendly messages.
+        Dict with success (False when any icon is not where it was sent), ``results`` (name, status, detail,
+        xy per icon), the moved ``items`` and a ``message`` (also ``error`` on failure).
     """
     if platform.system() != "Windows":
         return {
@@ -269,43 +343,7 @@ def position_desktop_icon(
         }
 
     clean_target = (target or "").strip()
-    is_all = clean_target.lower() in ("all", "all icons", "الكل", "كل الايقونات", "جميع الايقونات", "كل الملفات")
-
-    # Match target icon(s)
-    matching_icons = []
-    if is_all:
-        matching_icons = all_icons
-    else:
-        target_lower = clean_target.lower()
-        # 1. Exact match
-        matching_icons = [ic for ic in all_icons if ic["name"].lower() == target_lower]
-
-        # 2. Match without file extension (e.g. 'her' matches 'her.txt' or 'her.pdf')
-        if not matching_icons:
-            matching_icons = [
-                ic for ic in all_icons
-                if Path(ic["name"]).stem.lower() == target_lower
-            ]
-
-        # 3. Substring match
-        if not matching_icons:
-            matching_icons = [
-                ic for ic in all_icons
-                if target_lower in ic["name"].lower()
-            ]
-
-        # 4. Fuzzy sequence match
-        if not matching_icons:
-            best_match = None
-            best_ratio = 0.60
-            for ic in all_icons:
-                ratio = difflib.SequenceMatcher(None, target_lower, ic["name"].lower()).ratio()
-                if ratio > best_ratio:
-                    best_ratio = ratio
-                    best_match = ic
-            if best_match:
-                matching_icons = [best_match]
-
+    matching_icons = match_icons(clean_target, all_icons)
     if not matching_icons:
         available = [ic["name"] for ic in all_icons[:8]]
         avail_str = ", ".join(f"'{name}'" for name in available)
@@ -314,45 +352,45 @@ def position_desktop_icon(
             "error": f"Icon '{clean_target}' not found on desktop. Available sample: {avail_str}"
         }
 
-    sw, sh = get_screen_dimensions()
-    user32 = ctypes.windll.user32
-
-    moved_records = []
+    screen, cell = get_screen_dimensions(), _grid_cell(hwnd)
     effective_pos = position or "center"
+    moving = {ic["index"] for ic in matching_icons}
+    taken = [(ic["x"], ic["y"]) for ic in all_icons if ic["index"] not in moving]
+    grid = (all_icons[0]["x"], all_icons[0]["y"])
+    explicit = x is not None and y is not None
 
+    wanted = []
     for idx, icon in enumerate(matching_icons):
-        if x is not None and y is not None:
-            tx = int(x) + (idx * 85)
-            ty = int(y)
+        if explicit:
+            spot = (int(x) + idx * cell[0], int(y))
         else:
-            tx, ty = calculate_screen_coordinates(effective_pos, sw, sh, offset_index=idx)
+            spot = _free_cell(calculate_screen_coordinates(effective_pos, *screen), taken, cell, grid, screen)
+            taken.append(spot)
+        _set_icon_position(hwnd, icon["index"], *spot)
+        wanted.append((icon["name"], spot))
+    _repaint(hwnd)
 
-        # MAKELPARAM: loword = x, hiword = y
-        lparam = (int(tx) & 0xFFFF) | ((int(ty) & 0xFFFF) << 16)
-        user32.SendMessageW(hwnd, LVM_SETITEMPOSITION, icon["index"], lparam)
-
-        moved_records.append({
-            "name": icon["name"],
-            "index": icon["index"],
-            "old_x": icon["x"],
-            "old_y": icon["y"],
-            "new_x": tx,
-            "new_y": ty
-        })
-
-    # Force desktop window to repaint immediately
-    user32.InvalidateRect(hwnd, None, True)
-    user32.UpdateWindow(hwnd)
-
-    first_item = moved_records[0]["name"]
-    pos_desc = effective_pos.replace("_", " ").title() if (x is None or y is None) else f"({x}, {y})"
-
+    results = [{"name": name, "status": status, "detail": detail, "xy": list(spot)}
+               for (name, spot), (status, detail) in zip(wanted, check_icons(wanted))]
+    by = {s: [r for r in results if r["status"] == s] for s in ("moved", "failed", "unverified")}
+    pos_desc = f"({x}, {y})" if explicit else effective_pos.replace("_", " ").title()
+    parts = []
+    if by["moved"]:
+        names = ", ".join(f"'{r['name']}'" for r in by["moved"])
+        parts.append(f"Moved {len(by['moved'])} of {len(results)} to {pos_desc}: {names}.")
+    for status, label in (("failed", "NOT moved"), ("unverified", "Not confirmed")):
+        if by[status]:
+            parts.append(f"{label}: " + "; ".join(f"'{r['name']}' ({r['detail']})" for r in by[status]) + ".")
+    if by["failed"] and _auto_arrange_on(hwnd):
+        parts.append("Windows 'Auto arrange icons' is on, so icons snap back (right-click the desktop > View to turn it off).")
+    message = " ".join(parts)
     return {
-        "success": True,
+        "success": not by["failed"],
         "target": clean_target,
         "position": effective_pos,
-        "moved_count": len(moved_records),
-        "items": [r["name"] for r in moved_records],
-        "coordinates": (moved_records[0]["new_x"], moved_records[0]["new_y"]),
-        "message": f"Successfully moved '{first_item}' to {pos_desc}." if len(moved_records) == 1 else f"Successfully moved {len(moved_records)} icons to {pos_desc}."
+        "moved_count": len(by["moved"]),
+        "items": [r["name"] for r in by["moved"]],
+        "results": results,
+        "message": message,
+        **({"error": message} if by["failed"] else {}),
     }

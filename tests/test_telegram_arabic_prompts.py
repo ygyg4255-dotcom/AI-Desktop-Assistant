@@ -50,10 +50,19 @@ def test_pin_prompt_exact_format_and_clean():
     _, api, bridge, rid = _setup()
     bridge.send_request(bridge._manager.get(rid))
     text = api.texts()[0]
-    assert text == ("مطلوب تأكيد بالرمز السري\n"
-                    "الإجراء: نقل test.py من Desktop إلى سلة المحذوفات\n"
-                    'أرسل الرمز السري للتنفيذ، أو "إلغاء" للرفض (صالح لمدة 120 ثانية).')
+    assert text == "الرمز السري مطلوب: نقل test.py من Desktop إلى سلة المحذوفات"
     _clean(text)
+
+
+def test_pin_prompt_is_one_line_and_names_a_risk_hidden_in_the_tail():
+    mgr, api, bridge, _ = _setup()
+    cmd = "echo " + "x" * 400 + "\nRemove-Item C:/important"
+    rid = mgr.create_request("terminal_execute", {"command": cmd, "summary": "List files"}, "telegram")
+    bridge.send_request(mgr.get(rid))
+    text = api.texts()[0]
+    assert "\n" not in text and "حذف ملفات" in text and "important (C:)" in text  # the risky tail is never dropped
+    assert "Remove-Item" not in text and "echo" not in text and "more chars" not in text
+    assert "List files" not in text  # the model's own unverified summary
 
 
 def test_pin_accept_wrong_cancel_messages_clean():
@@ -94,9 +103,9 @@ def test_callback_replies_clean():
 def test_executor_pin_wait_message_matches_format():
     text = AgentExecutor.approval_wait_message("telegram", "file_delete", "Move x", True, pin=True,
                                                args={"path": "~/Desktop/a.txt"})
-    assert text.startswith("مطلوب تأكيد بالرمز السري\nالإجراء: ")
-    assert text.endswith('أو "إلغاء" للرفض (صالح لمدة 120 ثانية).')
+    assert text == "الرمز السري مطلوب: نقل a.txt من Desktop إلى سلة المحذوفات"
     _clean(text)
+    assert AgentExecutor.approval_wait_message("telegram", "file_delete", "Move x", pin=True) == "PIN needed: Move x"
     for origin, pin, ar in [("hud", False, True), ("voice", False, False), ("telegram", False, True)]:
         _clean(AgentExecutor.approval_wait_message(origin, "file_delete", "Move x", ar, pin=pin))
 
