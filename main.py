@@ -110,6 +110,12 @@ def apply_ai_config(ai_client, cfg: dict) -> None:
     ai_client.update_config(model=s.ai_model, api_key=s.ai_api_key or None)
 
 
+def summarizer_for(provider: str):
+    """The rolling summary is written by Claude, so it is off (None) while the chat runs on any other provider."""
+    from src.agent.memory import haiku_summarizer
+    return haiku_summarizer if provider == "anthropic" else None
+
+
 def is_duplicate_approval_reply(res, bridge) -> bool:
     """True when a Telegram-origin 'awaiting approval' reply repeats the card the bridge already sent."""
     return bridge is not None and getattr(res, "error", None) == "awaiting approval"
@@ -303,8 +309,7 @@ def main() -> None:
     approvals = ApprovalManager()
     router = ModelRouter(ai_client)
     executor = AgentExecutor(ai_client=router, database=database, approvals=approvals)
-    from src.agent.memory import haiku_summarizer
-    executor.memory.summarizer = haiku_summarizer
+    executor.memory.summarizer = summarizer_for(router.provider)
     tg_bridge = [None]
     approvals.add_listener(make_approval_listener(tg_bridge))
     executor.on_resume_complete = lambda res, origin: on_resume_complete(res, origin, tg_bridge[0])
@@ -401,6 +406,7 @@ def main() -> None:
         """Hot-reload the AI provider, model and API key at runtime."""
         apply_ai_config(ai_client, cfg)
         router.configure(cfg.get("provider"))
+        executor.memory.summarizer = summarizer_for(router.provider)
 
     def _on_hud_command(cmd_text: str):
         clean_cmd = cmd_text.strip()

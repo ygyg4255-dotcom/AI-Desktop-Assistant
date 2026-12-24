@@ -108,7 +108,7 @@ class ConversationMemory:
             messages = self._read_messages()
             messages.append({"role": role, "content": content})
             overflow = messages[:-self._max_messages]
-            if overflow:
+            if overflow and self.summarizer is not None:  # not kept for later: a local model's chat must stay local
                 self._pending = (self._pending + overflow)[-_MAX_PENDING:]
             self._write_messages(messages)
             start = (

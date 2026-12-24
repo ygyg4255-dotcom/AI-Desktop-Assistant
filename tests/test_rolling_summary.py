@@ -70,3 +70,21 @@ def test_summary_in_payload_but_system_prompt_untouched(tmp_path, monkeypatch):
     assert "SUMMARY-MARK" not in str(payload["system"])
     assert payload["system"] == base_system
     assert "SUMMARY-MARK" in payload["messages"][0]["content"]
+
+
+def test_chat_without_a_summarizer_is_never_kept_for_a_later_one(tmp_path):
+    """A local model's chat must not reach the Claude summarizer, not even after switching back to Claude."""
+    calls = []
+    m = _mem(tmp_path, None)
+    _fill(m, ACTIVE_WINDOW + SUMMARY_BATCH_SIZE * 2)
+    assert m._pending == []
+    m.summarizer = lambda p, t: calls.append(t) or "- s"
+    _fill(m, 1)
+    assert not calls
+
+
+@pytest.mark.parametrize("provider,on", [("anthropic", True), ("ollama", False), ("custom", False), ("openai", False)])
+def test_claude_summarizer_runs_only_for_claude_chats(provider, on):
+    import main
+    from src.agent.memory import haiku_summarizer
+    assert main.summarizer_for(provider) is (haiku_summarizer if on else None)

@@ -491,18 +491,17 @@ def test_unusable_fallback_provider_is_ignored(router, wire, extra):
     assert len(wire.sent) == 1
 
 
-def test_over_budget_allows_only_cheaper_or_local_fallback(router, wire):
-    over = {**ROUTED, "ALTRON_DAILY_BUDGET_USD": "1"}
+@pytest.mark.parametrize("cap", ["1", "one dollar"])  # over the cap, or a cap that cannot be read
+def test_over_budget_allows_only_a_local_fallback(router, wire, cap):
+    from src.services.usage_tracker import BudgetError
+    over = {**ROUTED, "ALTRON_DAILY_BUDGET_USD": cap}
     r = router(**over, AI_FALLBACK_PROVIDER="openai", OPENAI_API_KEY="sk-o", OPENAI_MODEL="gpt-t")
     _overspend()
-    wire.fail.update({"claude-sonnet-t": _http(529)})
-    assert _ask(r) == "claude-haiku-t"  # cheaper: allowed
-    wire.sent.clear()
-    wire.fail = {"claude-haiku-t": _http(529)}
-    with pytest.raises(ConnectionError):
-        _ask(r, "claude-haiku-t")  # neither the dearer model nor a paid provider
-    assert wire.models == ["claude-haiku-t"]
-    assert _ask(router(**over, AI_FALLBACK_PROVIDER="ollama", OLLAMA_MODEL="llama-t"), "claude-haiku-t") == "llama-t"
+    with pytest.raises(BudgetError):
+        _ask(r)
+    assert not wire.sent  # no paid model at all, not even the cheaper one
+    assert _ask(router(**over, AI_FALLBACK_PROVIDER="ollama", OLLAMA_MODEL="llama-t")) == "llama-t"
+    assert wire.models == ["llama-t"]
 
 
 def test_when_every_fallback_fails_the_first_error_is_raised(router, wire, caplog):
@@ -574,12 +573,14 @@ def test_executor_turn_survives_an_overloaded_model(agent, wire):
     assert resp.success and models == ["claude-haiku-t", "claude-sonnet-t"]
 
 
-def test_executor_over_budget_is_not_moved_to_the_dearer_model(agent, wire):
-    ex = agent(**ROUTED, ALTRON_DAILY_BUDGET_USD="1")
+def test_executor_over_budget_uses_the_local_backup_or_says_why(agent, wire):
+    over = {**ROUTED, "ALTRON_DAILY_BUDGET_USD": "1"}
+    ex = agent(**over)
     _overspend()
-    wire.fail["claude-haiku-t"] = _http(529)
     resp, models = _turn(ex, wire, "tell me a joke")
-    assert not resp.success and models == ["claude-haiku-t"]
+    assert not resp.success and models == [] and "spending limit" in resp.content
+    resp, models = _turn(agent(**over, AI_FALLBACK_PROVIDER="ollama", OLLAMA_MODEL="llama-t"), wire, "tell me a joke")
+    assert resp.success and models == ["llama-t"]
 
 
 def test_executor_never_sends_a_local_turn_to_the_cloud(agent, wire):

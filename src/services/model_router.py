@@ -6,7 +6,7 @@ adapter. ``configure()`` re-reads .env, so a HUD save switches provider live. Ev
 attribute is delegated to the Anthropic client, so the executor needs no changes.
 
 ``route()`` names the task and model for a turn. When a request fails because the provider is down or
-overloaded, it is retried on the other Claude model (only with ALTRON_AUTO_ROUTE on and no manual model),
+overloaded (or the daily spending cap refuses it: local backup only), it is retried on the other Claude model (only with ALTRON_AUTO_ROUTE on and no manual model),
 then on AI_FALLBACK_PROVIDER (opt-in, default none). See ``_fallbacks`` for what is never allowed.
 """
 
@@ -137,19 +137,19 @@ class ModelRouter:
                 self._on_primary, self._chat_streak = False, 0
         return self._on_primary
 
-    def _fallbacks(self, payload, err: OSError) -> List[tuple]:
+    def _fallbacks(self, payload, err: Exception) -> List[tuple]:
         """(client, model) to try after ``err``, in order: same company first, then the named provider."""
         http = _HTTP_RE.match(str(err))
         if http and int(http[1]) not in RETRYABLE_HTTP:
             return []  # bad key or bad request: another provider would only hide it
-        over_budget = bool(usage_tracker.budget_notice())
+        over_budget = bool(usage_tracker.budget_notice())  # every paid model is refused then, only a local one can answer
         out: List[tuple] = []
         pair = self._claude_pair()
-        if pair and (http or "Stream error" in str(err)):  # Anthropic answered, so its other model may work
+        if pair and not over_budget and (http or "Stream error" in str(err)):  # Anthropic answered, so its other model may work
             primary, fast = pair
             used = payload.get("model") or self.active_model
             other = primary if used == fast else fast
-            if other != used and not (over_budget and other == primary):
+            if other != used:
                 out.append((self._anthropic, other))
         if self._fallback and (not over_budget or _is_local(self._fallback)):
             out.append((self._fallback, self._fallback._model))
@@ -160,14 +160,14 @@ class ModelRouter:
         self._cancelled = False
         try:
             return getattr(self._client(), method)(payload, **kw)
-        except OSError as err:  # both clients raise ConnectionError/timeouts; a user cancel is a RuntimeError
+        except (OSError, usage_tracker.BudgetError) as err:  # outage or spending cap; a user cancel is another RuntimeError
             for client, model in self._fallbacks(payload, err):
                 if self._cancelled or spoken:  # text already delivered must not be answered twice
                     break
                 logger.warning("AI request failed (%s); falling back to %s", type(err).__name__, model)
                 try:
                     return getattr(client, method)({**payload, "model": model}, **kw)
-                except (OSError, ValueError) as fb_err:
+                except (OSError, ValueError, usage_tracker.BudgetError) as fb_err:
                     logger.warning("Fallback to %s failed too (%s)", model, type(fb_err).__name__)
             raise
 

@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import psutil
 import pytest
 
-from src.agent import tools as T
+from src.agent import tools as T, verifiers
 from src.services import browser_service as bs
 from tests.test_browser_cdp import env  # noqa: F401  (fixture)
 
@@ -84,6 +84,47 @@ def test_move_into_existing_folder_verified(tmp_path):
     (tmp_path / "s.txt").write_text("d")
     (tmp_path / "dir").mkdir()
     assert T.handle_file_move({"source": "s.txt", "destination": "dir"}, approved=True).success
+
+
+def _move_and_verify(monkeypatch, tmp_path, source, destination):
+    monkeypatch.setattr(verifiers, "resolve_user_path", lambda p: tmp_path / p)
+    args = {"source": source, "destination": destination}
+    r = T.handle_file_move(args, approved=True)
+    return r, verifiers.verify_result("file_move", args, r) if r.success else r.error
+
+
+@pytest.mark.parametrize("source,destination,lands", [
+    ("Old", "New", "New"), ("Old", "old", "old"), ("Old", "Box", "Box/Old"), ("Old", "made/New", "made/New"),
+    ("s.txt", "S.txt", "S.txt"), ("s.txt", "Box", "Box/s.txt"),
+])
+@pytest.mark.parametrize("other_drive", [False, True])
+def test_rename_or_move_is_verified_where_it_lands(tmp_path, monkeypatch, source, destination, lands, other_drive):
+    (tmp_path / "Old").mkdir()
+    (tmp_path / "Old" / "f.txt").write_text("d")
+    (tmp_path / "Box").mkdir()
+    (tmp_path / "s.txt").write_text("d")
+    if other_drive:
+        if source.lower() == destination.lower():
+            pytest.skip("a case-only rename stays on its drive")
+
+        def exdev(a, b, **k):
+            raise OSError(18, "other drive")
+        monkeypatch.setattr(T.files.shutil.os, "rename", exdev)
+    r, problem = _move_and_verify(monkeypatch, tmp_path, source, destination)
+    assert r.success and problem is None
+    target = tmp_path / lands
+    assert target.name in [p.name for p in target.parent.iterdir()]  # the exact case is on disk
+
+
+def test_folder_move_that_did_nothing_still_fails(tmp_path, monkeypatch):
+    (tmp_path / "Old").mkdir()
+    (tmp_path / "Box").mkdir()
+    monkeypatch.setattr(T.files.shutil, "move", lambda a, b: None)
+    for destination in ("New", "Box"):
+        r, problem = _move_and_verify(monkeypatch, tmp_path, "Old", destination)
+        assert not r.success and "not verified" in problem
+        args = {"source": "Old", "destination": destination}  # the second check on its own must not pass it either
+        assert verifiers.verify_result("file_move", args, T.ToolResult(True, {"final_path": str(tmp_path / destination)}))
 
 
 def test_copy_missing_destination_fails(tmp_path, monkeypatch):

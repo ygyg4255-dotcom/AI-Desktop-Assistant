@@ -4,6 +4,13 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Fixed (2026-12-24: v1.0.0-hardened audit, blocking items)
+- Renaming a folder is no longer reported as a failed move.
+- Over the daily budget, a local `AI_FALLBACK_PROVIDER` answers instead of the turn failing; no paid model is tried.
+- With a provider other than Anthropic, old chat text is no longer sent to Claude for the rolling summary (so there is no summary then).
+- A request that reaches the step limit or is cancelled says it is unfinished and lists what was done, instead of "completed".
+- The approval text for a file move or copy says when it replaces an existing file.
+
 ### Security and reliability (2026-12-23: audit 4, H3/M1/M4/M5/L5)
 - A second Ultron now exits at once (named Windows mutex) instead of competing for the HUD port, Alt+R and Telegram polling.
 - `.env` is written atomically. If it exists but cannot be read, approvals and PIN-gated settings are refused until it is

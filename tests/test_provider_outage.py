@@ -111,6 +111,32 @@ def test_failure_after_a_tool_ran_reports_what_was_done(ex):
     assert ex.ran == [{"app_name": "x"}] and get_hud_status()["phase"] == "idle"
 
 
+@pytest.mark.parametrize("request_text,says", [("keep closing x", "limit of 3 steps"), ("أغلق كل شيء", "لعدد الخطوات (3)")])
+def test_step_limit_is_reported_as_unfinished(ex, request_text, says):
+    ex._max_iterations = 3
+    ex._ai_client.make_tool_request.return_value = tool_use("app_close", {"app_name": "x"})
+    resp = ex._process_sync(request_text)
+    assert resp.success is False and resp.error == "step_limit" and len(ex.ran) == 3
+    assert says in resp.content and "✅" not in resp.content and resp.content.count("app_close ok") == 1
+    assert get_hud_status()["phase"] == "idle" and roles(ex) == ["user", "assistant"]
+
+
+def test_answer_on_the_last_allowed_step_is_a_normal_reply(ex):
+    ex._max_iterations = 2
+    ex._ai_client.make_tool_request.side_effect = [tool_use("app_close", {"app_name": "x"}), text("Closed x.")]
+    resp = ex._process_sync("close x then tell me")
+    assert resp.success and resp.content == "Closed x."
+
+
+def test_cancelled_turn_is_not_reported_as_done(ex):
+    def cancel_then_reply(*a, **k):
+        ex._cancel_flag = True
+        return text("partial")
+    ex._ai_client.make_tool_request.side_effect = cancel_then_reply
+    resp = ex._process_sync("write a long story")
+    assert resp.success is False and resp.error == "cancelled" and "✅" not in resp.content
+
+
 @pytest.mark.parametrize("bad", [
     None, [], "oops", 42, {"content": "just text"}, {"content": [1, 2]}, {"content": None, "x": 1},
     {}, {"content": []}, {"content": [{"type": "text", "text": ""}]},

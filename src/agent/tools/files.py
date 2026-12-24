@@ -347,6 +347,17 @@ def handle_file_copy(params: Dict[str, Any], approved: bool = False) -> ToolResu
         return ToolResult(success=False, output=None, error=str(e))
 
 
+def replaces_file(source: str, destination: str, copy: bool = False) -> bool:
+    """True when this move or copy would overwrite an existing file for good (shown on the approval card)."""
+    try:
+        src, dst = resolve_user_path(source), resolve_user_path(destination)  # refuses network paths before touching them
+        if copy and dst.is_dir():  # a move into a folder that already has this name fails instead
+            dst = dst / src.name
+        return dst.is_file() and not (src.exists() and dst.samefile(src))
+    except (OSError, ValueError):
+        return False
+
+
 def handle_file_move(params: Dict[str, Any], approved: bool = False) -> ToolResult:
     """Handle file or directory move/rename - requires permission."""
     src_str = params.get("source", "")
@@ -365,6 +376,7 @@ def handle_file_move(params: Dict[str, Any], approved: bool = False) -> ToolResu
             requires_permission=True,
             is_dangerous=True,
             permission_message=f"Move/rename: {src_str} -> {dst_str}"
+                               + (" (replaces the existing file)" if replaces_file(src_str, dst_str) else "")
         )
 
     if not src.exists():
@@ -372,15 +384,16 @@ def handle_file_move(params: Dict[str, Any], approved: bool = False) -> ToolResu
 
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
+        # Decided before the move (into an existing folder, or a rename): afterwards a renamed folder is itself a folder.
+        final = dst / src.name if dst.is_dir() and not dst.samefile(src) else dst
         shutil.move(str(src), str(dst))
-        final = dst / src.name if dst.is_dir() else dst  # shutil.move drops into an existing folder
         if not final.exists():
             return ToolResult(success=False, output=None, error=f"Move not verified: {final} does not exist")
         if src.exists() and src.resolve() != final.resolve():
             return ToolResult(success=False, output=None, error=f"Move not verified: {src} still exists")
         return ToolResult(
             success=True,
-            output={"source": str(src), "destination": str(dst), "message": "Moved successfully"}
+            output={"source": str(src), "destination": str(dst), "final_path": str(final), "message": "Moved successfully"}
         )
     except Exception as e:
         return ToolResult(success=False, output=None, error=str(e))

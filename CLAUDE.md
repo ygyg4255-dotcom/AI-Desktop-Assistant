@@ -172,15 +172,18 @@ In `ModelRouter`, per request, only for an outage (connection error, stream erro
    Read by `configure()`: at startup and on a HUD save. A saved key alone never enables it.
 
 Keep these guards: never from a local (loopback) model to a cloud provider; never on a bad key or bad request; never after a cancel
-(`AgentExecutor.cancel()` forwards to the router) or once reply text has streamed; over `ALTRON_DAILY_BUDGET_USD` only the cheaper
-Claude model or a local provider. If every fallback fails, the first error is raised.
+(`AgentExecutor.cancel()` forwards to the router) or once reply text has streamed; over `ALTRON_DAILY_BUDGET_USD` (`BudgetError`, which the
+router also catches) only a local provider. If every fallback fails, the first error is raised.
+
+The rolling conversation summary is written by Claude, so `main.summarizer_for()` turns it off (`memory.summarizer = None`, nothing is
+queued) while any other provider is active. Call it again after every `router.configure()`.
 
 ## Prompt constraint
 `prompts/system_prompt.txt` must stay under **6900 characters** (a test enforces it; the cap covers that file only, the embedded `AgentExecutor.SYSTEM_PROMPT` is ~9,395 chars). Trim wording
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **2796 passed** (full suite, run 2026-12-23) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **2993 passed, 2 skipped** (full suite, run 2026-12-24) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

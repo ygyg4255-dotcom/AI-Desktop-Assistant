@@ -293,6 +293,13 @@ def plain_error(error: Any) -> str:
     return re.sub(r"^[A-Za-z]+-[A-Za-z]+ : ", "", text.strip())
 
 
+def _replaces_note(args: Dict[str, Any], copy: bool, arabic: bool) -> str:
+    from src.agent.tools.files import replaces_file  # lazy: the tool package is heavy and not needed to import approvals
+    if not replaces_file(str(args.get("source") or ""), str(args.get("destination") or ""), copy):
+        return ""
+    return " (سيستبدل الملف الموجود)" if arabic else " (replaces the existing file)"
+
+
 def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") -> str:
     """Plain-language one-line description of a gated call (no raw args or code, secrets redacted)."""
     args = args or {}
@@ -305,9 +312,9 @@ def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") ->
     if tool_name == "file_write":
         return f"Write to `{name}`{loc}"
     if tool_name == "file_move":
-        return f"Move `{name}`{loc} to {dest_parent or dest_name}"
+        return f"Move `{name}`{loc} to {dest_parent or dest_name}{_replaces_note(args, False, False)}"
     if tool_name == "file_copy":
-        return f"Copy `{name}`{loc} to {dest_parent or dest_name}"
+        return f"Copy `{name}`{loc} to {dest_parent or dest_name}{_replaces_note(args, True, False)}"
     if tool_name == "power_control":
         return {"shutdown": "Shut down the PC", "restart": "Restart the PC", "sleep": "Put the PC to sleep",
                 "lock": "Lock the PC", "cancel_shutdown": "Cancel the scheduled shutdown"
@@ -355,9 +362,9 @@ def describe_action_ar(tool_name: str, args: Dict[str, Any], fallback: str = "")
     if tool_name == "file_write":
         return f"الكتابة في الملف {name}{loc}"
     if tool_name == "file_move":
-        return f"نقل {name}{loc} إلى {dest}"
+        return f"نقل {name}{loc} إلى {dest}{_replaces_note(args, False, True)}"
     if tool_name == "file_copy":
-        return f"نسخ {name}{loc} إلى {dest}"
+        return f"نسخ {name}{loc} إلى {dest}{_replaces_note(args, True, True)}"
     if tool_name == "power_control":
         return {"shutdown": "إيقاف تشغيل الجهاز", "restart": "إعادة تشغيل الجهاز", "sleep": "وضع الجهاز في السكون",
                 "lock": "قفل الجهاز", "cancel_shutdown": "إلغاء إيقاف التشغيل المجدول"

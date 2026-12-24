@@ -3,8 +3,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 from src.agent import tools
-from src.agent.approvals import ApprovalManager, describe_action
+from src.agent.approvals import ApprovalManager, describe_action, describe_action_ar, pin_prompt_ar
 from src.agent.permissions import PermissionGate
 from src.services.telegram_service import TelegramApprovalBridge
 
@@ -19,6 +21,29 @@ def test_describe_action_plain_language():
     fb = describe_action("terminal_execute", {"command": "x" * 200})
     assert fb.startswith("Command: ") and len(fb) < 320  # L-4: the real command, capped at 300
     assert describe_action("claude_code_run", {"prompt": "build a todo app"}).startswith("Coding task: build")
+
+
+@pytest.mark.parametrize("tool,destination,warns", [
+    ("file_move", "old.txt", True), ("file_copy", "old.txt", True), ("file_copy", "Box", True),
+    ("file_move", "fresh.txt", False), ("file_copy", "fresh.txt", False), ("file_move", "NEW.txt", False),
+    ("file_move", "Box", False),  # Windows refuses this move, nothing is replaced
+])
+def test_every_approval_text_says_when_a_file_is_replaced(tmp_path, tool, destination, warns):
+    (tmp_path / "Box").mkdir()
+    for name in ("new.txt", "old.txt", "Box/new.txt"):
+        (tmp_path / name).write_text(name)
+    args = {"source": str(tmp_path / "new.txt"), "destination": str(tmp_path / destination)}
+    assert ("replaces the existing file" in describe_action(tool, args)) is warns
+    assert ("سيستبدل الملف الموجود" in describe_action_ar(tool, args)) is warns
+    assert ("سيستبدل الملف الموجود" in pin_prompt_ar(tool, args)) is warns
+    if tool == "file_move":
+        assert ("replaces the existing file" in tools.handle_file_move(args).permission_message) is warns
+
+
+def test_approval_text_never_touches_a_network_path(monkeypatch):
+    monkeypatch.setattr(Path, "is_file", lambda self: pytest.fail("a UNC path was opened"))
+    monkeypatch.setattr(Path, "is_dir", lambda self: pytest.fail("a UNC path was opened"))
+    assert "replaces" not in describe_action("file_move", {"source": "a.txt", "destination": r"\\evil\share\a.txt"})
 
 
 def _req(tool, args):

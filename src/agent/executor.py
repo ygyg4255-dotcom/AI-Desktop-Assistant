@@ -1713,6 +1713,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         last_tool_result: Optional[ToolResult] = None
         streamed_speech = False
 
+        answered = False
         while iteration < self._max_iterations and not self._cancel_flag:
             iteration += 1
             self._state = AgentState.THINKING
@@ -1918,6 +1919,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                             final_content
                         )
 
+                answered = True
                 break
 
             parallel = self._run_safe_batch(tool_uses)
@@ -2057,6 +2059,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                         success=True
                     )
 
+        if not answered:  # step limit or cancel: the model never gave a final reply
+            return self._unfinished_response(user_message, tools_used, tool_outcomes)
+
         if tools_used:
             final_content = clean_tool_confirmation(
                 final_content or self._silent_reply(user_message),
@@ -2116,17 +2121,37 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         content = describe_provider_error(err, arabic)
         if tool_outcomes:
             content += (" (تم قبل التعطل: " if arabic else " (Done before the failure: ") + ", ".join(tool_outcomes) + ")"
+        return self._end_failed_turn(content, f"ai_request_failed: {type(err).__name__}",
+                                     f"AI request failed: {type(err).__name__}", tools_used, tool_outcomes)
+
+    def _unfinished_response(self, user_message: str, tools_used: List[str], tool_outcomes: List[str]) -> AgentResponse:
+        """End a turn that was cancelled or used up its steps: say so, with what was done until then."""
+        arabic = _is_arabic(user_message)
+        if self._cancel_flag:
+            error, content = "cancelled", "أُلغي الطلب قبل أن يكتمل." if arabic else "Cancelled before it was finished."
+        else:
+            n = self._max_iterations
+            error, content = "step_limit", (f"توقفت قبل إكمال الطلب: وصلت إلى الحد الأقصى لعدد الخطوات ({n})." if arabic
+                                            else f"I stopped before finishing: this request reached the limit of {n} steps.")
+        logger.warning("Turn %s ended unfinished: %s", self._turn_id, error)
+        done = self._silent_reply(user_message) or ", ".join(dict.fromkeys(tool_outcomes))
+        if done:
+            content += ("\nما تم حتى الآن: " if arabic else "\nSo far: ") + done
+        return self._end_failed_turn(content, error, f"Turn ended unfinished: {error}", tools_used, tool_outcomes)
+
+    def _end_failed_turn(self, content: str, error: str, log_entry: str,
+                         tools_used: List[str], tool_outcomes: List[str]) -> AgentResponse:
+        """Store ``content`` as the reply of a turn that did not succeed."""
         self._messages.append(Message(role="assistant", content=content, timestamp=time.time()))
         self._remember("assistant", content, tool_outcomes)
         if self._database and self._conversation_id:
             try:
                 self._database.add_message(self._conversation_id, "assistant", content)
             except Exception:
-                logger.debug("Could not store the AI-failure reply", exc_info=True)
-        update_hud_status(phase="idle", log_entry=f"AI request failed: {type(err).__name__}")
+                logger.debug("Could not store the failed turn's reply", exc_info=True)
+        update_hud_status(phase="idle", log_entry=log_entry)
         self._state = AgentState.IDLE
-        return AgentResponse(content=content, steps=self._steps, tools_used=tools_used, success=False,
-                             error=f"ai_request_failed: {type(err).__name__}")
+        return AgentResponse(content=content, steps=self._steps, tools_used=tools_used, success=False, error=error)
 
     def _make_tool_request(self, payload: Dict[str, Any], max_attempts: int = 3, backoff: float = 1.5,
                            on_text: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:

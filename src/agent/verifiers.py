@@ -45,7 +45,8 @@ def _file_write(inp: Dict[str, Any], res: ToolResult) -> Optional[str]:
 
 def _file_move(inp: Dict[str, Any], res: ToolResult) -> Optional[str]:
     src, dst = resolve_user_path(inp.get("source", "")), resolve_user_path(inp.get("destination", ""))
-    final = dst / src.name if dst.is_dir() else dst
+    told = res.output.get("final_path") if isinstance(res.output, dict) else None
+    final = Path(told) if told else (dst / src.name if dst.is_dir() else dst)
     if final == src:
         return None
     if not final.exists():
