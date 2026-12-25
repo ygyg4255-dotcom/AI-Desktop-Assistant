@@ -19,7 +19,12 @@ recorded speech (STT only) to Groq Whisper.
   `src/ui/` also holds `hud_popup.py` (embedded WebView2 HUD popup, `main.py --hud-popup`; hidden from taskbar/Alt+Tab, dismissed by outside click) and `island_panel.py` (island-side popup launcher/toggle). There is no external-browser HUD launcher; the legacy PySide6 capsule UI was removed.
 - `ui_server.py`: Flask HUD server on `127.0.0.1:5000` (falls back to 5001), serving `ui/`
   and the JSON API (`/status`, `/config`, `/test_config`, `/command`, `/clear_logs`,
-  `/approvals`, `/approve`, `/reveal`). Flask is required: there is no `http.server` fallback.
+  `/approvals`, `/approve`, `/reveal`, `/history` (archive tabs), `/level` (mic loudness, a number only), `/listen` (mic button = Alt+R)). Flask is required: there is no `http.server` fallback.
+- `ui/`: `core.js` is the 3D core (sphere, emblem, 5 orbital rings, waveform): one scene, two renderers with the same primitives, WebGL and a
+  2D canvas used when WebGL is missing, software-only or lost. 30 FPS idle, up to 60 active, still with reduced motion, 0 while hidden.
+  WebView2 keeps `document.hidden` false while its window is hidden, so `hud_popup.tell_page()` sets `window.ultronHidden`: keep that call on every
+  show/hide path. Metrics without a sensor are `None` and shown as "--", never estimated (weather and GPU temperature have no source;
+  CPU temperature is the ACPI thermal zone). The attach and image buttons are disabled: `/command` is text only.
 - `src/agent/`: `executor.py` (agent loop), `tools/` (tool package, see below),
   `permissions.py` (tiers), `approvals.py` (out-of-band approvals), `memory.py`
   (conversation memory), `history.py` (reference-only cross-session history),
@@ -117,7 +122,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   `Content-Type: application/json`. Config values cannot contain line breaks. The only
   other host is `api.groq.com`, hard-coded in `groq_stt.py` and used solely for audio
   transcription (never chat, never configurable). Audio is uploaded only after local Whisper hears something close to the wake
-  word (`wake_gate.sounds_like_wake_word`), after Alt+R / a bare "Ultron", or with `ALTRON_REQUIRE_WAKE_WORD=false`. No local model: nothing else is uploaded.
+  word (`wake_gate.sounds_like_wake_word`), after Alt+R / the HUD mic button (`/listen`) / a bare "Ultron", or with `ALTRON_REQUIRE_WAKE_WORD=false`. No local model: nothing else is uploaded.
 - **S3 approval cannot be forged:** `Tool.run` strips every `_`-prefixed key from model input.
   Approval arrives only as the executor's `approved=` kwarg.
 - **S4 tiers:** SAFE (auto), CONDITIONAL (per-call `needs_approval_*` check, no blanket
@@ -183,7 +188,7 @@ queued) while any other provider is active. Call it again after every `router.co
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **2993 passed, 2 skipped** (full suite, run 2026-12-24) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **3009 passed, 2 skipped** (full suite, run 2026-12-25) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

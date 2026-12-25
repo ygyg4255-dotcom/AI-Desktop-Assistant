@@ -64,9 +64,25 @@ class _PageApi:
         self._api.dismiss()
 
 
+def tell_page(api: _Api, hidden: bool) -> None:
+    """WebView2 never notices that its window was hidden (document.hidden stays false), so the page would keep
+    animating. BeginInvoke only queues the script: safe from any thread, the GUI thread included."""
+    script = f"window.ultronHidden = {str(hidden).lower()}; document.dispatchEvent(new Event('visibilitychange'));"
+    try:
+        from System import Action
+        form = api.window.native
+
+        def run():
+            form.browser.webview.CoreWebView2.ExecuteScriptAsync(script)
+        form.BeginInvoke(Action(run))
+    except Exception as err:  # only costs the animation pause
+        logger.debug("Could not tell the page it is %s: %s", "hidden" if hidden else "shown", err)
+
+
 def hide(api: _Api) -> None:
     api.visible = False  # stops the outside-click watcher
     api.window.hide()
+    tell_page(api, hidden=True)
     print(json.dumps({"event": "hidden"}), flush=True)
 
 
@@ -214,10 +230,12 @@ def _serve(api: _Api) -> None:
             if msg["cmd"] == "show":
                 _place(api, int(msg["x"]), int(msg["y"]), int(msg["w"]), int(msg["h"]),
                        msg.get("island_rect"), int(msg.get("island_hwnd") or 0))
+                tell_page(api, hidden=False)
                 print(json.dumps({"event": "shown"}), flush=True)
             elif msg["cmd"] == "hide":
                 api.visible = False
                 api.window.hide()
+                tell_page(api, hidden=True)
             elif msg["cmd"] == "quit":
                 api.quitting = True
                 break

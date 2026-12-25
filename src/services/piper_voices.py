@@ -14,11 +14,13 @@ from pathlib import Path
 
 from src.config.log import get_logger
 from src.config.paths import get_runtime_dir
+from src.config.settings import get_config_value
 
 logger = get_logger(__name__)
 
 EN_VOICE = "en_US-joe-medium"
 AR_VOICE = "ar_JO-kareem-medium"
+EDGE_VOICES = {"en": "en-US-ChristopherNeural", "ar": "ar-SA-HamedNeural"}  # used when Piper has no model
 DEFAULT_LENGTH_SCALE = 1.06  # slightly slower than neutral: deliberate, authoritative delivery
 MIN_LENGTH_SCALE, MAX_LENGTH_SCALE = 0.5, 2.0
 
@@ -42,6 +44,13 @@ def resolve_model_path(lang: str, explicit: str = "") -> str:
         return ""
     default = default_model_file(lang)
     return str(default) if default.is_file() else ""
+
+
+def voice_label(lang: str) -> str:
+    """Name of the voice that speaks ``lang`` right now, for the HUD."""
+    key = "PIPER_MODEL_PATH_AR" if lang == "ar" else "PIPER_MODEL_PATH"
+    path = resolve_model_path(lang, get_config_value(key) or "")
+    return Path(path).stem if path else EDGE_VOICES[lang]
 
 
 def parse_length_scale(value) -> float:

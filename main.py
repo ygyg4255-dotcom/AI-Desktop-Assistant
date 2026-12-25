@@ -635,6 +635,7 @@ def main() -> None:
 
     set_settings_hook("telegram", _reload_telegram)
     set_settings_hook("microphone", _reload_microphone)
+    set_settings_hook("listen", _on_hotkey)  # HUD mic button = Alt+R
 
     threading.Thread(target=sweep_ephemeral_messages, name="UltronEphemeralSweep", daemon=True).start()
     tg_thread = threading.Thread(target=_run_telegram, name="UltronTelegramThread", daemon=True)

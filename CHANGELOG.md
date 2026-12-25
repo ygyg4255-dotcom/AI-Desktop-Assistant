@@ -4,6 +4,20 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Changed (2026-12-25: HUD rebuilt around a 3D core)
+- The HUD has a new layout and a rotating 3D core with orbital rings (WebGL, or a 2D canvas when WebGL is not available). The popup window,
+  the island and Alt+R work as before.
+- New: GPU load, network speed, temperature, response time, voice in use, notifications, scheduled tasks, and conversation search with
+  Today / This Week / Archive tabs. The mic button does the same as Alt+R.
+
+### Fixed (2026-12-25)
+- The CPU gauge always showed 0%.
+- "CPU Temp" was the clock speed divided by 100. It is now the temperature Windows reports, or "--".
+- Every chat message showed the current time instead of its own, and the voice name was fixed text.
+- The HUD kept animating while its window was hidden.
+- The approval card stayed on screen after you approved or denied the last request.
+- The first notification after opening the HUD was never shown.
+
 ### Fixed (2026-12-24: v1.0.0-hardened audit, blocking items)
 - Renaming a folder is no longer reported as a failed move.
 - Over the daily budget, a local `AI_FALLBACK_PROVIDER` answers instead of the turn failing; no paid model is tried.
