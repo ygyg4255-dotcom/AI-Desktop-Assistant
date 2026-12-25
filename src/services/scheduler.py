@@ -40,6 +40,12 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks(
   status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','done','cancelled','failed')),
   created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled_tasks(status, run_at);
+CREATE TABLE IF NOT EXISTS battery_alerts(  -- owned by battery_monitor.py
+  threshold_percent INTEGER NOT NULL,
+  direction TEXT NOT NULL CHECK(direction IN ('lte','gte')),
+  repeat INTEGER NOT NULL,
+  armed INTEGER NOT NULL,
+  PRIMARY KEY(threshold_percent, direction));
 """
 
 
@@ -102,7 +108,7 @@ class SchedulerService:
             c.executescript(_SCHEMA)
         self._ready = True
 
-    def _conn(self):
+    def connect(self):
         if not self._ready:
             self._prepare()
         return connect_closing(self._path)  # `with` commits AND closes (no leaked connections)
@@ -115,7 +121,7 @@ class SchedulerService:
         title = redact_secrets(" ".join((title or "").split()))[:MAX_TITLE]
         if kind not in KINDS or not title:
             raise SchedulerError("A task needs a title and kind 'reminder' or 'action'.")
-        with self._lock, self._conn() as c:
+        with self._lock, self.connect() as c:
             if c.execute("SELECT COUNT(*) FROM scheduled_tasks WHERE status='pending'").fetchone()[0] >= MAX_PENDING:
                 raise SchedulerError(f"Too many pending tasks (max {MAX_PENDING}). Cancel one first.")
             cur = c.execute(
@@ -125,7 +131,7 @@ class SchedulerService:
 
     def list_pending(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
         now = self._clock()
-        with self._lock, self._conn() as c:
+        with self._lock, self.connect() as c:
             rows = c.execute("SELECT * FROM scheduled_tasks WHERE status='pending' ORDER BY run_at, id"
                              + (" LIMIT ?" if limit else ""), (limit,) if limit else ()).fetchall()
         out = []
@@ -137,7 +143,7 @@ class SchedulerService:
         return out
 
     def cancel(self, task_id: int) -> bool:
-        with self._lock, self._conn() as c:
+        with self._lock, self.connect() as c:
             return c.execute("UPDATE scheduled_tasks SET status='cancelled' WHERE id=? AND status='pending'",
                              (int(task_id),)).rowcount == 1
 
@@ -162,7 +168,7 @@ class SchedulerService:
 
     # -- firing ----------------------------------------------------------
     def _finish(self, task_id: int, status: str) -> None:
-        with self._lock, self._conn() as c:
+        with self._lock, self.connect() as c:
             c.execute("UPDATE scheduled_tasks SET status=? WHERE id=?", (status, task_id))
 
     def _notify(self, title: str, text: str) -> None:
@@ -176,7 +182,7 @@ class SchedulerService:
     def fire_due(self) -> int:
         """Fire every due pending task; returns how many were handled."""
         now = self._clock()
-        with self._lock, self._conn() as c:
+        with self._lock, self.connect() as c:
             rows = c.execute("SELECT * FROM scheduled_tasks WHERE status='pending' AND run_at<=? ORDER BY run_at, id",
                              (_iso(now),)).fetchall()
             # Claim before running: a crash in the callback never re-fires the task.

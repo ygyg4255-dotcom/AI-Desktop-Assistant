@@ -326,8 +326,9 @@ def main() -> None:
         run_action=lambda name, args, approved: run_scheduled_action(executor.registry, name, args, approved))
     scheduler.start()  # silent: HUD toast + optional Telegram only, never TTS
 
-    battery_monitor = get_battery_monitor()  # its polling thread starts only when an alert is set
+    battery_monitor = get_battery_monitor()
     battery_monitor.notify = lambda text: (push_hud_toast(text), send_telegram_message_async(text))
+    battery_monitor.start()  # resumes the alerts saved before a restart
 
     lockdown = get_lockdown_service()
     lockdown.speak = tts_manager.speak

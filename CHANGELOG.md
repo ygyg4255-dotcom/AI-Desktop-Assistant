@@ -4,6 +4,12 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Changed (2026-12-25: battery alerts)
+- Battery alerts are saved and survive a restart (they were lost silently before). A level crossed while Ultron was off is reported after it starts.
+- `set_battery_alert`, `list_battery_alerts` and `cancel_battery_alert` replace `battery_alert`. An alert can repeat, with one notice per crossing.
+- An alert set when the battery is already past the level waits for the next crossing instead of firing at once.
+- Ultron no longer says a battery alert is active when none is saved: the sentence is replaced with what is really saved.
+
 ### Changed (2026-12-25: HUD rebuilt around a 3D core)
 - The HUD has a new layout and a rotating 3D core with orbital rings (WebGL, or a 2D canvas when WebGL is not available). The popup window,
   the island and Alt+R work as before.
