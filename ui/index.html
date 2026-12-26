@@ -8,181 +8,179 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body class="state-idle">
-  <div class="dashboard-root">
-    <!-- Top Status Header Bar -->
-    <header class="top-header">
-      <div class="header-left">
-        <span class="status-dot"></span>
-        <span class="brand-title">U.L.T.R.O.N</span>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
+    <symbol id="i-brain" viewBox="0 0 24 24"><path d="M12 5a3 3 0 0 0-6 0 3 3 0 0 0-2 5 3 3 0 0 0 1 5 3 3 0 0 0 7 3zM12 5a3 3 0 0 1 6 0 3 3 0 0 1 2 5 3 3 0 0 1-1 5 3 3 0 0 1-7 3z"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0c0 6 2 7 2 8H4c0-1 2-2 2-8zM10 20a2 2 0 0 0 4 0"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l2.8 2.8M16.2 16.2 19 19M19 5l-2.8 2.8M7.8 16.2 5 19"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H10l-5 4v-4H4z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></symbol>
+    <symbol id="i-retry" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H4v13h4"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M4 6h1M4 12h1M4 18h1"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m20 11-8.500 8.500a5 5 0 0 1-7-7L13 4a3.500 3.500 0 0 1 5 5l-8.500 8.500a2 2 0 0 1-3-3L14 7"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.500" cy="9.500" r="1.500"/><path d="m4 18 6-6 4 4 3-3 4 4"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3 3 11l7 3 3 7zM10 14 21 3"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 19a5 5 0 0 1 0-10 6 6 0 0 1 11 2 4 4 0 0 1 0 8z"/></symbol>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M2 4h20L12 22zM7.500 7.500h9L12 15.500z" fill-rule="evenodd"/></symbol>
+  </svg>
+  <div class="hud">
+    <header class="card top-bar">
+      <div class="brand">
+        <svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
+        <div><div class="brand-title">ULTRON</div><div class="brand-sub">Your AI Companion</div></div>
       </div>
-
-      <div class="header-center">
-        <span id="hud-clock" class="clock-time">12:00:00 AM</span>
-        <span class="clock-divider">|</span>
-        <span id="hud-date" class="clock-date">November 17, 2026</span>
+      <div class="top-group">
+        <span id="hud-clock" class="clock-time">--:--:--</span>
+        <span id="hud-date" class="clock-date"></span>
+        <!-- Placeholder: Ultron has no weather or location source yet -->
+        <span class="top-item placeholder" title="No weather or location source is connected"><svg class="i" aria-hidden="true"><use href="#i-cloud"/></svg> --°C</span>
       </div>
-
-      <div class="header-right">
-        <div class="status-pill">
-          <span class="temp-badge">20°C</span>
-          <span class="pill-divider">|</span>
-          <span class="online-badge">Online</span>
-        </div>
-        <div class="battery-pill" id="battery-container">
-          <span class="battery-icon">⚡</span>
-          <span id="battery-value">--%</span>
-        </div>
+      <div class="top-group">
+        <span class="top-item net" title="Network speed right now"><b class="up">↑ <span id="net-up">--</span></b><b class="down">↓ <span id="net-down">--</span></b><small>Mbps</small></span>
+        <span class="top-item" id="battery-container"><span id="battery-value">--%</span></span>
+        <button type="button" id="btn-hide" class="icon-btn" title="Hide (Esc)" aria-label="Hide">✕</button>
       </div>
     </header>
 
-    <!-- 3-Column Dashboard Body -->
-    <main class="dashboard-body">
-      <!-- LEFT COLUMN: GREETING, SYSTEM STATS, AI CONFIGURATION -->
-      <aside class="panel left-panel">
-        <div class="card greeting-card">
-          <h2 id="greeting-title" class="greeting-title">Good Evening Sir</h2>
-          <p class="greeting-subtitle">Welcome! How can I help you today?</p>
+    <aside class="col">
+      <section class="card stats-card">
+        <div class="card-header"><h2><svg class="i" aria-hidden="true"><use href="#i-pulse"/></svg> System Stats</h2><span class="live"><i></i>Live</span></div>
+        <div class="gauges">
+            <div class="gauge g-cpu">
+              <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="17" pathLength="100"/><circle id="cpu-ring" class="fill" cx="20" cy="20" r="17" pathLength="100"/></svg>
+              <span id="cpu-value" class="gauge-val">--</span>
+              <span class="gauge-name">CPU</span>
+              <span id="cpu-detail" class="gauge-detail">--</span>
+            </div>
+            <div class="gauge g-gpu">
+              <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="17" pathLength="100"/><circle id="gpu-ring" class="fill" cx="20" cy="20" r="17" pathLength="100"/></svg>
+              <span id="gpu-value" class="gauge-val">--</span>
+              <span class="gauge-name">GPU</span>
+              <span id="gpu-detail" class="gauge-detail">--</span>
+            </div>
+            <div class="gauge g-ram">
+              <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="17" pathLength="100"/><circle id="ram-ring" class="fill" cx="20" cy="20" r="17" pathLength="100"/></svg>
+              <span id="ram-value" class="gauge-val">--</span>
+              <span class="gauge-name">RAM</span>
+              <span id="ram-detail" class="gauge-detail">--</span>
+            </div>
+            <div class="gauge g-disk">
+              <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="17" pathLength="100"/><circle id="disk-ring" class="fill" cx="20" cy="20" r="17" pathLength="100"/></svg>
+              <span id="disk-value" class="gauge-val">--</span>
+              <span class="gauge-name">SSD</span>
+              <span id="disk-detail" class="gauge-detail">--</span>
+            </div>
         </div>
-
-        <div class="card stats-card">
-          <div class="card-header">
-            <span class="card-tag">SYSTEM STATS</span>
-          </div>
-
-          <div class="stat-row">
-            <div class="stat-label">
-              <span>CPU Usage</span>
-              <span id="cpu-value" class="stat-val">-- %</span>
+        <div class="tiles">
+            <div class="tile s-cpu">
+              <div class="tile-title">CPU Usage</div>
+              <svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"><path id="cpu-area" class="area"/><path id="cpu-spark"/></svg>
             </div>
-            <div class="progress-track">
-              <div id="cpu-bar" class="progress-fill fill-cpu" style="width: 0%"></div>
+            <div class="tile s-ram">
+              <div class="tile-title">RAM Usage</div>
+              <svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"><path id="ram-area" class="area"/><path id="ram-spark"/></svg>
             </div>
-          </div>
-
-          <div class="stat-row">
-            <div class="stat-label">
-              <span>CPU Temp</span>
-              <span id="temp-value" class="stat-val">-- °C</span>
+            <div class="tile s-net">
+              <div class="tile-title">Network</div>
+              <div class="tile-line"><b class="up">↑ <span id="net-up-2">--</span></b><b class="down">↓ <span id="net-down-2">--</span></b></div>
+              <svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"><path id="net-area" class="area"/><path id="net-spark"/></svg>
             </div>
-            <div class="progress-track">
-              <div id="temp-bar" class="progress-fill fill-temp" style="width: 0%"></div>
+            <div class="tile s-temp">
+              <div class="tile-title">Temperatures</div>
+              <div class="tile-line"><span title="ACPI thermal zone reported by Windows">CPU <b id="temp-value">--</b></span><span title="Windows does not report a GPU temperature here">GPU <b>--</b></span></div>
+              <svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"><path id="temp-area" class="area"/><path id="temp-spark"/></svg>
             </div>
-          </div>
-
-          <div class="stat-row">
-            <div class="stat-label">
-              <span>RAM Usage</span>
-              <span id="ram-value" class="stat-val">-- / -- GB</span>
-            </div>
-            <div class="progress-track">
-              <div id="ram-bar" class="progress-fill fill-ram" style="width: 0%"></div>
-            </div>
-          </div>
-
-          <div class="stat-row">
-            <div class="stat-label">
-              <span>Memory / Disk</span>
-              <span id="disk-value" class="stat-val">-- / -- GB</span>
-            </div>
-            <div class="progress-track">
-              <div id="disk-bar" class="progress-fill fill-disk" style="width: 0%"></div>
-            </div>
-          </div>
-
-          <div class="net-status-row">
-            <span class="net-indicator">
-              <span class="net-dot"></span> NET ONLINE
-            </span>
-            <span class="net-speed">Active</span>
-          </div>
-        </div>
-
-        <div class="card config-card" id="card-ai-config" title="Click to configure Claude & Settings">
-          <div class="card-header">
-            <span class="card-tag">AI CONFIGURATION</span>
-            <span class="settings-hint">⚙️</span>
-          </div>
-          <div class="config-row">
-            <span class="cfg-key">AI Engine</span>
-            <span id="display-ai-engine" class="cfg-val">Claude</span>
-          </div>
-          <div class="config-row">
-            <span class="cfg-key">Language</span>
-            <span id="display-ai-lang" class="cfg-val">English</span>
-          </div>
-          <div class="config-row">
-            <span class="cfg-key">Voice</span>
-            <span class="cfg-val">Male (RyanNeural)</span>
-          </div>
-        </div>
-      </aside>
-
-      <!-- CENTER COLUMN: CORE ORB & COMMAND INPUT -->
-      <section class="panel center-panel">
-        <div class="center-core">
-          <div class="radar-rings">
-            <canvas id="core-canvas" width="300" height="300" aria-label="Ultron core"></canvas>
-          </div>
-
-          <h1 class="core-title">U . L . T . R . O . N</h1>
-          <div class="core-status">
-            <span id="core-state-icon" class="state-icon">●</span>
-            <span id="core-status-text" class="state-text">Listening for commands...</span>
-          </div>
-          <div id="svc-strip" class="state-text" style="font-size:11px;opacity:.75;margin-top:6px" aria-live="polite"></div>
-        </div>
-
-        <div class="command-bar-wrapper">
-          <form id="command-form" class="command-bar">
-            <input
-              type="text"
-              id="command-input"
-              class="command-input"
-              placeholder="Type here ..."
-              dir="auto"
-              autocomplete="off"
-            />
-            <div class="command-actions">
-              <button type="button" id="btn-clear-input" class="action-btn" title="Clear input">✕</button>
-              <button type="submit" id="btn-send" class="action-btn send-btn" title="Send command">➤</button>
-            </div>
-          </form>
         </div>
       </section>
 
-      <!-- RIGHT COLUMN: CONVERSATION -->
-      <aside class="panel right-panel">
-        <!-- Pending tool approvals (hidden when there are none) -->
-        <div id="reveal-card" class="card approvals-card" hidden>
-        <div class="card-header"><span class="card-tag" id="reveal-label"></span></div>
-        <div id="reveal-secret" style="padding:8px 12px;font-family:monospace;user-select:all;word-break:break-all"></div>
-      </div>
-      <div id="approvals-card" class="card approvals-card" hidden>
-          <div class="card-header">
-            <span class="card-tag">APPROVAL REQUIRED</span>
-          </div>
-          <div id="approvals-list" class="approvals-list" aria-live="polite"></div>
-        </div>
+      <section class="card config-card" id="card-ai-config" title="Click to configure the AI and system settings">
+        <div class="card-header"><h2><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg> AI Configuration</h2></div>
+        <div class="config-row"><span>AI Engine</span><span id="display-ai-engine" class="cfg-val">-</span></div>
+        <div class="config-row"><span>Language</span><span id="display-ai-lang" class="cfg-val">-</span></div>
+        <div class="config-row"><span>Voice</span><span class="cfg-val"><span id="display-ai-voice">-</span><span class="meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></span></div>
+        <div id="svc-strip" class="services"></div>
+        <div id="ready-line" class="ready" aria-live="polite">Connecting…</div>
+      </section>
+    </aside>
 
-        <div class="card conv-card">
-          <div class="card-header">
-            <span class="card-tag">CONVERSATION</span>
-            <div class="card-actions">
-              <button id="btn-remote-qr" class="header-btn" type="button" title="Control Ultron from your phone">Phone Remote (QR)</button>
-              <button id="btn-memories" class="header-btn" type="button" title="View and edit saved memories">Memories</button>
-              <button id="btn-clear-chat" class="header-btn" type="button" title="Clear conversation logs">Clear</button>
-              <button id="btn-export-chat" class="header-btn" type="button" title="Export conversation as .txt">Export Chat</button>
-            </div>
-          </div>
-          <div id="chat-messages" class="chat-feed">
-            <div class="msg-bubble system">
-              <span class="bubble-sender">[SYSTEM]</span>
-              <span class="bubble-text">Ultron is online. Listening for voice and commands.</span>
-            </div>
-          </div>
-        </div>
-      </aside>
+    <main class="center">
+      <div id="core-stage" class="stage" role="img" aria-label="Ultron core">
+        <canvas id="core-base"></canvas>
+        <canvas id="core-canvas"></canvas>
+        <div class="core-label"><h1>ULTRON</h1><p>THINK · ASSIST · EVOLVE</p></div>
+      </div>
+      <canvas id="wave-canvas" aria-hidden="true"></canvas>
+      <div class="core-status"><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg><span id="core-status-text">Connecting…</span><span class="meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></div>
+      <div class="model-strip"><span>Model: <b id="model-name">-</b></span><span title="Time from your last request to the first answer"><svg class="i" aria-hidden="true"><use href="#i-bolt"/></svg> Response: <b id="response-time">--</b></span></div>
+      <nav class="card modes" aria-label="Quick modes">
+          <button type="button" id="btn-voice" class="mode-btn" title="Listen now, without the wake word (Alt+R)"><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg><span>Voice</span></button>
+          <button type="button" id="btn-vision" class="mode-btn" title="Turn the camera on or off"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg><span>Vision</span></button>
+          <button type="button" id="btn-automation" class="mode-btn" title="Scheduled tasks and reminders"><svg class="i" aria-hidden="true"><use href="#i-bolt"/></svg><span>Automation</span></button>
+          <button type="button" id="btn-memories" class="mode-btn" title="View and edit saved memories"><svg class="i" aria-hidden="true"><use href="#i-brain"/></svg><span>Memories</span></button>
+          <button type="button" id="btn-notifications" class="mode-btn" title="All notifications"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span>Notifications</span></button>
+      </nav>
     </main>
+
+    <aside class="col">
+      <!-- Shown only when there is a secret to reveal or a tool waiting for approval -->
+      <section id="reveal-card" class="card approvals-card" hidden>
+        <div class="card-header"><span class="card-tag" id="reveal-label"></span></div>
+        <div id="reveal-secret" class="reveal-secret"></div>
+      </section>
+      <section id="approvals-card" class="card approvals-card" hidden>
+        <div class="card-header"><span class="card-tag">APPROVAL REQUIRED</span></div>
+        <div id="approvals-list" class="approvals-list" aria-live="polite"></div>
+      </section>
+
+      <section class="card conv-card">
+        <div class="card-header"><h2><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg> Conversation</h2><input type="search" id="chat-search" class="search" placeholder="Search chats…" aria-label="Search chats" dir="auto" autocomplete="off" /></div>
+        <div class="pills" id="chat-range" role="group" aria-label="Which messages to show">
+          <button type="button" data-range="live" aria-pressed="true" title="This session">Live</button>
+          <button type="button" data-range="today" aria-pressed="false">Today</button>
+          <button type="button" data-range="week" aria-pressed="false" title="Last 7 days">This Week</button>
+          <button type="button" data-range="archive" aria-pressed="false" title="Everything saved">Archive</button>
+        </div>
+        <div id="chat-messages" class="chat-feed"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-header"><h2><svg class="i" aria-hidden="true"><use href="#i-bolt"/></svg> Quick Actions</h2></div>
+        <div class="actions">
+            <button type="button" id="btn-retry" class="tile action" title="Put your last message back in the input bar"><svg class="i" aria-hidden="true"><use href="#i-retry"/></svg><span>Retry Last</span></button>
+            <button type="button" id="btn-clear-chat" class="tile action" title="Clear the Live list"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg><span>Clear Chat</span></button>
+            <button type="button" id="btn-copy" class="tile action" title="Copy the latest reply"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy Reply</span></button>
+            <button type="button" id="btn-export-chat" class="tile action" title="Save the Live list as .txt"><svg class="i" aria-hidden="true"><use href="#i-save"/></svg><span>Export</span></button>
+            <button type="button" id="btn-remote-qr" class="tile action" title="Control Ultron from your phone (QR)"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg><span>Phone</span></button>
+            <button type="button" id="btn-settings" class="tile action" title="AI, PIN, Telegram, microphone and permissions"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg><span>Settings</span></button>
+        </div>
+      </section>
+    </aside>
+
+    <section class="card">
+      <div class="card-header"><h2><svg class="i" aria-hidden="true"><use href="#i-list"/></svg> Ongoing Tasks</h2><span id="task-count" class="badge" hidden></span></div>
+      <div id="task-list" class="mini-list"></div>
+    </section>
+
+    <form id="command-form" class="card command-bar">
+      <button type="button" id="btn-mic" class="round-btn" title="Listen now (Alt+R)" aria-label="Listen now"><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg></button>
+      <input type="text" id="command-input" class="command-input" placeholder="Type your message here…" aria-label="Message" dir="auto" autocomplete="off" />
+      <button type="button" id="btn-clear-input" class="icon-btn" title="Clear input" aria-label="Clear input">✕</button>
+      <!-- Placeholders: /command accepts text only -->
+      <button type="button" class="icon-btn" disabled title="Not available yet: Ultron accepts text only here" aria-label="Attach a file"><svg class="i" aria-hidden="true"><use href="#i-clip"/></svg></button>
+      <button type="button" class="icon-btn" disabled title="Not available yet: Ultron accepts text only here" aria-label="Attach an image"><svg class="i" aria-hidden="true"><use href="#i-image"/></svg></button>
+      <button type="submit" id="btn-send" class="round-btn" title="Send" aria-label="Send"><svg class="i" aria-hidden="true"><use href="#i-send"/></svg></button>
+    </form>
+
+    <section class="card">
+      <div class="card-header"><h2><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg> Notifications</h2><span id="notice-count" class="badge" hidden></span></div>
+      <div id="notice-list" class="mini-list"></div>
+    </section>
   </div>
 
   <!-- AI & System Configuration Modal -->
@@ -325,6 +323,17 @@
         <input type="text" id="memory-text" class="form-control" placeholder="Add a memory · أضف ذكرى" maxlength="500" autocomplete="off" />
         <button type="button" id="btn-memory-add" class="btn-primary">ADD · إضافة</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Shared list: scheduled tasks or notifications -->
+  <div id="list-modal" class="modal-backdrop" style="display: none;">
+    <div class="modal-window">
+      <div class="modal-header">
+        <span class="modal-title" id="list-title"></span>
+        <button type="button" id="btn-close-list" class="modal-close-btn" title="Close">✕</button>
+      </div>
+      <div class="modal-body mini-list" id="list-body"></div>
     </div>
   </div>
 

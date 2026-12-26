@@ -64,9 +64,25 @@ class _PageApi:
         self._api.dismiss()
 
 
+def tell_page(api: _Api, hidden: bool) -> None:
+    """WebView2 never notices that its window was hidden (document.hidden stays false), so the page would keep
+    animating. BeginInvoke only queues the script: safe from any thread, the GUI thread included."""
+    script = f"window.ultronHidden = {str(hidden).lower()}; document.dispatchEvent(new Event('visibilitychange'));"
+    try:
+        from System import Action
+        form = api.window.native
+
+        def run():
+            form.browser.webview.CoreWebView2.ExecuteScriptAsync(script)
+        form.BeginInvoke(Action(run))
+    except Exception as err:  # only costs the animation pause
+        logger.debug("Could not tell the page it is %s: %s", "hidden" if hidden else "shown", err)
+
+
 def hide(api: _Api) -> None:
     api.visible = False  # stops the outside-click watcher
     api.window.hide()
+    tell_page(api, hidden=True)
     print(json.dumps({"event": "hidden"}), flush=True)
 
 
@@ -88,7 +104,8 @@ class OutsideClickWatcher:
         self.had_focus = False  # Windows may refuse the foreground to a tool window: only a lost focus counts
 
     def _down(self) -> bool:
-        return any(self.u.GetAsyncKeyState(vk) & 0x8000 for vk in (VK_LBUTTON, VK_RBUTTON))
+        """Held now (0x8000), or pressed since the last poll (1): a touchpad tap is over before the next one."""
+        return any(self.u.GetAsyncKeyState(vk) & 0x8001 for vk in (VK_LBUTTON, VK_RBUTTON))
 
     def _cursor(self):
         from ctypes import wintypes
@@ -214,10 +231,12 @@ def _serve(api: _Api) -> None:
             if msg["cmd"] == "show":
                 _place(api, int(msg["x"]), int(msg["y"]), int(msg["w"]), int(msg["h"]),
                        msg.get("island_rect"), int(msg.get("island_hwnd") or 0))
+                tell_page(api, hidden=False)
                 print(json.dumps({"event": "shown"}), flush=True)
             elif msg["cmd"] == "hide":
                 api.visible = False
                 api.window.hide()
+                tell_page(api, hidden=True)
             elif msg["cmd"] == "quit":
                 api.quitting = True
                 break

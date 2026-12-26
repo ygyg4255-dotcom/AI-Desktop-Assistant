@@ -4,6 +4,42 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Changed (2026-12-25: island)
+- The island has no eyes any more. At rest it is a slim black bar; expanded it shows a live microphone waveform and a Settings button.
+- Replies, reminders, alerts and approval requests show their full text on the island, which grows downward to fit. A text taller than 90% of
+  the screen scrolls with the mouse wheel. This includes replies to commands sent from Telegram.
+- The island is black with light gray content in every state. The blue, green, amber and red tints are gone, and emoji are gray.
+- A click on the island expands or collapses it (hovering no longer does). A click elsewhere collapses it unless a message is waiting.
+- Only the Settings button opens the HUD. Before, any click on the island did.
+- A message keeps the island expanded until you click it (an alert used to vanish after 2.5 seconds). A new reply replaces the last one, but
+  not an alert or an approval request. An approval also clears when it is answered in the HUD or Telegram.
+
+### Fixed (2026-12-25: island)
+- A pending approval or a failed turn showed as a green "done" on the island. It now shows the question, or that the request failed.
+- A request that failed on an unexpected error left no message at all. Now the chat and the island say so.
+- The island did not show reminders, nor a configuration error found at startup.
+- A quick touchpad tap outside the HUD popup could go unnoticed.
+
+### Changed (2026-12-25: battery alerts)
+- Battery alerts are saved and survive a restart (they were lost silently before). A level crossed while Ultron was off is reported after it starts.
+- `set_battery_alert`, `list_battery_alerts` and `cancel_battery_alert` replace `battery_alert`. An alert can repeat, with one notice per crossing.
+- An alert set when the battery is already past the level waits for the next crossing instead of firing at once.
+- Ultron no longer says a battery alert is active when none is saved: the sentence is replaced with what is really saved.
+
+### Changed (2026-12-25: HUD rebuilt around a 3D core)
+- The HUD has a new layout and a rotating 3D core with orbital rings (WebGL, or a 2D canvas when WebGL is not available). The popup window,
+  the island and Alt+R work as before.
+- New: GPU load, network speed, temperature, response time, voice in use, notifications, scheduled tasks, and conversation search with
+  Today / This Week / Archive tabs. The mic button does the same as Alt+R.
+
+### Fixed (2026-12-25)
+- The CPU gauge always showed 0%.
+- "CPU Temp" was the clock speed divided by 100. It is now the temperature Windows reports, or "--".
+- Every chat message showed the current time instead of its own, and the voice name was fixed text.
+- The HUD kept animating while its window was hidden.
+- The approval card stayed on screen after you approved or denied the last request.
+- The first notification after opening the HUD was never shown.
+
 ### Fixed (2026-12-24: v1.0.0-hardened audit, blocking items)
 - Renaming a folder is no longer reported as a failed move.
 - Over the daily budget, a local `AI_FALLBACK_PROVIDER` answers instead of the turn failing; no paid model is tried.

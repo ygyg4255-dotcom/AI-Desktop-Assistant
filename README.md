@@ -16,7 +16,7 @@
 
 ## Key Features
 
-- **Desktop HUD and Dynamic Island**: a local Flask "radar" HUD (live status, conversation log, system metrics, settings, pending approvals) opens in an embedded WebView2 popup. A floating top-center notch with reactive eyes shows what Ultron is doing (idle, listening, thinking, done, alert, error) and uses no CPU when idle.
+- **Desktop HUD and Dynamic Island**: a local Flask "radar" HUD (live status, conversation log, system metrics, settings, pending approvals) opens in an embedded WebView2 popup. A slim black bar at the top center of the screen grows to show the full text of every reply, alert and approval request until you click it, and uses no CPU when idle. Without a message, click it for a live microphone waveform and the Settings button that opens the HUD.
 - **Security-first architecture**:
   - Tiered permissions: safe tools run, conditional tools are checked per call, dangerous tools always ask. New tools default to dangerous.
   - Out-of-band approvals in the HUD or Telegram, with plain-language previews and an optional PIN (only a PBKDF2 hash is stored). Voice can never approve.
@@ -69,7 +69,7 @@ Open `.env` and set at least `ANTHROPIC_API_KEY`, then start Ultron:
 python main.py
 ```
 
-The HUD server listens on `http://127.0.0.1:5000` (5001 if busy), and the island appears at the top of the screen. Press `Ctrl+C` to stop.
+The HUD server listens on `http://127.0.0.1:5000` (5001 if busy), and the island appears at the top of the screen: click it, then the gear, to open the HUD. Press `Ctrl+C` to stop.
 
 > To let Ultron move desktop icons, right-click the Desktop, choose **View**, and turn off **Auto arrange icons**.
 

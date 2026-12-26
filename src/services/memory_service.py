@@ -1,7 +1,7 @@
 """Full conversation archive (``conversations_archive.jsonl``), read only on demand.
 
 Every completed turn is appended as one JSON line (timestamp, role, text). The archive is never
-injected into prompts; ``search_conversation_archive`` is the only reader. At MAX_ARCHIVE_BYTES the file
+injected into prompts; only ``search_conversation_archive`` and the HUD's ``/history`` read it. At MAX_ARCHIVE_BYTES the file
 becomes ``.jsonl.1``, replacing the previous one, so at most two files of that size exist.
 """
 import json
@@ -65,9 +65,12 @@ def clear(path: Optional[Path] = None) -> bool:
 
 def search(query: str, limit: int = 10, path: Optional[Path] = None) -> List[Dict[str, str]]:
     """Newest-first turns containing every word of ``query`` (case-insensitive)."""
+    return recent(query, limit=limit, path=path) if query.split() else []
+
+
+def recent(query: str = "", since: str = "", limit: int = 50, path: Optional[Path] = None) -> List[Dict[str, str]]:
+    """Newest-first turns from ``since`` ("YYYY-MM-DD", empty = all) on, filtered like ``search`` when ``query`` is given."""
     words = query.lower().split()
-    if not words:
-        return []
     hits: List[Dict[str, str]] = []
     lines: List[str] = []
     with _lock:
@@ -84,6 +87,8 @@ def search(query: str, limit: int = 10, path: Optional[Path] = None) -> List[Dic
             turn = json.loads(raw)
         except ValueError:
             continue
+        if str(turn.get("ts", "")) < since:
+            break  # turns are stored in time order
         text = str(turn.get("text", ""))
         if all(w in text.lower() for w in words):
             hits.append({"ts": turn.get("ts", ""), "role": turn.get("role", ""), "text": text[:500]})

@@ -2,7 +2,7 @@
 
 ## Project Overview
 Ultron is an autonomous Windows desktop assistant: a headless Python orchestrator with a
-local Flask "radar" HUD (shown in an embedded WebView2 popup opened from the island), always-on voice (wake word, VAD, faster-whisper STT,
+local Flask "radar" HUD (shown in an embedded WebView2 popup opened from the island's Settings button), always-on voice (wake word, VAD, faster-whisper STT,
 TTS), desktop/file/app automation tools behind a permission gate, and remote control plus
 approvals over Telegram. Chat and tools talk only to the Anthropic Claude API; an optional `GROQ_API_KEY` sends
 recorded speech (STT only) to Groq Whisper.
@@ -14,12 +14,20 @@ recorded speech (STT only) to Groq Whisper.
   It must not import PySide6. `src/services/single_instance.py` (named mutex, taken right after `setup_logging()`) makes a second
   launch log a warning and exit before it touches any shared state.
   When `DYNAMIC_ISLAND_ENABLED` is true (default), it also spawns `main.py --island <pid>` (frozen: `Ultron.exe --island`):
-  `src/ui/dynamic_island.py`, a PySide6 top-center notch with reactive eyes. One fixed 260x54 translucent canvas (geometry never set during animation); the black island is painted inside it: 150x36 at rest, spring-expanded (210x54, the single expanded size) on hover or on alert/done/error: eyes only, **no text is ever rendered in any state**, eyes centered and scaled with the animated island, 340 ms bezier collapse, min-show and hold timers (done 5 s, error 8 s), per-state bottom Alert Wash, `setMask` click-through. Eye colour: white idle, blue listening/thinking/executing, green done, amber alert, red error. Timers stop when settled (0% idle CPU). It runs in its own process. It follows
-  Ultron by polling `status.json` (phase, toast, last log), exits when the parent pid dies and is terminated on shutdown.
+  `src/ui/dynamic_island.py`, a PySide6 top-center island, black (#0A0A0A) with light gray content in **every** state, never a status color: a slim 120x10 bar at rest (no eyes, hover does nothing); expanded it is 250 px wide with a recorder-style waveform, a Settings gear and, under them, the full text of the unread messages. Only the height follows the text (54 px without one, at most 90% of the screen; a longer text scrolls with the mouse wheel).
+  Rules: a click on the island expands it, or collapses it and counts its messages as seen; a click elsewhere collapses only what the user opened (`OutsideClickWatcher`, polled only then); a message (`notify()`) stays until the island is clicked or its approval is answered elsewhere. A new reply replaces the last reply, never an alert or an approval. Phases and Alt+R change nothing on the slim bar. **Only the Settings button opens the HUD popup**; the island is raised in front of it when a message arrives and when the popup opens.
+  Texts come from `status.json`: `update_hud_status()` turns every `Ultron: ...` log entry into a `messages` item (id, uncut text, `alert=True` when it is not a reply) and `pending_approvals` lists the open questions (`create_request(prompt=...)`, the same text as the chat reply, so it is shown once). Both are redacted; clearing the chat empties `messages`. The file is reset at launch, so the island also shows what was raised before it started (config error, overdue reminder).
+  The text is painted through a `Format_Grayscale8` image, because Windows draws emoji (most replies start with a green check mark) and ClearType edges in color. The offscreen test platform shows neither: `test_text_is_gray_in_real_windows_rendering` paints on the real one.
+  The waveform is the real mic RMS from `GET /level` (launch token), sampled only while the user has the island open or is speaking; it is flat while the mic is muted or Ultron speaks. The translucent window is resized only before the island grows and after it has shrunk, never per frame; spring expand, 340 ms bezier collapse, `setMask` click-through. Timers stop when settled (0% idle CPU). It runs in its own process, polls `status.json`, exits when the parent pid dies and is terminated on shutdown.
   `src/ui/` also holds `hud_popup.py` (embedded WebView2 HUD popup, `main.py --hud-popup`; hidden from taskbar/Alt+Tab, dismissed by outside click) and `island_panel.py` (island-side popup launcher/toggle). There is no external-browser HUD launcher; the legacy PySide6 capsule UI was removed.
 - `ui_server.py`: Flask HUD server on `127.0.0.1:5000` (falls back to 5001), serving `ui/`
   and the JSON API (`/status`, `/config`, `/test_config`, `/command`, `/clear_logs`,
-  `/approvals`, `/approve`, `/reveal`). Flask is required: there is no `http.server` fallback.
+  `/approvals`, `/approve`, `/reveal`, `/history` (archive tabs), `/level` (mic loudness, a number only), `/listen` (mic button = Alt+R)). Flask is required: there is no `http.server` fallback.
+- `ui/`: `core.js` is the 3D core (sphere, emblem, 5 orbital rings, waveform): one scene, two renderers with the same primitives, WebGL and a
+  2D canvas used when WebGL is missing, software-only or lost. 30 FPS idle, up to 60 active, still with reduced motion, 0 while hidden.
+  WebView2 keeps `document.hidden` false while its window is hidden, so `hud_popup.tell_page()` sets `window.ultronHidden`: keep that call on every
+  show/hide path. Metrics without a sensor are `None` and shown as "--", never estimated (weather and GPU temperature have no source;
+  CPU temperature is the ACPI thermal zone). The attach and image buttons are disabled: `/command` is text only.
 - `src/agent/`: `executor.py` (agent loop), `tools/` (tool package, see below),
   `permissions.py` (tiers), `approvals.py` (out-of-band approvals), `memory.py`
   (conversation memory), `history.py` (reference-only cross-session history),
@@ -30,6 +38,7 @@ recorded speech (STT only) to Groq Whisper.
   run `AUDIT_TOOLS`. It also keeps the folder sizes a `terminal_execute` listing measured on the Desktop (JSON or a two-column table, real
   desktop items only): `size_filter()` applies "أقل من 10MB" / "smaller than" in code, strictly, and the executor refuses
   `desktop_icon_position` for items outside it), `local_router.parse_move_command()` (the one "move X to <place>" parser: clean name or None, never the sentence),
+  `verifiers.py` (post-run checks; `check_battery_alert_claim()` drops a reply's "battery alert is active" sentence and adds a correction when `scheduler.db` has no such alert),
   `complexity.py` (`classify_turn()`: pure, deterministic, zero-LLM classifier; L1 = a local
   intent hit, L3 = compound, 2+ tool packs or `dev_coding` matched by this message, a URL/attachment, or research
   verbs in English or Arabic; L2 otherwise. The executor labels every new turn (`Turn <id> level=Lx` at INFO; a
@@ -45,7 +54,7 @@ recorded speech (STT only) to Groq Whisper.
   `executor.py` runs compound requests to completion (local-intent bypass disabled for them) and
   resumes the remaining steps after an approval (always after `terminal_execute`: its output goes back to the model; resume-completion callback wired in `main.py`).
 - `src/agent/tools/` (was `tools.py`): `base.py` (`Tool`, `ToolResult`, `ToolCategory`, `ToolParameter`,
-  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 103 tools,
+  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 105 tools,
   `create_default_registry()`: every tool, schema and tier), and domain modules: `files.py` (file tools,
   terminal, `code_edit`), `apps.py` (app open/close, Claude Code, Steam), `system.py` (system info, battery,
   power, network/Wi-Fi, `remember`), `desktop.py` (windows, GUI automation, clipboard), `web.py` (SSRF-safe
@@ -72,7 +81,7 @@ recorded speech (STT only) to Groq Whisper.
   `sendChatAction` has a 3 s timeout and is skipped while another is in flight; `sendMessage`
   uses a 10 s timeout with 2 retries (0.5 s, 1.5 s) on timeout/`URLError`; `getUpdates` long-polls 10 s with a 15 s socket timeout), `hud_status.py`
   (in-memory HUD state, flushed atomically to `status.json`), `signals.py` (Qt-free
-  `CallbackSignal`), `service_health.py` (HUD `phase`/`approval`/`services` payload: AI, camera, Gmail, Telegram), `battery_monitor.py` (one-shot `battery_alert` tool: below/above thresholds, daemon thread polls psutil every 45 s only while an alert exists, notifies via Telegram + HUD toast; started lazily, stopped in `main.py` shutdown), `web_search_service.py` (`web_search` tool via the `ddgs` package over plain HTTP, no browser; its results mark the turn untrusted), `usage_tracker.py` (Anthropic token and estimated USD cost per day and model in runtime `usage_stats.json`, fed by `AIClient` on every call; atomic writes, never raises; `ALTRON_DAILY_BUDGET_USD` is a hard daily cap: `check_budget()` runs before every paid request in `AIClient` and `OpenAICompatClient` and raises `BudgetError` once today's estimate reaches it; a non-numeric value also refuses, a locked `.env` keeps the last cap, Ollama is free, Groq STT and Claude Code are not counted, and calls already running can pass the cap. `PRICES` holds only rates read from the providers' pages (date in the comment); a model without one, such as `gemini-2.5-flash`, uses the assumed `UNLISTED` rate; the `usage_summary` tool reads it. It also keeps a **per-turn record**: the executor calls `begin_turn` / `finalize_turn` around each turn, storing level label, model (`local` for L1), origin, compound/tainted flags, tokens, cost, tool successes/failures, first-try recovery, an "unnecessary escalation" flag (L2/L3 turn with at most one tool call, no failure and a reply of 180 chars or less) and voice latency (STT done to first spoken sentence); capped at the last 2000 turns. `summarize_turns(days)` returns the 6 baseline KPIs), plus desktop icon and OmniRoute helpers.
+  `CallbackSignal`), `service_health.py` (HUD `phase`/`approval`/`services` payload: AI, camera, Gmail, Telegram), `battery_monitor.py` (`set_battery_alert` / `list_battery_alerts` / `cancel_battery_alert`: lte = drops to, on battery; gte = charges up to, plugged in. Saved only in the `battery_alerts` table of `scheduler.db`, never in RAM, so a listed alert is a persisted one. `armed` gives one notice per crossing; `repeat` alerts re-arm 2 points back past the level. A daemon thread polls psutil every 45 s only while an alert exists and notifies via Telegram + HUD toast; `main.py` calls `start()` to resume saved alerts and stops it at shutdown), `web_search_service.py` (`web_search` tool via the `ddgs` package over plain HTTP, no browser; its results mark the turn untrusted), `usage_tracker.py` (Anthropic token and estimated USD cost per day and model in runtime `usage_stats.json`, fed by `AIClient` on every call; atomic writes, never raises; `ALTRON_DAILY_BUDGET_USD` is a hard daily cap: `check_budget()` runs before every paid request in `AIClient` and `OpenAICompatClient` and raises `BudgetError` once today's estimate reaches it; a non-numeric value also refuses, a locked `.env` keeps the last cap, Ollama is free, Groq STT and Claude Code are not counted, and calls already running can pass the cap. `PRICES` holds only rates read from the providers' pages (date in the comment); a model without one, such as `gemini-2.5-flash`, uses the assumed `UNLISTED` rate; the `usage_summary` tool reads it. It also keeps a **per-turn record**: the executor calls `begin_turn` / `finalize_turn` around each turn, storing level label, model (`local` for L1), origin, compound/tainted flags, tokens, cost, tool successes/failures, first-try recovery, an "unnecessary escalation" flag (L2/L3 turn with at most one tool call, no failure and a reply of 180 chars or less) and voice latency (STT done to first spoken sentence); capped at the last 2000 turns. `summarize_turns(days)` returns the 6 baseline KPIs), plus desktop icon and OmniRoute helpers.
 - `src/security/`: `pin.py` (PBKDF2 approval PIN hash/verify; `python -m src.security.pin`).
 - `src/config/`: `version.py` (`__version__ = "1.0.0"`, the only place the release version is set; read by settings, the startup log, `/status` and `build_exe.py`), `health.py` (bilingual en/ar startup diagnostics, `check_config`; never returns secrets), `settings.py` (configuration), `paths.py` (runtime dir, `get_known_folder()`: the one OneDrive-aware resolver for Desktop/Documents/Downloads/Pictures/Music/Videos, used by every file tool via `tools.resolve_user_path`), `log.py`
   (logging).
@@ -117,7 +126,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   `Content-Type: application/json`. Config values cannot contain line breaks. The only
   other host is `api.groq.com`, hard-coded in `groq_stt.py` and used solely for audio
   transcription (never chat, never configurable). Audio is uploaded only after local Whisper hears something close to the wake
-  word (`wake_gate.sounds_like_wake_word`), after Alt+R / a bare "Ultron", or with `ALTRON_REQUIRE_WAKE_WORD=false`. No local model: nothing else is uploaded.
+  word (`wake_gate.sounds_like_wake_word`), after Alt+R / the HUD mic button (`/listen`) / a bare "Ultron", or with `ALTRON_REQUIRE_WAKE_WORD=false`. No local model: nothing else is uploaded.
 - **S3 approval cannot be forged:** `Tool.run` strips every `_`-prefixed key from model input.
   Approval arrives only as the executor's `approved=` kwarg.
 - **S4 tiers:** SAFE (auto), CONDITIONAL (per-call `needs_approval_*` check, no blanket
@@ -183,7 +192,7 @@ queued) while any other provider is active. Call it again after every `router.co
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **2993 passed, 2 skipped** (full suite, run 2026-12-24) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **3078 passed, 2 skipped** (full suite, run 2026-12-26) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

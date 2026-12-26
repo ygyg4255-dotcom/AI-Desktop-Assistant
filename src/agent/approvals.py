@@ -539,7 +539,9 @@ class ApprovalManager:
         return bool(self._pin_hash())
 
     # -- lifecycle ------------------------------------------------------
-    def create_request(self, tool_name: str, args: Dict[str, Any], channel: str, summary: str = "") -> str:
+    def create_request(self, tool_name: str, args: Dict[str, Any], channel: str, summary: str = "",
+                       prompt: str = "") -> str:
+        """``prompt`` is what the user is told in the chat; the island shows it for as long as the request is open."""
         frozen_args = copy.deepcopy(dict(args or {}))
         now = self._clock()
         req = ApprovalRequest(
@@ -552,6 +554,7 @@ class ApprovalManager:
             created_at=now,
             expires_at=now + self._ttl,
             approver_channels=APPROVERS_BY_ORIGIN.get(channel, frozenset({CHANNEL_HUD})),
+            meta={"prompt": prompt},
         )
         with self._lock:
             self._requests[req.id] = req
