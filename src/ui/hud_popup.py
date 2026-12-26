@@ -104,7 +104,8 @@ class OutsideClickWatcher:
         self.had_focus = False  # Windows may refuse the foreground to a tool window: only a lost focus counts
 
     def _down(self) -> bool:
-        return any(self.u.GetAsyncKeyState(vk) & 0x8000 for vk in (VK_LBUTTON, VK_RBUTTON))
+        """Held now (0x8000), or pressed since the last poll (1): a touchpad tap is over before the next one."""
+        return any(self.u.GetAsyncKeyState(vk) & 0x8001 for vk in (VK_LBUTTON, VK_RBUTTON))
 
     def _cursor(self):
         from ctypes import wintypes

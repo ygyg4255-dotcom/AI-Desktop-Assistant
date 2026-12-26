@@ -132,15 +132,20 @@ def make_approval_listener(bridge_ref: list, notify_telegram=send_telegram_messa
 
     bridge_ref[0] is the TelegramApprovalBridge, or None if Telegram is disabled.
     """
+    waiting = {}  # request id -> its question, shown by the island: the turn that asked reports "Idle" right after asking
+
     def _listener(event: str, req) -> None:
         bridge = bridge_ref[0]
         if event == "created":
-            update_hud_status(log_entry=f"Approval required: {req.tool_name} — {req.summary} (approve in the HUD panel)")
+            waiting[req.id] = req.meta.get("prompt") or req.summary
+            update_hud_status(log_entry=f"Approval required: {req.tool_name} — {req.summary} (approve in the HUD panel)",
+                              pending_approvals=list(waiting.values()))
             # telegram origin: inline keyboard; voice origin: HUD + Telegram if configured.
             if bridge is not None and req.channel in (CHANNEL_TELEGRAM, CHANNEL_VOICE):
                 bridge.send_request(req)
         elif event == "resolved":
-            update_hud_status(log_entry=f"Approval {req.status}: {req.tool_name}")
+            waiting.pop(req.id, None)
+            update_hud_status(log_entry=f"Approval {req.status}: {req.tool_name}", pending_approvals=list(waiting.values()))
             if bridge is not None:
                 bridge.on_resolved(req)
         elif event == "executed":
@@ -248,7 +253,7 @@ def make_reminder_handler(tts, notify_telegram=send_telegram_message_async,
         log_text = f"Ultron: {text}"
         if silenced:
             log_text += " (muted: alarm sound and voice skipped)"
-        update_hud_status(log_entry=log_text)
+        update_hud_status(log_entry=log_text, alert=True)
         notify_telegram(f"⏰ {text}")
         _in_background("alarm", _alarm, rem, text, silenced)
     return _fire

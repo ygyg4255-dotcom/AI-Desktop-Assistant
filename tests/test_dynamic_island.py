@@ -1,17 +1,33 @@
-"""Dynamic Island overlay: positioning, eye states, timers, hover/collapse, status wiring, toggle."""
+"""Dynamic Island overlay: slim idle bar, waveform + Settings, message text and height, no colors, click rules, status wiring."""
 import json
 import math
 import os
+import subprocess
+import sys
+import threading
+import time
+from types import SimpleNamespace
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QRect
-from PySide6.QtCore import QPropertyAnimation
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, Qt
+from PySide6.QtGui import QEnterEvent, QImage, QMouseEvent, QWheelEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 import main
+from src.agent.approvals import ApprovalManager
+from src.agent.executor import AgentExecutor
+from src.agent.memory import ConversationMemory
+from src.agent.tools import ToolResult
+from src.services import hud_status
+from src.services.reminder_service import Reminder
+from src.services.service_health import PHASES
 from src.ui import dynamic_island as di
+
+SLIM, OPEN = (120, 10), (250, 54)  # the bar at rest, and what a click opens when there is no message
 
 
 @pytest.fixture(scope="module")
@@ -25,17 +41,103 @@ def qapp():
 @pytest.fixture
 def island(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("ALTRON_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ALTRON_HUD_TOKEN", raising=False)  # no HUD server to ask for the mic level
     monkeypatch.setattr("src.ui.island_panel.spawn_popup", lambda: (_ for _ in ()).throw(OSError("no real popup in tests")))
+    mouse = SimpleNamespace(should_dismiss=lambda: False)  # never the real mouse
+    monkeypatch.setattr(di, "OutsideClickWatcher", lambda *a: mouse)
     w = di.DynamicIsland()
+    w.mouse = mouse
     yield w
     w.close()
     w.deleteLater()
 
 
+@pytest.fixture
+def ultron(island, tmp_path, monkeypatch):
+    """The real status.json writer on one side, the island's reader on the other."""
+    monkeypatch.setattr(hud_status, "STATUS_FILE", tmp_path / "status.json")
+    hud_status.init_hud_status()
+    follower = di.StatusFollower(island, path=hud_status.STATUS_FILE)
+    follower.poll()
+    return follower
+
+
+@pytest.fixture
+def executor(tmp_path):
+    approvals = ApprovalManager()
+    approvals.add_listener(main.make_approval_listener([None]))
+    ex = AgentExecutor(ai_client=mock.MagicMock(), database=None, approvals=approvals,
+                       memory=ConversationMemory(memory_file=tmp_path / "memory.json"))
+    ex._origin = "hud"
+    return ex
+
+
+def click(island, button=Qt.LeftButton, kind=QEvent.MouseButtonPress):
+    """A press on the island itself, away from the Settings button."""
+    pos = QPointF(60, 5)
+    QApplication.sendEvent(island, QMouseEvent(kind, pos, pos, button, button, Qt.NoModifier))
+
+
+def wheel_down(island, notches):
+    pos = QPointF(60, 60)
+    QApplication.sendEvent(island, QWheelEvent(pos, pos, QPoint(), QPoint(0, -120 * notches), Qt.NoButton,
+                                               Qt.NoModifier, Qt.NoScrollPhase, False))
+
+
+def frame(island):
+    """One spring frame, 16 ms later."""
+    island._spring_t -= 0.016
+    island._spring_tick()
+
+
+def settle(island):
+    """Run the expand, resize or collapse animation to its end."""
+    for _ in range(400):
+        if not island._spring.isActive():
+            break
+        frame(island)
+    assert not island._spring.isActive()
+    if island._collapse.state() == QPropertyAnimation.Running:
+        island._collapse.setCurrentTime(island._collapse.duration())
+
+
+def size(island):
+    return island.island_rect().size().toTuple()
+
+
+def shown(island):
+    return island._doc.toPlainText()
+
+
+def light(island, rect=None):
+    """(x, y) of the pixels clearly lighter than the black surface, in ``rect`` or on the whole island."""
+    img = island.grab().toImage()
+    r = (rect or island.island_rect()).toAlignedRect()
+    points = ((x, y) for y in range(r.top(), r.bottom() + 1) for x in range(r.left(), r.right() + 1))
+    return [(x, y) for x, y in points if max((c := img.pixelColor(x, y)).getRgb()[:3]) * c.alphaF() > 60]
+
+
+def text_pixels(island):
+    """The light pixels under the waveform and the Settings button."""
+    return light(island, island.island_rect().adjusted(0, 46, 0, 0))
+
+
+def rgb(image):
+    kept = image.convertToFormat(QImage.Format_RGBA8888_Premultiplied)  # must outlive constBits()
+    px = bytes(kept.constBits())
+    return list(zip(px[0::4], px[1::4], px[2::4]))
+
+
+def colored(image):
+    return [c for c in rgb(image) if not c[0] == c[1] == c[2]]
+
+
+# ---- geometry and surface ----------------------------------------------------------------------
+
 @pytest.mark.parametrize("screen,size,expected", [
-    (QRect(0, 0, 1920, 1080), di.COMPACT, QRect(885, 0, 150, 36)),
-    (QRect(0, 0, 1536, 864), di.COMPACT, QRect(693, 0, 150, 36)),  # 2560x1440 @ 166% scale (logical px)
-    (QRect(-1920, 0, 1920, 1080), di.COMPACT, QRect(-1035, 0, 150, 36)),  # primary left of origin
+    (QRect(0, 0, 1920, 1080), SLIM, QRect(900, 0, 120, 10)),
+    (QRect(0, 0, 1536, 864), SLIM, QRect(708, 0, 120, 10)),  # 2560x1440 @ 166% scale (logical px)
+    (QRect(-1920, 0, 1920, 1080), SLIM, QRect(-1020, 0, 120, 10)),  # primary left of origin
 ])
 def test_notch_is_centered_and_flush_top(screen, size, expected):
     rect = di.notch_rect(screen, size)
@@ -46,112 +148,498 @@ def test_notch_is_centered_and_flush_top(screen, size, expected):
 def test_initial_geometry_flush_top_center(island):
     screen = island._screen.geometry()
     g = island.geometry()
-    assert g.y() == screen.y() and g.size().toTuple() == di.CANVAS
-    assert island.island_rect().size().toTuple() == di.COMPACT
+    assert g.y() == screen.y() and g.size().toTuple() == (260, 54)
+    assert size(island) == SLIM
     assert abs((g.x() + g.width() / 2) - (screen.x() + screen.width() / 2)) <= 1
 
 
-@pytest.mark.parametrize("phase,prev,state", [
-    ("listening", "idle", "listening"), ("thinking", "listening", "thinking"),
-    ("executing_tool", "thinking", "executing"), ("awaiting_approval", "executing", "alert"),
-    ("error", "thinking", "error"), ("idle", "thinking", "done"), ("idle", "executing", "done"),
-    ("idle", "listening", "idle"), ("unknown", "thinking", "thinking"),
-    ("idle", "error", "error"), ("idle", "done", "done"),  # hold the color; the revert timer fades it
-])
-def test_state_for_phase(phase, prev, state):
-    assert di.state_for_phase(phase, prev) == state
+def test_idle_is_a_slim_black_bar_without_eyes(island):
+    r = island.island_rect()
+    assert r.top() == 0 and r.height() <= 12 and r.width() >= 8 * r.height()  # docked to the top edge
+    assert light(island) == []  # plain black: no eyes, dots, waveform, button or text
+    assert not island.settings.isVisibleTo(island)
+    assert island.mask().boundingRect().size().toTuple() == SLIM  # clicks beside the bar fall through
 
 
-def test_all_states_and_frame_timer_lifecycle(island):
-    for state in di.STATES:
-        island.set_state(state)
-        assert island.state == state
-        for _ in range(200):
-            island._tick()  # let the color fade settle
-        assert island._frame.isActive() == (state in di.ANIMATED)
-        island.grab()  # repaint() is a no-op while hidden  # every expression paints without error
-    island.set_state("bogus")
-    assert island.state == "idle"
+def test_surface_is_the_same_near_black_in_every_state(island):
+    for open_it in (lambda: None, lambda: click(island), lambda: island.notify("Opened Notepad.")):
+        open_it()
+        settle(island)
+        assert island.grab().toImage().pixelColor(130, 3).name() == "#0a0a0a"
 
 
-def test_idle_blinks_and_stops_frame_after_blink(island, monkeypatch):
-    island.set_state("idle")
-    assert island._blink.isActive() and not island._frame.isActive()
-    island._start_blink()
-    assert island._frame.isActive()
-    island._blink_until = 0
-    island._tick()
-    assert not island._frame.isActive() and island._blink.isActive()
-    island.set_state("thinking")
-    assert not island._blink.isActive()
+@pytest.mark.parametrize("message", [None, "Opened Notepad."])
+def test_no_phase_ever_colors_the_island(island, ultron, message):
+    """No green "done", blue "listening", amber alert or red error: the island is black, gray and white only."""
+    if message:
+        hud_status.push_hud_toast(message)
+    for phase in (*PHASES, "thinking", "idle"):  # the last step is a finished turn
+        hud_status.update_hud_status(phase=phase)
+        ultron.poll()
+        settle(island)
+        QTest.qWait(70)  # long enough for a fading tint to show
+        assert not colored(island.grab().toImage()), phase
+        assert size(island)[0] == (250 if message else 120), phase  # and working never opens it
 
 
-def test_done_and_error_revert_to_idle(island):
-    island.set_state("done")
-    assert island._revert.isActive() and 4000 <= island._revert.remainingTime() <= di.DONE_MS
-    island._revert.timeout.emit()
-    assert island.state == "idle"
-    island.set_state("error")
-    assert island._revert.isActive() and island._revert.remainingTime() > di.DONE_MS
+def test_text_is_gray_in_real_windows_rendering(tmp_path):
+    """Ultron's replies start with a green check mark, and Windows gives letters colored edges.
+    The platform used by the other tests draws neither, so this one paints (without showing a window) on the real one."""
+    picture = tmp_path / "island.png"
+    code = """if True:
+        import sys
+        from PySide6.QtWidgets import QApplication
+        app = QApplication([])
+        from src.ui.dynamic_island import DynamicIsland
+        island = DynamicIsland()
+        island.notify("\\u2705 Successfully opened Notepad. \\u274c")
+        while island._spring.isActive():
+            island._spring_t -= 0.016
+            island._spring_tick()
+        island.grab().save(sys.argv[1])
+    """
+    subprocess.run([sys.executable, "-c", code, str(picture)], check=True, timeout=60, cwd=os.path.dirname(main.__file__),
+                   env={**os.environ, "QT_QPA_PLATFORM": "windows", "ALTRON_DATA_DIR": str(tmp_path)})
+    image = QImage(str(picture))
+    text = image.copy(0, image.height() // 2, image.width(), image.height() // 2)
+    assert len({c for c in rgb(text) if min(c) > 60}) > 5  # there are letters to look at
+    assert not colored(image)
 
 
-@pytest.mark.parametrize("state,color", [
-    ("idle", "#ffffff"), ("listening", "#3b82f6"), ("thinking", "#3b82f6"), ("executing", "#3b82f6"),
-    ("done", "#22c55e"), ("error", "#ef4444"),
-])
-def test_eye_color_per_state_and_smooth_return_to_white(island, state, color):
-    island.set_state(state)
-    assert island.eye_color().name() == color
-    for _ in range(80):
-        island._tick()
-    assert island._shown.name() == color
-    island.set_state("idle")
-    island._tick()
-    if state != "idle":
-        assert island._shown.name() not in (color, "#ffffff") or state == "listening"  # mid-fade
-    for _ in range(80):
-        island._tick()
-    assert island._shown.name() == "#ffffff"
+# ---- expanded island -------------------------------------------------------------------------
+
+def test_expanded_has_a_waveform_and_a_settings_button(island):
+    click(island)
+    settle(island)
+    button = QRectF(island.settings.geometry())
+    wave = QRectF(0, 0, button.left(), 54)
+    assert size(island) == OPEN
+    assert island.settings.isVisibleTo(island) and island.settings.accessibleName() == "Settings"
+    assert island.island_rect().contains(button) and len(light(island, button)) > 40
+    quiet = len(light(island, wave))
+    for _ in range(di.BARS):
+        island.push_level(0.15)
+    assert len(light(island, wave)) > 3 * quiet > 0  # the bars rise with the voice
 
 
-def test_window_never_resizes_and_working_states_stay_compact(island):
-    g = island.geometry()
-    for state in di.STATES:
-        island.set_state(state)
-        assert island.geometry() == g
-        assert island._expanded == (state in di.EXPAND_STATES)
+def test_a_message_keeps_the_waveform_and_the_settings_button(island):
+    click(island)
+    settle(island)
+    header = QRectF(0, 0, 260, 46)
+    without = light(island, header)
+    island.notify("Opened Notepad.")
+    settle(island)
+    assert light(island, header) == without != []
 
 
-def _enter(island, x=260.0):
-    from PySide6.QtCore import QEvent, QPointF, Qt
-    from PySide6.QtGui import QEnterEvent, QMouseEvent
-    pos = QPointF(x, 30)
-    island.enterEvent(QEnterEvent(pos, pos, pos))
-    island.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, pos, pos, Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+def test_waveform_keeps_the_newest_levels_on_the_right(island):
+    for rms in (0.0, 0.15, 5.0):
+        island.push_level(rms)
+    assert list(island._levels)[-3:] == [0.0, pytest.approx(math.sqrt(0.9)), 1.0]
+    assert len(island._levels) == di.BARS
 
 
-def test_hover_expands_and_eyes_follow_cursor(island):
-    from PySide6.QtCore import QEvent
-    _enter(island)
-    assert island._hovered and island._expanded and island._spring.isActive()
-    assert island._look_target.x() > 0 and island._frame.isActive()
-    for _ in range(40):
-        island._tick()
-    assert 1 < island._look.x() <= di.LOOK
-    island.leaveEvent(QEvent(QEvent.Leave))
-    for _ in range(40):
-        island._tick()
-    assert abs(island._look.x()) < 0.1 and not island._frame.isActive()
+def test_waveform_follows_the_real_level_endpoint(island, monkeypatch):
+    """Island and HUD server together: path, token, Host check and JSON shape."""
+    import ui_server
+    from werkzeug.serving import make_server
+    server = make_server("127.0.0.1", 0, ui_server.flask_app, threaded=True)
+    monkeypatch.setattr(ui_server, "_HUD_PORT", server.server_port)
+    monkeypatch.setattr(ui_server, "get_mic_level", lambda: 0.15)
+    monkeypatch.setenv("ALTRON_HUD_PORT", str(server.server_port))
+    monkeypatch.setenv("ALTRON_HUD_TOKEN", ui_server._HUD_TOKEN)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def wait_until(done):
+        end = time.monotonic() + 8
+        while not done():
+            assert time.monotonic() < end, "timed out"
+            QTest.qWait(10)
+    try:
+        click(island)
+        wait_until(lambda: island._levels[-1] > 0.9)
+    finally:
+        server.shutdown()
+        server.server_close()
+    wait_until(lambda: island._levels[-1] == 0)  # server gone: a flat line, never a frozen or invented one
 
 
-def test_click_does_not_change_expansion(island):
-    from PySide6.QtCore import QEvent, QPointF, Qt
-    from PySide6.QtGui import QMouseEvent
-    pos = QPointF(75, 20)
-    for button in (Qt.LeftButton, Qt.RightButton):
-        island.mousePressEvent(QMouseEvent(QEvent.MouseButtonPress, pos, pos, button, button, Qt.NoModifier))
-    assert not island._expanded and island.island_rect().size().toTuple() == di.COMPACT
+def test_nothing_runs_while_idle_and_polling_stops_with_the_collapse(island):
+    timers = (island._spring, island._level, island._outside)
+    assert not any(t.isActive() for t in timers)
+    click(island)
+    assert island._level.isActive() and island._outside.isActive()
+    click(island)
+    assert not island._level.isActive() and not island._outside.isActive()
 
+
+# ---- message text and height -------------------------------------------------------------------
+
+def test_island_grows_down_to_fit_the_message_and_never_sideways(island):
+    last = 54
+    for text in ("Done.", "word " * 40, "word " * 120):
+        island.notify(text)
+        settle(island)
+        width, height = size(island)
+        assert width == 250 and height > last + 10
+        assert island.geometry().height() == math.ceil(height)  # the window ends where the island ends
+        assert island.mask().boundingRect().height() == math.ceil(height)
+        last = height
+        click(island)
+        settle(island)
+        assert size(island) == SLIM and island.geometry().height() == 54
+    click(island)
+    settle(island)
+    assert size(island) == OPEN  # no message: back to the plain height
+
+
+@pytest.mark.parametrize("length", [30, 400])
+def test_every_character_is_painted(island, length):
+    """Nothing cut off or replaced by "...", even without a single space to wrap at (a long path)."""
+    island.notify("x")
+    settle(island)
+    one = len(text_pixels(island))
+    click(island)
+    island.notify("x" * length)
+    settle(island)
+    assert one > 0 and len(text_pixels(island)) == pytest.approx(length * one, rel=0.1)
+
+
+def test_text_keeps_clear_of_the_island_edges(island):
+    island.notify("x" * 400)
+    settle(island)
+    xs, ys = zip(*text_pixels(island))
+    assert 5 + 12 <= min(xs) and max(xs) <= 255 - 12 and max(ys) <= size(island)[1] - 12
+
+
+def test_arabic_starts_at_the_right_edge_and_english_at_the_left(island):
+    def columns(text):
+        island.notify(text, reply=True)
+        settle(island)
+        return [x for x, _ in text_pixels(island)]
+    assert max(columns("ok")) < 130 < min(columns("تم"))
+
+
+def test_a_new_message_resizes_an_open_island_smoothly(island):
+    """Taller or shorter: no jump, no closing in between, and the button stays usable."""
+    click(island)
+    settle(island)
+    for text in ("word " * 60, "Done."):
+        heights = [size(island)[1]]
+        island.notify(text, reply=True)
+        while island._spring.isActive():
+            frame(island)
+            heights.append(size(island)[1])
+            assert size(island)[0] == 250 and island.settings.isVisibleTo(island)
+        steps = [abs(b - a) for a, b in zip(heights, heights[1:])]
+        assert max(steps) < abs(heights[-1] - heights[0]) / 4 and abs(heights[-1] - heights[0]) > 50
+
+
+def test_the_window_never_resizes_while_the_island_moves(island):
+    """Resizing a translucent window on every frame flickers: it grows before the motion and shrinks after it."""
+    def window_heights():
+        seen = [island.height()]
+        while island._spring.isActive():
+            frame(island)
+            seen.append(island.height())
+        return seen
+    island.notify("word " * 60, reply=True)
+    tall = window_heights()
+    assert len(set(tall)) == 1 and tall[0] == math.ceil(size(island)[1])
+    island.notify("Done.", reply=True)
+    *moving, after = window_heights()
+    assert set(moving) == {tall[0]} and after == math.ceil(size(island)[1]) < tall[0]
+    click(island)
+    for t in range(0, di.COLLAPSE_MS, 20):
+        island._collapse.setCurrentTime(t)
+        assert island.height() == after
+    settle(island)
+    assert island.height() == 54
+
+
+def test_a_message_taller_than_the_screen_scrolls_to_its_end(island):
+    def widest_line():
+        rows = [y for _, y in text_pixels(island)]
+        return max(rows.count(y) for y in set(rows))
+    screen = island._screen.geometry()
+    island.notify("x\n" * 200 + "x" * 12)  # only the last line is wide
+    settle(island)
+    assert size(island)[1] <= 0.9 * screen.height() and screen.contains(island.geometry())
+    start, picture = widest_line(), text_pixels(island)
+    wheel_down(island, 1000)
+    assert widest_line() > 4 * start
+    end = text_pixels(island)
+    wheel_down(island, 5)
+    assert text_pixels(island) == end  # it stops at the last line
+    wheel_down(island, -1000)
+    assert text_pixels(island) == picture
+
+
+def test_the_wheel_does_nothing_when_the_message_fits(island):
+    island.notify("word " * 40)
+    settle(island)
+    before = text_pixels(island)
+    wheel_down(island, 3)
+    assert text_pixels(island) == before
+
+
+def test_a_smaller_screen_still_holds_the_message(island):
+    island.notify("word " * 120)
+    settle(island)
+    small = QRect(0, 0, 640, 300)
+    island._screen.geometryChanged.disconnect(island.recenter)
+    island._screen = mock.Mock(geometry=lambda: small)
+    island.recenter()
+    settle(island)
+    assert small.contains(island.geometry()) and size(island)[1] <= 270 and island.geometry().center().x() in (319, 320)
+
+
+# ---- click rules and message persistence --------------------------------------------------------
+
+def test_click_expands_and_the_next_click_collapses(island):
+    for expanded in (True, False, True):
+        click(island)
+        assert island._expanded is expanded
+
+
+def test_double_click_counts_as_one_click(island):
+    click(island)
+    click(island, kind=QEvent.MouseButtonDblClick)  # Windows sends press, release, double-click
+    assert island._expanded
+
+
+def test_hover_and_right_click_do_nothing(island):
+    pos = QPointF(60, 5)
+    QApplication.sendEvent(island, QEnterEvent(pos, pos, pos))
+    click(island, Qt.RightButton)
+    assert not island._expanded
+
+
+def test_click_elsewhere_collapses_an_island_without_a_message(island):
+    click(island)
+    island._outside.timeout.emit()
+    assert island._expanded  # nothing was pressed
+    island.mouse.should_dismiss = lambda: True
+    island._outside.timeout.emit()
+    assert not island._expanded and not island._outside.isActive()
+
+
+def _reminder():
+    main.make_reminder_handler(SimpleNamespace(is_enabled=True, is_muted=False, speak=lambda t: None), lambda t: None,
+                               lambda: None, lambda *a: None, run_async=False)(Reminder("a1", "stretch", time.time(), time.time()))
+
+
+MESSAGES = {
+    "alert": (lambda: hud_status.push_hud_toast("Battery at 15%"), "Battery at 15%"),
+    "reminder": (_reminder, "Reminder: stretch"),
+    "approval": (lambda: hud_status.update_hud_status(pending_approvals=["Delete a.txt?"]), "Delete a.txt?"),
+    "reply": (lambda: hud_status.update_hud_status(state="Idle", log_entry="Ultron: Opened Notepad."), "Opened Notepad."),
+}
+
+
+@pytest.mark.parametrize("kind", MESSAGES)
+@pytest.mark.parametrize("opened_before", [False, True])
+def test_message_stays_until_the_island_is_clicked(island, ultron, kind, opened_before):
+    if opened_before:
+        click(island)
+    send, text = MESSAGES[kind]
+    send()
+    ultron.poll()
+    settle(island)
+    height = size(island)[1]
+    island.mouse.should_dismiss = lambda: True
+    QTest.qWait(80)  # long enough for a click elsewhere to be noticed
+    for phase in ("listening", "thinking", "error", "idle"):
+        hud_status.update_hud_status(phase=phase)
+        ultron.poll()
+        settle(island)
+        assert shown(island) == text and size(island) == (250, height) and height > 54, phase
+    assert not island._spring.isActive() and not island._outside.isActive()  # no timer will close it
+    click(island)
+    hud_status.update_hud_status(phase="listening")
+    ultron.poll()
+    settle(island)
+    assert size(island) == SLIM  # read: it does not come back
+
+
+def test_unread_message_costs_nothing_until_someone_speaks(island, monkeypatch):
+    """It may wait for hours, e.g. a low battery alert."""
+    monkeypatch.setenv("ALTRON_HUD_TOKEN", "t")
+    asked = []
+    reply = SimpleNamespace(readAll=lambda: SimpleNamespace(data=lambda: b'{"level": 0.1}'), deleteLater=lambda: None)
+    island._net = SimpleNamespace(get=lambda request: (asked.append(request), island._on_level(reply)))  # answers at once
+    click(island)
+    QTest.qWait(250)
+    assert asked and island._levels[-1] > 0
+    island.notify("Battery at 15%")
+    settle(island)
+    QTest.qWait(150)  # a sample that was already on its way may finish
+    asked.clear()
+    QTest.qWait(250)
+    assert not asked and not any(t.isActive() for t in (island._spring, island._level, island._outside))
+    island.set_listening(True)
+    QTest.qWait(250)
+    assert asked and island._levels[-1] > 0
+    island.set_listening(False)
+    QTest.qWait(150)
+    assert max(island._levels) == 0  # no frozen bars
+
+
+def test_a_message_comes_in_front_of_the_open_hud(island):
+    """The HUD popup was opened later, so it lies on top of the place where the island grows."""
+    class Watch(QObject):
+        raised = 0
+
+        def eventFilter(self, _obj, event):
+            self.raised += event.type() == QEvent.ZOrderChange
+            return False
+    watch = Watch()
+    island.installEventFilter(watch)
+    click(island)
+    assert not watch.raised  # opening it is no reason to cover anything
+    island.notify("Battery at 15%")
+    assert watch.raised
+
+
+def test_screen_readers_get_the_unread_text_and_nothing_older(island):
+    island.notify("Battery at 15%")
+    assert island.accessibleName() == "Battery at 15%"
+    click(island)
+    assert island.accessibleName() == ""
+
+
+def test_a_new_reply_replaces_the_last_one_but_no_alert_is_lost(island, ultron):
+    hud_status.update_hud_status(log_entry="Ultron: It is 5 PM.")
+    hud_status.push_hud_toast("Battery at 15%")
+    hud_status.push_hud_toast("Drink water")  # both within one poll
+    ultron.poll()
+    assert shown(island).split("\n\n") == ["Battery at 15%", "Drink water", "It is 5 PM."]
+    hud_status.update_hud_status(state="Thinking", log_entry="User: open notepad")
+    hud_status.update_hud_status(state="Idle", log_entry="Ultron: Opened Notepad.")
+    ultron.poll()
+    assert shown(island).split("\n\n") == ["Battery at 15%", "Drink water", "Opened Notepad."]
+
+
+# ---- status.json -> island -------------------------------------------------------------------
+
+def test_alert_text_is_complete_although_the_hud_toast_is_cut(island, ultron):
+    text = "word " * 100 + "the end"
+    hud_status.push_hud_toast(text)
+    ultron.poll()
+    assert shown(island) == text
+
+
+def test_two_writes_in_one_clock_tick_are_both_seen(island, ultron):
+    """Windows gives them the same timestamp, and the file may not change again for a long time."""
+    for text in ("Battery at 15%", "Drink water"):
+        hud_status.push_hud_toast(text)
+        os.utime(hud_status.STATUS_FILE, ns=(1, 1))
+        ultron.poll()
+    assert shown(island).split("\n\n") == ["Battery at 15%", "Drink water"]
+
+
+def test_the_same_alert_is_shown_again_after_it_was_read(island, ultron):
+    """The chat feed merges a repeated line, e.g. an hourly reminder."""
+    for _ in range(2):
+        hud_status.push_hud_toast("Drink water")
+        ultron.poll()
+        assert island._expanded and shown(island) == "Drink water"
+        click(island)
+        ultron.poll()
+        assert not island._expanded
+
+
+def test_an_alert_from_before_the_island_started_is_shown(island, tmp_path, monkeypatch):
+    """main.py starts the island last: a configuration error or an overdue reminder is already waiting."""
+    monkeypatch.setattr(hud_status, "STATUS_FILE", tmp_path / "status.json")
+    hud_status.push_hud_toast("from the last launch")
+    hud_status.init_hud_status()
+    hud_status.push_hud_toast("No API key")
+    di.StatusFollower(island, path=hud_status.STATUS_FILE).poll()
+    assert shown(island) == "No API key"
+
+
+def test_clearing_the_hud_chat_does_not_silence_the_island(island, ultron):
+    hud_status.push_hud_toast("one")
+    ultron.poll()
+    click(island)
+    hud_status.clear_hud_logs()
+    ultron.poll()
+    hud_status.push_hud_toast("two")
+    ultron.poll()
+    assert shown(island) == "two"
+
+
+def test_only_what_ultron_says_is_a_message(island, ultron):
+    for entry in ("User: hi", "Voice: hi", "Telegram: hi", "Approval approved: file_delete", "Ultron:"):
+        hud_status.update_hud_status(state="Thinking", log_entry=entry)
+        hud_status.update_hud_status(state="Idle")
+        ultron.poll()
+        assert not island._expanded, entry
+
+
+def _ask(executor, ultron, path, said="delete it"):
+    """A turn that needs approval, as the executor and main.py report it. Returns its reply and a way to answer it."""
+    reply = executor._request_approval("file_delete", {"path": path}, ToolResult(
+        success=False, output=None, error="", requires_permission=True, permission_message=f"Delete {path}"), said)
+    ultron.poll()  # the island may look before the turn has ended
+    hud_status.update_hud_status(state="Idle", log_entry=f"Ultron: {reply}")
+    ultron.poll()
+    request = executor.approvals.list_pending()[-1]["id"]
+    return reply, lambda: (executor.approvals.cancel(request, "hud"), ultron.poll())
+
+
+@pytest.mark.parametrize("said,words", [("delete a.txt", "Waiting for your approval"), ("احذف a.txt", "بانتظار موافقتك")])
+def test_approval_shows_its_question_once_until_it_is_answered(island, ultron, executor, said, words):
+    reply, answer = _ask(executor, ultron, "a.txt", said)
+    assert words in reply and "a.txt" in reply
+    assert shown(island) == reply
+    answer()  # in the HUD or in Telegram
+    assert not island._expanded
+
+
+def test_an_approval_outlives_later_replies(island, ultron, executor):
+    question, answer = _ask(executor, ultron, "a.txt")
+    hud_status.update_hud_status(state="Idle", log_entry="Ultron: It is 5 PM.")
+    ultron.poll()
+    assert shown(island).split("\n\n") == [question, "It is 5 PM."]
+    answer()
+    assert shown(island) == "It is 5 PM."
+
+
+def test_a_read_approval_stays_closed_and_a_new_one_opens(island, ultron, executor):
+    first, answer_first = _ask(executor, ultron, "a.txt")
+    click(island)
+    hud_status.update_hud_status(phase="idle")
+    ultron.poll()
+    assert not island._expanded  # seen, although it is still pending
+    again, answer_again = _ask(executor, ultron, "a.txt")
+    assert again == first and shown(island) == again  # the same question again is a new request
+    answer_first()
+    assert shown(island) == again  # one is still waiting
+    answer_again()
+    assert not island._expanded
+
+
+@pytest.mark.parametrize("said,words", [("open notepad", "went wrong"), ("افتح المفكرة", "خطأ")])
+def test_a_crashed_turn_says_so_without_the_raw_error(island, ultron, executor, monkeypatch, said, words):
+    monkeypatch.setattr(executor, "_process_unlocked", mock.Mock(side_effect=RuntimeError("boom C:/private")))
+    with pytest.raises(RuntimeError):
+        executor._process_sync(said)
+    hud_status.update_hud_status(state="Idle")  # main.py, a few milliseconds later
+    ultron.poll()
+    assert words in shown(island) and "boom" not in shown(island)
+
+
+def test_alt_r_leaves_the_bar_slim_and_black(island, ultron):
+    """Alt+R only arms the microphone and reports "Listening": it neither expands the island nor opens the HUD."""
+    hud_status.update_hud_status(state="Listening")
+    ultron.poll()
+    settle(island)
+    assert size(island) == SLIM and light(island) == [] and island.panel is None
+
+
+# ---- motion ------------------------------------------------------------------------------------
 
 def test_spring_converges_with_small_overshoot_and_is_stable():
     x, v, peak = 0.0, 0.0, 0.0
@@ -180,7 +668,7 @@ def test_spring_rest_thresholds():
 def test_spring_timer_stops_when_settled_and_mask_matches(island, monkeypatch):
     clock = [100.0]
     monkeypatch.setattr(di.time, "monotonic", lambda: clock[0])
-    island.set_state("alert")
+    island.notify("word " * 60)
     assert island._spring.isActive()
     for _ in range(120):
         clock[0] += 0.016
@@ -189,115 +677,72 @@ def test_spring_timer_stops_when_settled_and_mask_matches(island, monkeypatch):
     assert island.mask().boundingRect().size() == island.island_rect().toAlignedRect().size()
 
 
-def test_collapse_uses_bezier_without_overshoot_and_ends_compact(island, monkeypatch):
-    island.set_state("alert")
-    island._p = 1.0
-    island._spring.stop()
-    island._expanded_at = 0.0  # long past the minimum show time
-    island.set_state("idle")
+@pytest.mark.parametrize("opened_before", [False, True])
+def test_a_long_message_has_stopped_moving_after_a_second(island, opened_before):
+    """Until then the window also takes the clicks right beside the island."""
+    if opened_before:
+        click(island)
+        settle(island)
+    island.notify("word " * 120)
+    for _ in range(62):
+        frame(island)
+    assert not island._spring.isActive() and island.mask().boundingRect().width() == 250
+
+
+def test_collapse_uses_bezier_without_overshoot_and_ends_compact(island):
+    island.notify("word " * 60)
+    settle(island)
+    click(island)
     assert not island._expanded and not island._spring.isActive()
     anim = island._collapse
     assert anim.easingCurve().type() == di.QEasingCurve.BezierSpline and anim.duration() == di.COLLAPSE_MS
     vals = []
     for t in range(0, di.COLLAPSE_MS + 1, 20):
         anim.setCurrentTime(t)
-        vals.append(island._p)
-    assert all(0.0 <= v <= 1.0 for v in vals) and vals == sorted(vals, reverse=True)
-    assert island._p == 0.0
-    island._collapse.finished.emit()
-    assert island.mask().boundingRect().size().toTuple() == di.COMPACT
+        vals.append(size(island))
+    assert vals == sorted(vals, reverse=True) and vals[0][1] > 100 and vals[-1] == SLIM
+    assert island.mask().boundingRect().size().toTuple() == SLIM
 
 
-def test_collapse_inside_min_show_is_deferred(island, monkeypatch):
-    clock = [50.0]
-    monkeypatch.setattr(di.time, "monotonic", lambda: clock[0])
-    island.set_state("alert")
-    clock[0] += 0.1
-    island.set_state("idle")
-    assert island._expanded and island._min_show.isActive()
-    clock[0] += 1.0
-    island._min_show.timeout.emit()
-    assert not island._expanded
+def test_the_text_fades_with_the_island_when_it_is_read(island):
+    island.notify("word " * 60)
+    settle(island)
+    click(island)
+    island._collapse.setCurrentTime(20)
+    assert len(text_pixels(island)) > 100  # not blanked at once
 
 
-def test_rapid_state_flips_do_not_collapse_or_flicker(island):
-    island.set_state("done")
-    island.set_state("thinking")  # not wanted, but the minimum show time defers the collapse
-    assert island._expanded
-    island.set_state("alert")
-    assert island._expanded and not island._min_show.isActive()
-
-
-def test_expanding_again_cancels_collapse(island):
-    island.set_state("alert")
-    island._expanded_at = 0.0
-    island.set_state("idle")
-    assert island._collapse.state() == QPropertyAnimation.Running
-    island.set_state("error")
+def test_expanding_again_cancels_the_collapse_without_a_jump(island):
+    island.notify("word " * 60)
+    settle(island)
+    click(island)
+    island._collapse.setCurrentTime(170)
+    before = size(island)[1]
+    island.notify("Done.")
     assert island._collapse.state() != QPropertyAnimation.Running and island._spring.isActive()
+    assert size(island)[1] == pytest.approx(before)
+    settle(island)
+    assert size(island)[0] == 250 and size(island)[1] < 110
 
 
-@pytest.mark.parametrize("state,has_wash", [("idle", False), ("listening", True), ("thinking", True),
-                                            ("executing", True), ("alert", True), ("done", True),
-                                            ("error", True)])
-def test_alert_wash_per_state_and_paints_at_all_progress(island, state, has_wash):
-    island.set_state(state)
-    for _ in range(80):
-        island._tick()
-    assert (island._wash_a > 0) == has_wash
-    if has_wash:
-        assert island._wash_color.name() == di.WASH[state].name()
-    for p in (0.0, 0.5, 1.0):
-        island._p = p
-        island.grab()  # repaint() is a no-op while hidden
-
-
-def test_island_rect_stays_centered_flush_top_within_canvas(island):
+def test_island_rect_stays_centered_flush_top_within_the_window(island):
+    island.notify("word " * 60)
     for p in (0.0, 0.3, 1.0, 1.15):
         island._p = p
         r = island.island_rect()
-        assert r.top() == 0 and r.width() <= di.CANVAS[0] and r.height() <= di.CANVAS[1]
-        assert r.center().x() == pytest.approx(di.CANVAS[0] / 2)
+        assert r.top() == 0 and r.width() <= island.width() and r.height() <= island.height()
+        assert r.center().x() == pytest.approx(island.width() / 2)
 
 
 def test_close_stops_all_timers(island):
-    island.set_state("thinking")
+    timers = (island._spring, island._level, island._outside)
+    click(island)
+    assert all(t.isActive() for t in timers)
     island.close()
-    island.set_state("alert")
-    island.close()
-    assert not any(t.isActive() for t in (island._frame, island._blink, island._revert, island._spring,
-                                          island._min_show))
-    assert island._collapse.state() != QPropertyAnimation.Running
+    assert not any(t.isActive() for t in timers)
 
 
-def _write(path, **status):
-    path.write_text(json.dumps(status), encoding="utf-8")
-
-
-def test_follower_drives_states_toasts_and_telegram(island, tmp_path):
-    status = tmp_path / "status.json"
-    f = di.StatusFollower(island, path=status)
-    _write(status, phase="idle", logs=[], toast={"id": 3, "text": "old toast"})
-    f.poll()
-    assert island.state == "idle"  # a toast present at startup is not replayed
-    f.apply({"phase": "thinking", "logs": ["User: hi"]})
-    assert island.state == "thinking"
-    f.apply({"phase": "executing_tool", "logs": ["User: open notepad"]})
-    assert island.state == "executing"
-    f.apply({"phase": "idle", "logs": ["Ultron: done"]})
-    assert island.state == "done"
-    f.apply({"phase": "idle", "logs": ["Ultron: done"], "toast": {"id": 4, "text": "Battery at 15%"}})
-    assert island.state == "alert" and island._revert.isActive()
-    f.apply({"phase": "idle", "logs": ["Telegram: status?"], "toast": {"id": 4, "text": "Battery at 15%"}})
-    assert island.geometry().size().toTuple() == di.CANVAS
-
-
-def test_first_toast_after_toastless_start_is_shown(island, tmp_path):
-    f = di.StatusFollower(island, path=tmp_path / "status.json")
-    f.apply({"phase": "idle", "logs": []})  # fresh status.json has no toast key
-    f.apply({"phase": "idle", "logs": [], "toast": {"id": 1, "text": "Battery at 90%"}})
-    assert island.state == "alert"
-
+# ---- follower and launch -------------------------------------------------------------------------
 
 def test_follower_skips_unchanged_and_bad_files(island, tmp_path):
     status = tmp_path / "status.json"
@@ -305,13 +750,13 @@ def test_follower_skips_unchanged_and_bad_files(island, tmp_path):
     f.poll()  # missing file: no crash
     status.write_text("{not json", encoding="utf-8")
     f.poll()
-    assert f._mtime is None
-    _write(status, phase="listening")
+    assert f._stamp is None
+    status.write_text(json.dumps({"phase": "listening"}), encoding="utf-8")
     f.poll()
-    assert island.state == "listening"
-    island.set_state("idle")
-    f.poll()  # unchanged mtime: not re-applied
-    assert island.state == "idle"
+    assert island._listening
+    island.set_listening(False)
+    f.poll()  # unchanged file: not re-applied
+    assert not island._listening
 
 
 def test_follower_quits_when_parent_dies(island, monkeypatch):
@@ -365,56 +810,3 @@ def test_island_module_keeps_orchestrator_qt_free():
     from pathlib import Path
     src = Path(main.__file__).read_text(encoding="utf-8")
     assert "--island" in src and "from src.ui.dynamic_island import run_island" in src
-
-
-def _spy(island, monkeypatch):
-    eyes, texts = [], []
-    orig = island._paint_eyes
-    monkeypatch.setattr(island, "_paint_eyes", lambda p, c, sc=1.0: (eyes.append((c, sc)), orig(p, c, sc)))
-    monkeypatch.setattr(di.QPainter, "drawText", lambda self, rect, flags, text: texts.append((rect, text)))
-    return eyes, texts
-
-
-def _settle(island):
-    island._p = 1.0
-    island._spring.stop()
-
-
-def test_eyes_are_centered_and_scale_with_island_when_idle_or_hover(island, monkeypatch):
-    eyes, texts = _spy(island, monkeypatch)
-    cx = di.CANVAS[0] / 2
-    for p in (0.0, 0.4, 1.0):
-        island._p = p
-        island.grab()
-        c, sc = eyes[-1]
-        h = island.island_rect().height()
-        assert c.x() == pytest.approx(cx, abs=0.5) and c.y() == pytest.approx(h / 2, abs=1)
-        assert sc == pytest.approx(h / di.COMPACT[1], abs=0.05)
-    assert eyes[-1][1] > eyes[0][1]  # proportionally larger when expanded
-    _enter(island)
-    _settle(island)
-    island.grab()
-    assert island.island_rect().size().toTuple() == di.HOVER and texts == []
-
-
-@pytest.mark.parametrize("state", di.STATES)
-def test_no_text_and_centered_eyes_in_every_state(island, monkeypatch, state):
-    eyes, texts = _spy(island, monkeypatch)
-    island.set_state(state)
-    _settle(island)
-    island.grab()
-    r = island.island_rect()
-    c, _ = eyes[-1]
-    assert texts == []
-    assert c.x() == pytest.approx(r.center().x(), abs=0.5) and c.y() == pytest.approx(r.height() / 2, abs=1)
-    if state in di.EXPAND_STATES:
-        assert r.size().toTuple() == di.HOVER  # one expanded size: no width jump between expanded states
-
-
-def test_expanded_state_change_keeps_size_and_has_no_text_api(island):
-    _enter(island)
-    _settle(island)
-    for state in ("done", "alert", "error", "idle"):
-        island.set_state(state)
-        assert island.island_rect().size().toTuple() == di.HOVER
-    assert not hasattr(di, "LABEL") and not hasattr(island, "_text_alpha")

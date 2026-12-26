@@ -1,4 +1,5 @@
 """Thread-safe state helper for Ultron HUD web interface with live hardware metrics."""
+import itertools
 import json
 import os
 import threading
@@ -20,6 +21,8 @@ _METRICS_LOCK = threading.Lock()
 # Authoritative HUD state lives in memory; status.json is only a flushed snapshot.
 _STATE: Dict[str, Any] = {"state": "Idle", "updated_at": time.time(), "logs": []}
 _MAX_LOGS = 50
+_MAX_MESSAGES = 10  # shortcut: the island polls every 250 ms, so more than this many in between would be missed
+_MESSAGE_IDS = itertools.count(1)  # never reused: the chat feed merges repeated lines and can be cleared
 
 _METRICS_CACHE: Dict[str, Any] = {}
 _LAST_METRICS_FETCH: float = 0.0
@@ -199,8 +202,12 @@ _PHASE_FROM_STATE = {"idle": "idle", "listening": "listening", "thinking": "thin
 
 
 def update_hud_status(state: Optional[str] = None, log_entry: Optional[str] = None,
-                      phase: Optional[str] = None, channel: Optional[str] = None) -> None:
-    """Thread-safe update of HUD state and logs (deduplicating consecutive identical logs)."""
+                      phase: Optional[str] = None, channel: Optional[str] = None,
+                      pending_approvals: Optional[List[str]] = None, alert: bool = False) -> None:
+    """Thread-safe update of HUD state and logs (deduplicating consecutive identical logs).
+
+    For the island: every "Ultron: ..." entry is also a message, ``alert`` marks one that is not a reply (a newer
+    reply does not replace it), and ``pending_approvals`` are the questions still open."""
     global _THINKING_SINCE
     with _LOCK:
         # A bare "Ultron: ..." entry can be a reminder toast, so it only counts together with the end of the turn.
@@ -216,6 +223,8 @@ def update_hud_status(state: Optional[str] = None, log_entry: Optional[str] = No
             phase = phase or _PHASE_FROM_STATE.get(state.strip().lower())
         if phase:
             _STATE["phase"] = phase
+        if pending_approvals is not None:
+            _STATE["pending_approvals"] = [redact_secrets(question).strip() for question in pending_approvals]
         if channel:
             _STATE["channel"] = channel
 
@@ -228,6 +237,9 @@ def update_hud_status(state: Optional[str] = None, log_entry: Optional[str] = No
                     logs.append(entry)
                     _STATE["logs"] = logs[-_MAX_LOGS:]
                     _STATE["log_times"] = (_STATE.get("log_times", []) + [time.strftime("%H:%M")])[-_MAX_LOGS:]
+            if entry.startswith("Ultron:") and (said := entry[7:].strip()):
+                message = {"id": next(_MESSAGE_IDS), "text": said, "alert": alert}
+                _STATE["messages"] = (_STATE.get("messages", []) + [message])[-_MAX_MESSAGES:]
 
         _STATE["updated_at"] = time.time()
         _flush_locked()
@@ -250,13 +262,13 @@ def push_hud_toast(text: str) -> None:
     with _LOCK:
         prev = _STATE.get("toast") or {}
         _STATE["toast"] = {"id": int(prev.get("id", 0)) + 1, "text": redact_secrets(text).strip()[:300]}
-    update_hud_status(log_entry=f"Ultron: {text}")
+    update_hud_status(log_entry=f"Ultron: {text}", alert=True)
 
 
 def clear_hud_logs() -> None:
     """Clear conversation history logs."""
     with _LOCK:
-        _STATE["logs"], _STATE["log_times"] = [], []
+        _STATE["logs"], _STATE["log_times"], _STATE["messages"] = [], [], []
         _STATE["updated_at"] = time.time()
         _flush_locked()
 

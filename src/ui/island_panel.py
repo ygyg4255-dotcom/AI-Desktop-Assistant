@@ -1,4 +1,4 @@
-"""Click-to-toggle popup that shows the real web HUD under the Dynamic Island.
+"""Popup that shows the real web HUD under the Dynamic Island, toggled by its Settings button.
 
 The HUD lives in a WebView2 window hosted by a child process (``src/ui/hud_popup.py``) that is
 started on the first click and then kept alive hidden, so later clicks show it instantly. This
@@ -116,6 +116,7 @@ class HudPopup(QObject):
 
     def _on_shown(self) -> None:
         self._shown = True
+        self._island.raise_()  # a long message can reach into the popup, which opens on top
 
     # ---- open / close ---------------------------------------------------------------------
     def target(self) -> QRect:

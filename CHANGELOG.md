@@ -4,6 +4,22 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Changed (2026-12-25: island)
+- The island has no eyes any more. At rest it is a slim black bar; expanded it shows a live microphone waveform and a Settings button.
+- Replies, reminders, alerts and approval requests show their full text on the island, which grows downward to fit. A text taller than 90% of
+  the screen scrolls with the mouse wheel. This includes replies to commands sent from Telegram.
+- The island is black with light gray content in every state. The blue, green, amber and red tints are gone, and emoji are gray.
+- A click on the island expands or collapses it (hovering no longer does). A click elsewhere collapses it unless a message is waiting.
+- Only the Settings button opens the HUD. Before, any click on the island did.
+- A message keeps the island expanded until you click it (an alert used to vanish after 2.5 seconds). A new reply replaces the last one, but
+  not an alert or an approval request. An approval also clears when it is answered in the HUD or Telegram.
+
+### Fixed (2026-12-25: island)
+- A pending approval or a failed turn showed as a green "done" on the island. It now shows the question, or that the request failed.
+- A request that failed on an unexpected error left no message at all. Now the chat and the island say so.
+- The island did not show reminders, nor a configuration error found at startup.
+- A quick touchpad tap outside the HUD popup could go unnoticed.
+
 ### Changed (2026-12-25: battery alerts)
 - Battery alerts are saved and survive a restart (they were lost silently before). A level crossed while Ultron was off is reported after it starts.
 - `set_battery_alert`, `list_battery_alerts` and `cancel_battery_alert` replace `battery_alert`. An alert can repeat, with one notice per crossing.

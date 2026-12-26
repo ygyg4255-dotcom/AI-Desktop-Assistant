@@ -2,7 +2,7 @@
 
 ## Project Overview
 Ultron is an autonomous Windows desktop assistant: a headless Python orchestrator with a
-local Flask "radar" HUD (shown in an embedded WebView2 popup opened from the island), always-on voice (wake word, VAD, faster-whisper STT,
+local Flask "radar" HUD (shown in an embedded WebView2 popup opened from the island's Settings button), always-on voice (wake word, VAD, faster-whisper STT,
 TTS), desktop/file/app automation tools behind a permission gate, and remote control plus
 approvals over Telegram. Chat and tools talk only to the Anthropic Claude API; an optional `GROQ_API_KEY` sends
 recorded speech (STT only) to Groq Whisper.
@@ -14,8 +14,11 @@ recorded speech (STT only) to Groq Whisper.
   It must not import PySide6. `src/services/single_instance.py` (named mutex, taken right after `setup_logging()`) makes a second
   launch log a warning and exit before it touches any shared state.
   When `DYNAMIC_ISLAND_ENABLED` is true (default), it also spawns `main.py --island <pid>` (frozen: `Ultron.exe --island`):
-  `src/ui/dynamic_island.py`, a PySide6 top-center notch with reactive eyes. One fixed 260x54 translucent canvas (geometry never set during animation); the black island is painted inside it: 150x36 at rest, spring-expanded (210x54, the single expanded size) on hover or on alert/done/error: eyes only, **no text is ever rendered in any state**, eyes centered and scaled with the animated island, 340 ms bezier collapse, min-show and hold timers (done 5 s, error 8 s), per-state bottom Alert Wash, `setMask` click-through. Eye colour: white idle, blue listening/thinking/executing, green done, amber alert, red error. Timers stop when settled (0% idle CPU). It runs in its own process. It follows
-  Ultron by polling `status.json` (phase, toast, last log), exits when the parent pid dies and is terminated on shutdown.
+  `src/ui/dynamic_island.py`, a PySide6 top-center island, black (#0A0A0A) with light gray content in **every** state, never a status color: a slim 120x10 bar at rest (no eyes, hover does nothing); expanded it is 250 px wide with a recorder-style waveform, a Settings gear and, under them, the full text of the unread messages. Only the height follows the text (54 px without one, at most 90% of the screen; a longer text scrolls with the mouse wheel).
+  Rules: a click on the island expands it, or collapses it and counts its messages as seen; a click elsewhere collapses only what the user opened (`OutsideClickWatcher`, polled only then); a message (`notify()`) stays until the island is clicked or its approval is answered elsewhere. A new reply replaces the last reply, never an alert or an approval. Phases and Alt+R change nothing on the slim bar. **Only the Settings button opens the HUD popup**; the island is raised in front of it when a message arrives and when the popup opens.
+  Texts come from `status.json`: `update_hud_status()` turns every `Ultron: ...` log entry into a `messages` item (id, uncut text, `alert=True` when it is not a reply) and `pending_approvals` lists the open questions (`create_request(prompt=...)`, the same text as the chat reply, so it is shown once). Both are redacted; clearing the chat empties `messages`. The file is reset at launch, so the island also shows what was raised before it started (config error, overdue reminder).
+  The text is painted through a `Format_Grayscale8` image, because Windows draws emoji (most replies start with a green check mark) and ClearType edges in color. The offscreen test platform shows neither: `test_text_is_gray_in_real_windows_rendering` paints on the real one.
+  The waveform is the real mic RMS from `GET /level` (launch token), sampled only while the user has the island open or is speaking; it is flat while the mic is muted or Ultron speaks. The translucent window is resized only before the island grows and after it has shrunk, never per frame; spring expand, 340 ms bezier collapse, `setMask` click-through. Timers stop when settled (0% idle CPU). It runs in its own process, polls `status.json`, exits when the parent pid dies and is terminated on shutdown.
   `src/ui/` also holds `hud_popup.py` (embedded WebView2 HUD popup, `main.py --hud-popup`; hidden from taskbar/Alt+Tab, dismissed by outside click) and `island_panel.py` (island-side popup launcher/toggle). There is no external-browser HUD launcher; the legacy PySide6 capsule UI was removed.
 - `ui_server.py`: Flask HUD server on `127.0.0.1:5000` (falls back to 5001), serving `ui/`
   and the JSON API (`/status`, `/config`, `/test_config`, `/command`, `/clear_logs`,
@@ -189,7 +192,7 @@ queued) while any other provider is active. Call it again after every `router.co
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **3063 passed, 2 skipped** (full suite, run 2026-12-25) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **3078 passed, 2 skipped** (full suite, run 2026-12-26) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

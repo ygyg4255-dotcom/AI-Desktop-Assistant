@@ -278,6 +278,10 @@ _PROVIDER_MESSAGES = {  # kind -> (English, Arabic); never includes raw provider
 }
 
 
+_CRASHED = ("Something went wrong and I could not finish your request. The details are in ultron.log.",
+            "حدث خطأ غير متوقع ولم أتمكن من إكمال طلبك. التفاصيل في ultron.log.")
+
+
 class MalformedModelResponse(ValueError):
     """The provider answered, but not with a usable Messages-API object."""
 
@@ -1215,15 +1219,16 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         if self._approvals is None:
             return (f"يتطلب هذا الإجراء موافقة ولم يتم تنفيذه: {summary}" if arabic
                     else f"This action needs approval and was not run: {summary}")
+        prompt = self.approval_wait_message(self._origin, tool_name, summary, arabic,
+                                            pin=self._approvals.pin_required, args=strip_internal_keys(tool_input))
         rid = self._approvals.create_request(
-            tool_name, strip_internal_keys(tool_input), channel=self._origin, summary=summary
+            tool_name, strip_internal_keys(tool_input), channel=self._origin, summary=summary, prompt=prompt
         )
         req = self._approvals.get(rid)
         if req is not None:
             req.meta["tainted"] = self._turn_tainted  # HUD warns when untrusted content may have steered this
         update_hud_status(phase="awaiting_approval", log_entry=f"Approval pending: {tool_name} — {summary}")
-        return self.approval_wait_message(self._origin, tool_name, summary, arabic,
-                                          pin=self._approvals.pin_required, args=strip_internal_keys(tool_input))
+        return prompt
 
     def _approval_response(self, tool_name: str, tool_input: Dict[str, Any], result: ToolResult,
                            user_message: str, tools_used: List[str],
@@ -1477,7 +1482,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         thread.start()
         return future
 
-    def _process_sync(self, *args, **kwargs) -> AgentResponse:
+    def _process_sync(self, user_message: str, **kwargs) -> AgentResponse:
         """Serialized entry point: only one turn may touch the shared per-turn state at a time."""
         with self._run_lock:
             resp = None
@@ -1485,9 +1490,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._turn_id = turn_id
             usage_tracker.begin_turn(turn_id)
             try:
-                resp = self._process_unlocked(*args, **kwargs)
+                resp = self._process_unlocked(user_message, **kwargs)
             except Exception:
-                update_hud_status(phase="error")
+                update_hud_status(phase="error", log_entry=f"Ultron: {_CRASHED[1 if _is_arabic(user_message) else 0]}")
                 raise
             finally:
                 self._flush_turn(turn_id, resp)
