@@ -27,7 +27,7 @@ from src.services.reminder_service import Reminder
 from src.services.service_health import PHASES
 from src.ui import dynamic_island as di
 
-SLIM, OPEN = (120, 10), (250, 54)  # the bar at rest, and what a click opens when there is no message
+SLIM, OPEN = (120, 10), (250, 36)  # the bar at rest, and what a click opens when there is no message
 
 
 @pytest.fixture(scope="module")
@@ -119,7 +119,16 @@ def light(island, rect=None):
 
 def text_pixels(island):
     """The light pixels under the waveform and the Settings button."""
-    return light(island, island.island_rect().adjusted(0, 46, 0, 0))
+    return light(island, island.island_rect().adjusted(0, 34, 0, 0))
+
+
+def bars(island):
+    """(left, right, height) in pixels of every painted waveform bar."""
+    points = light(island, QRectF(0, 0, island.settings.x(), OPEN[1]))
+    height = {x: len([p for p in points if p[0] == x]) for x, _ in points}
+    lefts = sorted(x for x in height if x - 1 not in height)
+    rights = sorted(x for x in height if x + 1 not in height)
+    return [(a, b, max(height[x] for x in range(a, b + 1))) for a, b in zip(lefts, rights)]
 
 
 def rgb(image):
@@ -148,7 +157,7 @@ def test_notch_is_centered_and_flush_top(screen, size, expected):
 def test_initial_geometry_flush_top_center(island):
     screen = island._screen.geometry()
     g = island.geometry()
-    assert g.y() == screen.y() and g.size().toTuple() == (260, 54)
+    assert g.y() == screen.y() and g.size().toTuple() == (260, 36)
     assert size(island) == SLIM
     assert abs((g.x() + g.width() / 2) - (screen.x() + screen.width() / 2)) <= 1
 
@@ -212,20 +221,40 @@ def test_expanded_has_a_waveform_and_a_settings_button(island):
     click(island)
     settle(island)
     button = QRectF(island.settings.geometry())
-    wave = QRectF(0, 0, button.left(), 54)
     assert size(island) == OPEN
     assert island.settings.isVisibleTo(island) and island.settings.accessibleName() == "Settings"
     assert island.island_rect().contains(button) and len(light(island, button)) > 40
-    quiet = len(light(island, wave))
-    for _ in range(di.BARS):
-        island.push_level(0.15)
-    assert len(light(island, wave)) > 3 * quiet > 0  # the bars rise with the voice
+    assert len(bars(island)) == 4
+
+
+def test_waveform_is_four_short_bars_close_together_in_the_center(island):
+    click(island)
+    settle(island)
+    for _ in range(4):
+        island.push_level(5.0)  # as loud as it gets
+    painted = bars(island)
+    assert len(painted) == 4
+    left, right = painted[0][0], painted[-1][1]
+    assert left + right + 1 == 2 * island.island_rect().center().x()
+    assert right - left < 24 and all(b[0] - a[1] <= 3 for a, b in zip(painted, painted[1:]))
+    assert all(10 < h < OPEN[1] / 2 for *_, h in painted)
+
+
+def test_each_bar_is_as_tall_as_its_sample_is_loud(island):
+    click(island)
+    settle(island)
+    silent = [h for *_, h in bars(island)]
+    assert len(set(silent)) == 1 and silent[0] <= 4  # muted, or Ultron speaks: flat
+    for rms in (0.0, 0.01, 0.05, 5.0):
+        island.push_level(rms)
+    heights = [h for *_, h in bars(island)]
+    assert heights[0] == silent[0] and heights == sorted(set(heights))
 
 
 def test_a_message_keeps_the_waveform_and_the_settings_button(island):
     click(island)
     settle(island)
-    header = QRectF(0, 0, 260, 46)
+    header = QRectF(0, 0, 260, 34)
     without = light(island, header)
     island.notify("Opened Notepad.")
     settle(island)
@@ -276,7 +305,7 @@ def test_nothing_runs_while_idle_and_polling_stops_with_the_collapse(island):
 # ---- message text and height -------------------------------------------------------------------
 
 def test_island_grows_down_to_fit_the_message_and_never_sideways(island):
-    last = 54
+    last = OPEN[1]
     for text in ("Done.", "word " * 40, "word " * 120):
         island.notify(text)
         settle(island)
@@ -287,7 +316,7 @@ def test_island_grows_down_to_fit_the_message_and_never_sideways(island):
         last = height
         click(island)
         settle(island)
-        assert size(island) == SLIM and island.geometry().height() == 54
+        assert size(island) == SLIM and island.geometry().height() == OPEN[1]
     click(island)
     settle(island)
     assert size(island) == OPEN  # no message: back to the plain height
@@ -354,7 +383,7 @@ def test_the_window_never_resizes_while_the_island_moves(island):
         island._collapse.setCurrentTime(t)
         assert island.height() == after
     settle(island)
-    assert island.height() == 54
+    assert island.height() == OPEN[1]
 
 
 def test_a_message_taller_than_the_screen_scrolls_to_its_end(island):
@@ -453,7 +482,7 @@ def test_message_stays_until_the_island_is_clicked(island, ultron, kind, opened_
         hud_status.update_hud_status(phase=phase)
         ultron.poll()
         settle(island)
-        assert shown(island) == text and size(island) == (250, height) and height > 54, phase
+        assert shown(island) == text and size(island) == (250, height) and height > OPEN[1], phase
     assert not island._spring.isActive() and not island._outside.isActive()  # no timer will close it
     click(island)
     hud_status.update_hud_status(phase="listening")

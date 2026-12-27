@@ -1,6 +1,6 @@
 """Dynamic Island: a slim black bar docked at the top center of the screen. A click expands it.
 
-Expanded, it shows a recorder-style waveform of the microphone and a Settings button, the only thing that
+Expanded, it shows four small bars that follow the microphone and a Settings button, the only thing that
 opens the web HUD. An unread message (reply, alert, approval) expands it too: its full text stands under the
 waveform and the island grows downward to fit. Black and light gray in every state; no color means anything.
 
@@ -35,8 +35,8 @@ logger = get_logger(__name__)
 BASE_DIR = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).resolve().parents[2])
 
 COMPACT = (120, 10)  # resting size: a slim bar
-EXPANDED = (250, 54)  # expanded size; a message makes it taller, never wider
-CANVAS = (260, 54)  # the window without a message; the extra width is for the spring's overshoot
+EXPANDED = (250, 36)  # expanded size; a message makes it taller, never wider
+CANVAS = (260, 36)  # the window without a message; the extra width is for the spring's overshoot
 MAX_HEIGHT = 0.9  # of the screen; a longer message scrolls with the mouse wheel
 RADIUS = 26
 COLLAPSE_MS = 340
@@ -46,9 +46,10 @@ SPRING_RESPONSE, SPRING_DAMPING = 0.5, 0.72
 POLL_MS = 250
 LEVEL_MS = 100  # one waveform bar per microphone sample
 OUTSIDE_MS = 30
-BARS, BAR_W, BAR_STEP, BAR_MIN, BAR_MAX, WAVE_X = 30, 3, 6, 5, 30, 24
-SETTINGS_RECT = (212, 12, 30, 30)
-TEXT_X, TEXT_Y, TEXT_W, TEXT_BOTTOM = WAVE_X, 52, 212, 16  # the message; multiples of 4 keep it sharp at 125% scaling
+BARS, BAR_W, BAR_STEP, BAR_MIN, BAR_MAX = 4, 3, 5, 4, 16
+WAVE_X = (CANVAS[0] - BAR_STEP * (BARS - 1) - BAR_W) / 2  # centered
+SETTINGS_RECT = (212, 3, 30, 30)
+TEXT_X, TEXT_Y, TEXT_W, TEXT_BOTTOM = 24, 36, 212, 16  # the message; multiples of 4 keep it sharp at 125% scaling
 SURFACE, LIGHT = QColor("#0A0A0A"), QColor("#EDEDED")
 
 
@@ -401,15 +402,15 @@ class DynamicIsland(QWidget):
             p.fillRect(QRectF(TEXT_X + TEXT_W + 6, TEXT_Y + (view - bar) * self._scroll / self._overflow, 2, bar), c)
 
     def _paint_waveform(self, p: QPainter) -> None:
-        """Audio-recorder bars, newest on the right, older ones fading out."""
+        """The last four microphone samples, newest on the right."""
         if not self.content_opacity():
             return
         p.setPen(Qt.NoPen)
         c = QColor(LIGHT)
+        c.setAlphaF(self.content_opacity())
+        p.setBrush(c)
         for i, level in enumerate(self._levels):
             h = BAR_MIN + (BAR_MAX - BAR_MIN) * level
-            c.setAlphaF(self.content_opacity() * (0.35 + 0.65 * (i + 1) / BARS))
-            p.setBrush(c)
             p.drawRoundedRect(QRectF(WAVE_X + i * BAR_STEP, (EXPANDED[1] - h) / 2, BAR_W, h), BAR_W / 2, BAR_W / 2)
 
     def closeEvent(self, event):
