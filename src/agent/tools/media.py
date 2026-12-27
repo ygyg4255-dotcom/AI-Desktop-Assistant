@@ -1,6 +1,7 @@
 """YouTube, media keys, music, screen capture and camera tools."""
 from typing import Dict, Any, List, Optional
 import os
+import tempfile
 import time
 import re
 import urllib.request
@@ -10,10 +11,10 @@ import html
 from src.services.telegram_service import send_photo, send_telegram_photo
 from src.config.log import get_logger
 import src.agent.screen_geometry as geo
-from src.agent.vision import CameraError, capture_camera_jpeg, compress_image_file, image_block, jpeg_dimensions
+from src.agent.vision import CameraError, capture_camera_jpeg, compress_image, grab_screen, image_block, jpeg_dimensions
 from src.services import media_service
 from src.services.camera_service import CameraServiceError, get_camera_service
-from src.agent.tools.base import ToolResult, _has_control_chars, _tool_error
+from src.agent.tools.base import ToolResult, _as_bool, _has_control_chars, _tool_error
 from src.agent.tools.web import _open_url_cdp_first
 from src.agent.tools.comms import _telegram_credentials
 
@@ -298,10 +299,8 @@ def handle_youtube_play_and_summarize(params: Dict[str, Any]) -> ToolResult:
 
 
 def handle_capture_and_inspect_screen(params: Dict[str, Any]) -> ToolResult:
-    """Capture a screenshot of the user's desktop, inspect open/active windows, and deliver to Telegram."""
-    send_to_telegram = params.get("send_to_telegram", True)
-    if isinstance(send_to_telegram, str):
-        send_to_telegram = send_to_telegram.lower() in ("true", "1", "yes")
+    """Look at the user's desktop and its open/active windows; deliver the picture to Telegram only when asked."""
+    send_to_telegram = _as_bool(params.get("send_to_telegram"))
 
     caption = params.get("caption", "").strip()
 
@@ -337,51 +336,17 @@ def handle_capture_and_inspect_screen(params: Dict[str, Any]) -> ToolResult:
         except Exception:
             active_window = "Desktop"
 
-    # 2. Capture screenshot of the Windows Desktop
-    import time
-    screenshot_dir = Path.home() / ".ai-desktop-assistant" / "screenshots"
-    screenshot_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = int(time.time())
-    screenshot_path = screenshot_dir / f"screenshot_{timestamp}.png"
-
-    screenshot_captured = False
-    error_msg = ""
-
-    # Primary method: PIL.ImageGrab. DPI awareness must be on BEFORE the grab so the image is in
-    # physical pixels, and only the primary screen is grabbed so it shares pyautogui's coordinate space.
-    geo.ensure_dpi_aware()
+    # 2. Capture the desktop in memory: a look must leave no file behind
     try:
-        from PIL import ImageGrab
-        img = ImageGrab.grab(all_screens=False)
-        img.save(str(screenshot_path), format="PNG")
-        screenshot_captured = True
+        screen_image = grab_screen()
     except Exception as e:
-        # Fallback 1: pyautogui
-        try:
-            import pyautogui
-            screenshot = pyautogui.screenshot()
-            screenshot.save(str(screenshot_path))
-            screenshot_captured = True
-        except Exception as e2:
-            # Fallback 2: PySide6 QGuiApplication
-            try:
-                from PySide6.QtGui import QGuiApplication
-                screen = QGuiApplication.primaryScreen()
-                if screen:
-                    pix = screen.grabWindow(0)
-                    pix.save(str(screenshot_path), "PNG")
-                    screenshot_captured = True
-            except Exception as e3:
-                error_msg = f"Screen grab failed: {e}; {e2}; {e3}"
-
-    if not screenshot_captured or not screenshot_path.exists():
         return ToolResult(
             success=False,
             output={
                 "active_window": active_window,
                 "visible_windows": visible_windows[:15],
             },
-            error=f"Could not capture desktop screen: {error_msg}"
+            error=f"Could not capture desktop screen: {e}"
         )
 
     # 3. Deliver to Telegram if requested
@@ -391,12 +356,15 @@ def handle_capture_and_inspect_screen(params: Dict[str, Any]) -> ToolResult:
         bot_token, chat_id = _telegram_credentials()
         photo_caption = caption or f"🖥️ Live Screen: {active_window}"
         if bot_token and chat_id:
-            sent_telegram = send_telegram_photo(
-                image_path=str(screenshot_path),
-                caption=photo_caption,
-                token=bot_token,
-                chat_id=chat_id
-            )
+            with tempfile.TemporaryDirectory(prefix="ultron-shot-") as tmp:  # the upload needs a file; deleted right after
+                screenshot_path = Path(tmp) / "screenshot.png"
+                screen_image.save(str(screenshot_path), format="PNG")
+                sent_telegram = send_telegram_photo(
+                    image_path=str(screenshot_path),
+                    caption=photo_caption,
+                    token=bot_token,
+                    chat_id=chat_id
+                )
             telegram_status = (
                 " Screenshot sent to your Telegram." if sent_telegram else
                 " Captured screen, but failed to send screenshot to Telegram: upload failed or timed out (see ultron.log)."
@@ -408,7 +376,7 @@ def handle_capture_and_inspect_screen(params: Dict[str, Any]) -> ToolResult:
     image = None
     image_size = None
     try:
-        jpeg = compress_image_file(screenshot_path)
+        jpeg = compress_image(screen_image)
         image = image_block(jpeg)
         image_size = jpeg_dimensions(jpeg)
     except Exception as e:
@@ -423,7 +391,7 @@ def handle_capture_and_inspect_screen(params: Dict[str, Any]) -> ToolResult:
     summary = (
         f"Active window: '{active_window}'. "
         f"Open applications: {top_apps}. "
-        f"Screenshot captured at '{screenshot_path}'.{telegram_status}"
+        f"Screenshot captured.{telegram_status}"
     )
     if image:
         summary += " The screenshot image is attached for you to look at."
@@ -436,7 +404,6 @@ def handle_capture_and_inspect_screen(params: Dict[str, Any]) -> ToolResult:
         output={
             "active_window": active_window,
             "visible_windows": visible_windows[:15],
-            "screenshot_path": str(screenshot_path),
             "sent_to_telegram": sent_telegram,
             "image_attached": image is not None,
             "screenshot_size": list(image_size) if image_size else None,

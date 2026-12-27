@@ -227,7 +227,7 @@ def test_expanded_has_a_waveform_and_a_settings_button(island):
     assert len(bars(island)) == 4
 
 
-def test_waveform_is_four_short_bars_close_together_in_the_center(island):
+def test_waveform_is_four_short_bars_on_the_left_opposite_the_gear(island):
     click(island)
     settle(island)
     for _ in range(4):
@@ -235,7 +235,11 @@ def test_waveform_is_four_short_bars_close_together_in_the_center(island):
     painted = bars(island)
     assert len(painted) == 4
     left, right = painted[0][0], painted[-1][1]
-    assert left + right + 1 == 2 * island.island_rect().center().x()
+    gear = max(x for x, _ in light(island, QRectF(island.settings.geometry())))
+    edge = island.island_rect()
+    assert abs((left - edge.left()) - (edge.right() - gear - 1)) <= 1  # the same space on both sides
+    rows = [y for _, y in light(island, QRectF(0, 0, island.settings.x(), OPEN[1]))]
+    assert min(rows) + max(rows) + 1 == OPEN[1] and max(rows) < di.TEXT_Y  # centered, clear of the message
     assert right - left < 24 and all(b[0] - a[1] <= 3 for a, b in zip(painted, painted[1:]))
     assert all(10 < h < OPEN[1] / 2 for *_, h in painted)
 

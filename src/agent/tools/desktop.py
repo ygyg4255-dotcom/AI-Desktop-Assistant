@@ -6,7 +6,7 @@ import platform
 import re
 from src.config.log import get_logger, redact_secrets
 import src.agent.screen_geometry as geo
-from src.agent.permissions import foreground_is_shell, needs_approval_gui_hotkey, needs_approval_gui_type, protected_process_reason
+from src.agent.permissions import foreground_is_password_prompt, foreground_is_shell, needs_approval_gui_hotkey, needs_approval_gui_type, protected_process_reason
 from src.agent.local_router import parse_move_command
 from src.agent.tools.base import ToolResult
 
@@ -579,8 +579,14 @@ def handle_move_application_window(params: Dict[str, Any]) -> ToolResult:
     return _with_foreground(_move_application_window(params))
 
 
+_PASSWORD_PROMPT_ERROR = ("Refused: a Windows password prompt or administrator prompt has the focus. "
+                          "Ask the user to complete it themselves.")
+
+
 def _run_gui(action) -> ToolResult:
     """Run ``action(pyautogui)`` and map pyautogui errors (incl. the fail-safe) to a ToolResult."""
+    if foreground_is_password_prompt():
+        return ToolResult(success=False, output=None, error=_PASSWORD_PROMPT_ERROR)
     try:
         return action(_load_pyautogui())
     except Exception as e:  # pyautogui.FailSafeException is matched by name (also works with mocks)
@@ -902,6 +908,8 @@ def handle_clipboard_manager(params: Dict[str, Any], approved: bool = False) -> 
 
     # 4. Paste into active window
     if action in ("paste", "لصق", "الصق"):
+        if foreground_is_password_prompt():
+            return ToolResult(success=False, output=None, error=_PASSWORD_PROMPT_ERROR)
         if not approved and foreground_is_shell(_foreground_window_title()):  # A-4: a paste submits a command line
             return ToolResult(success=False, output=None, requires_permission=True, is_dangerous=True,
                               permission_message="Paste into the focused shell window (it can run a command)")

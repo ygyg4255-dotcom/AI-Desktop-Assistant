@@ -7,6 +7,7 @@ blocks], "stop_reason", "usage"}``. Anthropic itself stays on ``AIClient`` (prom
 
 import ipaddress
 import json
+import re
 import socket
 import time
 import urllib.error
@@ -126,6 +127,22 @@ def to_openai_messages(system: Any, messages: List[Dict[str, Any]]) -> List[Dict
     return out
 
 
+_NO_IMAGE = ("[A picture was attached here, but this model cannot see images. Do not describe the screen, do not guess "
+             "positions on it, and do not say that a result was seen on it.]")
+
+
+def _has_images(payload: Dict[str, Any]) -> bool:
+    return any(isinstance(b, dict) and b.get("type") == "image"
+               for m in payload.get("messages") or [] if isinstance(m.get("content"), list) for b in m["content"])
+
+
+def _without_images(payload: Dict[str, Any]) -> Dict[str, Any]:
+    return {**payload, "messages": [
+        {**m, "content": [{"type": "text", "text": _NO_IMAGE} if isinstance(b, dict) and b.get("type") == "image" else b
+                          for b in m["content"]]} if isinstance(m.get("content"), list) else m
+        for m in payload["messages"]]}
+
+
 def to_openai_request(payload: Dict[str, Any], model: str, stream: bool = False) -> Dict[str, Any]:
     body: Dict[str, Any] = {"model": model, "messages": to_openai_messages(payload.get("system"), payload.get("messages") or [])}
     if payload.get("max_tokens"):
@@ -227,9 +244,41 @@ class OpenAICompatClient:
         self.provider, self._base_url, self._api_key = provider, base_url or "", api_key or ""
         self._model, self._timeout = model, timeout
         self._cancel_flag = False
+        self._sees: Optional[bool] = None  # whether the model accepts pictures; None until one was sent
 
     def cancel(self) -> None:
         self._cancel_flag = True
+
+    def _sees_images(self) -> bool:
+        """False once the model is known to be text-only. Ollama is asked, because some of its models ignore a picture silently."""
+        if self._sees is None and self.provider == "ollama":
+            url = chat_url(self.provider, self._base_url).removesuffix("/v1/chat/completions") + "/api/show"
+            req = urllib.request.Request(url, data=json.dumps({"model": self._model}).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urllib.request.build_opener(_NoRedirect(), urllib.request.ProxyHandler({})).open(req, timeout=5) as resp:
+                    info = json.loads(resp.read().decode("utf-8"))
+                # "capabilities" is missing before Ollama 0.6; a vision model has a projector there
+                self._sees = "vision" in info["capabilities"] if "capabilities" in info else bool(info.get("projector_info"))
+            except (OSError, ValueError) as e:
+                logger.debug("Ollama did not say whether %s sees images: %s", self._model, e)
+                return False  # unknown: never let it invent what is on the screen; asked again next time
+        return self._sees is not False
+
+    def _send(self, payload: Dict[str, Any], max_attempts: int, backoff: float, stream: bool = False):
+        """(open response, True when the pictures had to be left out because the model cannot see them)."""
+        images = _has_images(payload)
+        if images and not self._sees_images():
+            return self._open(to_openai_request(_without_images(payload), self._model, stream), max_attempts, backoff), True
+        try:
+            return self._open(to_openai_request(payload, self._model, stream), max_attempts, backoff), False
+        except ConnectionError as e:
+            if not images or not re.match(r"HTTP (?:400|404|415|422)\b", str(e)):
+                raise
+            resp = self._open(to_openai_request(_without_images(payload), self._model, stream), max_attempts, backoff)
+            self._sees = False  # only now: the same request without pictures was accepted
+            logger.info("%s refused a picture; continuing without images", self._model)
+            return resp, True
 
     def _billed_as(self, model: str) -> str:
         return f"ollama/{model}" if self.provider == "ollama" else model  # runs on this PC: counted, but free
@@ -268,16 +317,22 @@ class OpenAICompatClient:
 
     def make_tool_request(self, payload: Dict[str, Any], max_attempts: int = 3, backoff: float = 1.5) -> Dict[str, Any]:
         self._cancel_flag = False
-        with self._open(to_openai_request(payload, self._model), max_attempts, backoff) as resp:
+        resp, dropped = self._send(payload, max_attempts, backoff)
+        with resp:
             out = from_openai_response(json.loads(resp.read().decode("utf-8")), self._model)
+        if dropped:
+            out["images_dropped"] = True  # the executor must not count a look at the screen as seen
         log_usage(out["usage"], self._billed_as(out.get("model") or self._model))
         return out
 
     def stream_tool_request(self, payload: Dict[str, Any], on_text: Optional[Callable[[str], None]] = None,
                             max_attempts: int = 3, backoff: float = 1.5) -> Dict[str, Any]:
         self._cancel_flag = False
-        with self._open(to_openai_request(payload, self._model, stream=True), max_attempts, backoff) as resp:
+        resp, dropped = self._send(payload, max_attempts, backoff, stream=True)
+        with resp:
             out = parse_openai_stream(resp, self._model, on_text, lambda: self._cancel_flag)
+        if dropped:
+            out["images_dropped"] = True
         # usage is 0/0 unless the provider sent a usage chunk; record() skips an empty dict only, so zeros still count the call
         log_usage(out["usage"], self._billed_as(out.get("model") or self._model))
         return out

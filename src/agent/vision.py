@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Tuple, Union
 
+from src.agent.screen_geometry import ensure_dpi_aware
 from src.config.log import get_logger
 
 logger = get_logger(__name__)
@@ -23,6 +24,14 @@ CAMERA_PLACEHOLDER = "[Camera photo captured]"
 
 # Any long unbroken base64-looking run (a screenshot is tens of KB; prose never has this).
 _BASE64_BLOB = re.compile(r"[A-Za-z0-9+/]{1000,}={0,2}")
+
+
+def grab_screen(all_screens: bool = False):
+    """The primary screen (or every monitor) as a PIL image, in memory only. Raises OSError when it cannot be read (locked, UAC prompt)."""
+    ensure_dpi_aware()  # before the grab: physical pixels, the coordinate space pyautogui clicks in
+    from PIL import ImageGrab
+
+    return ImageGrab.grab(all_screens=all_screens)
 
 
 def compress_image(img, max_width: int = MAX_WIDTH, quality: int = JPEG_QUALITY) -> bytes:

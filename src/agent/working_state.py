@@ -127,6 +127,8 @@ class WorkingState:
         self.last_listing: Optional[Dict[str, Any]] = None         # {path, entries: [{name, type}], ts}
         self.last_sizes: Optional[Dict[str, Any]] = None           # {items: [{name, type, size}], ts}; size in bytes or None
         self.pending_plan: List[str] = []  # user messages of a request not acted on yet, oldest first
+        self.screen_reply = ""  # the last reply when it came from a look at the screen: history keeps only a placeholder
+        self._screen_ts: Optional[float] = None  # last look or on-screen input; None once a WhatsApp chat was used after it
         self._items: Dict[str, Dict[str, Any]] = {}  # name -> {name, status, detail, turn, ts[, xy]}, last touched last
         self._turn = 0
 
@@ -180,6 +182,10 @@ class WorkingState:
         wrong = [i for i in placed if i["status"] != "moved"]
         return f"{len(placed) - len(wrong)} of {len(placed)} moved icons confirmed in place" + (
             "; " + "; ".join(f"'{i['name']}' {i['status']}: {i['detail']}" for i in wrong) if wrong else "")
+
+    def on_screen(self) -> bool:
+        """The screen is what "what did it reply?" is about: it was used lately, and no chat was used after it."""
+        return self._screen_ts is not None and time.monotonic() - self._screen_ts <= _LISTING_TTL
 
     def listing(self) -> Optional[Dict[str, Any]]:
         """The last inspected folder, or None when there is none or it is too old."""
@@ -252,6 +258,10 @@ class WorkingState:
         """Record the effect of a SUCCESSFUL tool call; unknown tools are ignored."""
         out = output if isinstance(output, dict) else {}
         inp = tool_input or {}
+        if tool_name.startswith("gui_") or tool_name == "capture_and_inspect_screen":
+            self._screen_ts = time.monotonic()
+        elif tool_name.startswith("whatsapp_"):
+            self._screen_ts = None
         if tool_name == "window_control" and inp.get("action") == "focus":
             self.last_focused_window = {"title": _clean(inp.get("title")), "hwnd": out.get("hwnd")}
         elif tool_name == "move_application_window":

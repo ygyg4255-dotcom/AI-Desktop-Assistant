@@ -59,6 +59,12 @@ def parse_move_command(text: str) -> Optional[Tuple[str, str, str]]:
     return (name, position, "window") if _APP_HINT.search(name) else None
 
 
+# "what did it reply" / "ماذا اجاب جمناي": a pronoun, an app or a page, never a WhatsApp contact.
+_NOT_A_CONTACT_RE = re.compile(
+    r"(?:it|you|i|he|she|they|gemini|chat\s?gpt|copilot|claude|the\s+(?:page|site|website|app|window|screen|program)"
+    r"|لي|لك|جمناي|جيميناي|جيمني|شات\s+جي|كلود|كوبايلوت|(?:ال)?(?:صفحة|موقع|تطبيق|نافذة|شاشة|برنامج))\b", re.IGNORECASE)
+
+
 def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
     """Match direct system control and YouTube commands to bypass LLM latency."""
     if not prompt:
@@ -439,8 +445,10 @@ def _match_legacy_intent(prompt: str) -> Optional[Dict[str, Any]]:
                 else (f"✅ Reading '{chat_target}' reply..." if chat_target else "✅ Reading latest WhatsApp messages...")
             )
 
-        if not chat_target and not is_arabic and not has_wa_keyword and not has_meta_ai:
-            return None  # L-8: "read my message to john" is not a WhatsApp request; let the LLM decide
+        named = chat_target and not _NOT_A_CONTACT_RE.match(chat_target)
+        if (not named and not has_wa_keyword and not has_meta_ai
+                and (not is_arabic or re.search(r"ماذا|شو|ايش", clean_p))):
+            return None  # L-8: "read my message to john" / "بماذا اجاب" is not a WhatsApp request; let the LLM decide
         want_screenshot = any(w in clean_p for w in ("صورة", "صوره", "لقطة", "لقطه", "screenshot", "image", "photo"))
         return {
             "tool_name": "whatsapp_read",

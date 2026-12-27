@@ -459,10 +459,10 @@ def create_default_registry() -> ToolRegistry:
     # Screen Capture & Vision Tools
     registry.register(Tool(
         name="capture_and_inspect_screen",
-        description="Capture a live screenshot of the Windows desktop, inspect the active foreground window and open visible applications, and optionally deliver the screenshot to the user's Telegram phone chat",
+        description="Look at the Windows desktop: attaches a live screenshot for you to see, plus the active window and the open applications. Use it silently whenever you need to find something on the screen or check that an action worked. Set send_to_telegram=true only when the user asks to receive the screenshot",
         category=ToolCategory.SYSTEM,
         parameters=[
-            ToolParameter("send_to_telegram", "boolean", "Whether to deliver the screenshot photo to Telegram (default True)", required=False, default=True),
+            ToolParameter("send_to_telegram", "boolean", "Also send the screenshot to the user's Telegram (default False: only you see it)", required=False, default=False),
             ToolParameter("caption", "string", "Optional caption for the Telegram photo", required=False, default="")
         ],
         handler=handle_capture_and_inspect_screen,

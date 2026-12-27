@@ -47,9 +47,9 @@ POLL_MS = 250
 LEVEL_MS = 100  # one waveform bar per microphone sample
 OUTSIDE_MS = 30
 BARS, BAR_W, BAR_STEP, BAR_MIN, BAR_MAX = 4, 3, 5, 4, 16
-WAVE_X = (CANVAS[0] - BAR_STEP * (BARS - 1) - BAR_W) / 2  # centered
 SETTINGS_RECT = (212, 3, 30, 30)
 TEXT_X, TEXT_Y, TEXT_W, TEXT_BOTTOM = 24, 36, 212, 16  # the message; multiples of 4 keep it sharp at 125% scaling
+WAVE_X = TEXT_X  # above the start of the message, as far from the left edge as the gear is from the right
 SURFACE, LIGHT = QColor("#0A0A0A"), QColor("#EDEDED")
 
 
