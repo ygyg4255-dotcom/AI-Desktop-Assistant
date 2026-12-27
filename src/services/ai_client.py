@@ -48,35 +48,46 @@ def apply_prompt_caching(payload: Dict[str, Any]) -> Dict[str, Any]:
         new_tools[-1] = {**tools[-1], "cache_control": dict(CACHE_CONTROL)}
         out["tools"] = new_tools
     messages = out.get("messages")
-    if isinstance(messages, list) and messages:
-        out["messages"] = _mark_last_message(messages)
+    if isinstance(messages, list) and messages and tools:  # without tools it is one request: nothing would read the entry
+        out["messages"] = _mark_messages(messages)
     return out
 
 
-def _mark_last_message(messages: List[Any]) -> List[Any]:
+def _mark_messages(messages: List[Any]) -> List[Any]:
     """Rolling breakpoint: put cache_control on the last block of the last message.
 
     Everything before it (tools, system, earlier turns) becomes a cacheable prefix
     that the next request in the same tool loop reads instead of re-processing.
+    The message before the newest picture gets one too: the next picture replaces that one, so the entry
+    written after it is lost, and without this one every look would write the whole turn again.
     Messages are copied, never mutated. Empty text blocks cannot carry the marker.
     """
-    last = messages[-1]
-    if not isinstance(last, dict):
-        return messages
-    content = last.get("content")
+    pictures = [i for i, m in enumerate(messages) if isinstance(m, dict) and isinstance(m.get("content"), list)
+                and any(isinstance(b, dict) and b.get("type") == "image" for b in m["content"])]
+    out = list(messages)
+    for i in {len(out) - 1, *(i - 1 for i in pictures[-1:] if i > 0)}:
+        out[i] = _mark_message(out[i])
+    return out
+
+
+def _mark_message(message: Any) -> Any:
+    """A copy of ``message`` with cache_control on its last block, or ``message`` itself when it cannot carry one."""
+    if not isinstance(message, dict):
+        return message
+    content = message.get("content")
     if isinstance(content, str):
         if not content.strip():
-            return messages
+            return message
         new_content: Any = [{"type": "text", "text": content, "cache_control": dict(CACHE_CONTROL)}]
     elif isinstance(content, list) and content and isinstance(content[-1], dict):
         tail = content[-1]
         if tail.get("type") == "text" and not str(tail.get("text", "")).strip():
-            return messages
+            return message
         new_content = list(content)
         new_content[-1] = {**tail, "cache_control": dict(CACHE_CONTROL)}
     else:
-        return messages
-    return [*messages[:-1], {**last, "content": new_content}]
+        return message
+    return {**message, "content": new_content}
 
 
 def log_usage(usage: Any, model: str = "") -> None:
@@ -112,6 +123,7 @@ class Message:
     role: str
     content: Union[str, List[Dict[str, Any]]]
     timestamp: float = field(default_factory=time.time)
+    once_replaced: Optional[List[Dict[str, Any]]] = None  # what a picture message becomes when a newer picture arrives
 
     def to_api_format(self) -> Dict[str, Any]:
         """Convert to API format."""

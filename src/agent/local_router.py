@@ -38,11 +38,15 @@ _NOT_ONE_NAME = re.compile(
     r"|المجلدات|ال[أا]يقونات|العناصر|الباقي|هذا|هذه|هذي|من)(?!\S)", re.IGNORECASE)
 
 
+# "a bit smaller / to the right" is a size or distance, not a preset: minimizing or snapping would be wrong.
+_A_BIT_RE = re.compile(r"(?<!\S)(?:قليلا|شوي[ةه]?|a\s+(?:bit|little)|slightly)(?!\S)", re.IGNORECASE)
+
+
 def parse_move_command(text: str) -> Optional[Tuple[str, str, str]]:
     """(target, position, "icon" | "window") of one clear move command, else None. The target is never the sentence."""
     text = re.sub(r"[.,!?؟\s]+$", "", (text or "").strip())
     m = next((m for m in (rx.match(text) for rx in _MOVE_RES) if m), None)
-    if not m:
+    if not m or _A_BIT_RE.search(text):
         return None
     place = m["p"].lower()
     position = "_".join(name for name, rx in _PLACE_WORDS if re.search(rx, place)) or "center"

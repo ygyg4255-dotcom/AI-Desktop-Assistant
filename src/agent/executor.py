@@ -386,6 +386,9 @@ def clean_tool_confirmation(
     user_message: str
 ) -> str:
     """Ensure raw [Tool Result] JSON is never displayed, returning a natural confirmation message."""
+    if (last_tool_name == "move_application_window" and last_result and last_result.success
+            and isinstance(last_result.output, dict) and content == last_result.output.get("message")):
+        content = ""  # the tool's own text is Arabic only: write it below in the user's language
     trimmed = (content or "").strip()
     is_raw_output = (
         not trimmed
@@ -506,6 +509,9 @@ def clean_tool_confirmation(
             return out_dict.get("message", "✅ Swapped the two windows.")
         pos_ar = POSITIONS_AR.get(pos, "الموضع المطلوب")
         pos_en = pos.replace("_", " ").title()
+        if out_dict.get("changed") is False:  # it was already there: claim no move
+            return (f"نافذة '{title or 'التطبيق'}' موجودة أصلا في {pos_ar}، ولم يتغير شيء." if is_arabic
+                    else f"Window '{title or 'Application'}' was already at {pos_en}; nothing changed.")
         if is_arabic:
             return f"✅ تم تحريك وضبط نافذة '{title or 'التطبيق'}' في {pos_ar} بنجاح!"
         else:
@@ -803,7 +809,7 @@ WHATSAPP DESKTOP AUTOMATION:
 - Supports phone numbers (Moroccan 06/07 numbers automatically converted to 212) or contact/group names.
 
 IMPORTANT RULES:
-1. When asked to move, snap, position, maximize, or minimize an open APPLICATION WINDOW or BROWSER (نافذة أو متصفح أو برنامج), ALWAYS use the `move_application_window` tool.
+1. When asked to move, snap, position, maximize, or minimize an open APPLICATION WINDOW or BROWSER (نافذة أو متصفح أو برنامج), ALWAYS use the `move_application_window` tool. Only for an exact size or place, "a bit smaller/larger" (صغرها قليلا), or putting it back where it was (اعدها الى مكانها), use `window_control` (get_rect, move, resize, restore), never the mouse. Never move or resize a window the user did not ask about.
 2. When asked to visually move or position desktop shortcut icons or files on the Windows Desktop wallpaper background, use the `desktop_icon_position` tool.
 3. When asked if you can see the screen, what is open/visible, what an error says, or to capture/take a screenshot, ALWAYS use the `capture_and_inspect_screen` tool. For clicking, typing, hotkeys or scrolling on screen use the `gui_*` tools (typing/hotkeys need approval; never for credentials). When asked to look through the camera/webcam, use `capture_camera`.
 4. When asked to adjust volume (volume_up, volume_down, volume_mute, set_volume), screen brightness (brightness_up, brightness_down, set_brightness), or open Windows settings, ALWAYS use the `system_control` tool for instant execution. NEVER use terminal_execute or PowerShell for volume or brightness.
@@ -891,6 +897,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._max_iterations = 20
         # Set by _approval_response when an approved tool should resume the interrupted task.
         self._resume_ctx: Dict[str, Dict[str, Any]] = {}  # L-12: keyed by the approval's args hash
+        self._on_step: Optional[Callable[[AgentStep], None]] = None  # the running turn's, reused when it resumes
         # Called as (AgentResponse, origin) with the final reply of a resumed task.
         self.on_resume_complete: Optional[Callable[[Any, str], None]] = None
 
@@ -947,8 +954,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
     def _append_tool_feedback(self, tool_name: str, result_repr: str, result: ToolResult) -> None:
         """Hand a tool result back to the model; a screenshot goes in as a multimodal image block.
 
-        Only the newest screenshot stays in the in-memory message list (older ones become
-        a text placeholder), and image data is never passed to ``_remember``/history.
+        Only the newest screenshot stays in the in-memory message list. An older one becomes a text placeholder,
+        and its window list and instructions go too: they describe a screen that is gone, and a chain of approved
+        steps would carry all of them. Image data is never passed to ``_remember``/history.
         """
         self._turn_seen.append(result_repr)
         if tool_name == "web_search":
@@ -963,16 +971,13 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         elif tool_name in GUI_TOOLS and self._must_look():
             text += INPUT_SENT
         if result.success and result.image:
-            kinds = self.__dict__.setdefault("_image_kinds", {})  # id(message) -> "camera" | "screenshot"
             for msg in self._messages:
-                placeholder = CAMERA_PLACEHOLDER if kinds.get(id(msg)) == "camera" else SCREENSHOT_PLACEHOLDER
-                msg.content = strip_image_data(msg.content, placeholder)
-            new_msg = Message(
-                role="user",
-                content=[result.image, *getattr(result, "extra_content", []), {"type": "text", "text": text}],
-            )
-            kinds[id(new_msg)] = result.image_kind
-            self._messages.append(new_msg)
+                msg.content = msg.once_replaced or msg.content
+            content = [result.image, *getattr(result, "extra_content", []), {"type": "text", "text": text}]
+            old = strip_image_data(content, CAMERA_PLACEHOLDER if result.image_kind == "camera" else SCREENSHOT_PLACEHOLDER)
+            if tool_name == LOOK_TOOL and not (isinstance(result.output, dict) and result.output.get("sent_to_telegram")):
+                old = old[:1]  # sending it to the phone is an action: that stays known
+            self._messages.append(Message(role="user", content=content, once_replaced=old))
         else:
             self._messages.append(Message(role="user", content=text))
 
@@ -1247,7 +1252,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                                        if result.success else f"Error: {result.error}", result)
             resp = self._process_sync(ctx["user_message"], origin=ctx["origin"], resume_prompt=prompt,
                                       resume_taint=ctx.get("taint", (False, False)), resume_level=ctx.get("level"), resume_model=ctx.get("model"),
-                                      resume_outcomes=done, resume_messages=self._messages)
+                                      resume_outcomes=done, resume_messages=self._messages, on_step=ctx.get("on_step"))
         except Exception:
             logger.exception("Resuming after approved %s failed", tool_name)
             return False
@@ -1340,6 +1345,10 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         update_hud_status(phase="awaiting_approval", log_entry=f"Approval pending: {tool_name} — {summary}")
         return prompt
 
+    def _drop_stale_resumes(self) -> None:
+        now = time.monotonic()
+        self._resume_ctx = {h: c for h, c in self._resume_ctx.items() if now - c.get("ts", 0) <= _RESUME_CTX_TTL}
+
     def _approval_response(self, tool_name: str, tool_input: Dict[str, Any], result: ToolResult,
                            user_message: str, tools_used: List[str],
                            tool_outcomes: Optional[List[str]] = None, more_steps: bool = False,
@@ -1360,7 +1369,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         if more_steps and self._approvals is not None:
             now = time.monotonic()
             args = strip_internal_keys(tool_input)
-            self._resume_ctx = {h: c for h, c in self._resume_ctx.items() if now - c.get("ts", 0) <= _RESUME_CTX_TTL}
+            self._drop_stale_resumes()
             self._resume_ctx[args_hash(tool_name, args)] = {
                 "ts": now, "user_message": user_message, "origin": self._origin, "done": list(tool_outcomes or []),
                 # RAM only, never written to disk: what this turn read, plus the call that is now waiting
@@ -1370,7 +1379,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 "queued": "".join(f"Planned but not run yet: {u['name']} "
                                   f"{json.dumps(strip_internal_keys(u['input']), ensure_ascii=False)}. " for u in queued),
                 # the approved tool's own output (e.g. a download) taints the resumed steps too
-                "level": self._turn_level, "model": self._turn_model,
+                "level": self._turn_level, "model": self._turn_model, "on_step": self._on_step,
                 # a non-DANGEROUS tool asking in an untrusted turn means the untrusted-content gate is what gets approved
                 "taint_approved": (self._turn_untrusted and not _reads_untrusted(tool_name, tool_input)
                                    and (self._taint_approved or not self._gate.is_dangerous(tool_name))),
@@ -1669,6 +1678,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         ``resume_outcomes`` its steps so far and ``resume_messages`` its context, both up to the approved call.
         """
         self._origin = origin
+        self._on_step = on_step
         self._tool_failures = {}
         self._outcome_base = 0 if resume_prompt is None else max(0, len(self._turn_outcomes) - 1)  # count the approved step
         self._turn_seen = [user_message or ""]  # user text (web_fetch URL check)
@@ -1714,7 +1724,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
         turn_idx = len(self._messages) - 1
         mem_block = ""
-        # Volatile state rides on this turn's user message (a copy), never in the cached system prompt.
+        # Volatile state rides on this turn's user message, never in the cached system prompt.
         if self._turn_audit:
             self._working_state.recheck_icons()  # answer from where the icons are now
         ctx_block = self._working_state.render()
@@ -1729,6 +1739,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             ctx_block += f"\n{picked}" if picked else ""  # sizes are known, so the block is never empty here
         ctx_block = ctx_block + "\n\n" if ctx_block else ""
         if resume_prompt is None:
+            self._drop_stale_resumes()  # a denied or expired approval would keep its screenshot in RAM
             try:
                 mem_block = memory_store.format_block(memory_store.get_store().search(user_message))
             except Exception:
@@ -1804,7 +1815,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             elif receipts:
                 final_content = receipts_text(receipts, _is_arabic(user_message))
             elif result.success and isinstance(result.output, dict) and result.output.get("message"):
-                final_content = result.output["message"]
+                final_content = clean_tool_confirmation(result.output["message"], tool_name, tool_input, result, user_message)
             else:
                 final_content = confirmation if result.success else f"Action failed: {result.error}"
 
@@ -1833,6 +1844,15 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             )
 
         self._turn_model = turn_model
+        # Volatile state goes into this turn's in-RAM messages once, never into the system prompt or the stored history. Every
+        # later call of the turn, also after an approval, then starts with the same bytes and reads them from the prompt cache.
+        summary = self._memory.rolling_summary
+        if summary and resume_messages is None and self._messages:
+            first = self._messages[0]
+            first.content = f"[Earlier conversation summary, reference only]\n{summary}\n[End summary]\n\n{first.content}"
+        model_line = f"[Active model: {turn_model}]\n" if self._auto_route_on() else ""  # changes per turn: not in the system prompt
+        if self._messages:  # empty only when memory.json cannot be written
+            self._messages[turn_idx].content = f"{model_line}{ctx_block}{mem_block}{self._messages[turn_idx].content}"
         iteration = 0
         final_content = ""
         last_tool_name = ""
@@ -1846,22 +1866,6 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._state = AgentState.THINKING
 
             messages = [m.to_api_format() for m in self._messages]
-            # Memory goes into this turn's user message only (a copy): the system prompt and cached history stay byte-identical.
-            if mem_block and iteration == 1 and 0 <= turn_idx < len(messages) and isinstance(messages[turn_idx].get("content"), str):
-                messages[turn_idx] = {**messages[turn_idx], "content": mem_block + messages[turn_idx]["content"]}
-
-            summary = self._memory.rolling_summary
-            if summary and messages and isinstance(messages[0].get("content"), str):
-                # After the cached system prompt: only the first message changes, never system/tools/profile.
-                messages[0] = {**messages[0], "content": f"[Earlier conversation summary, reference only]\n{summary}\n[End summary]\n\n" + messages[0]["content"]}
-
-            if ctx_block and 0 <= turn_idx < len(messages) and isinstance(messages[turn_idx].get("content"), str):
-                messages[turn_idx] = {**messages[turn_idx], "content": ctx_block + messages[turn_idx]["content"]}
-
-            if self._auto_route_on() and 0 <= turn_idx < len(messages) and isinstance(messages[turn_idx].get("content"), str):
-                # Kept out of the cached system prompt so a Haiku/Sonnet switch does not invalidate it.
-                messages[turn_idx] = {**messages[turn_idx], "content": f"[Active model: {turn_model}]\n" + messages[turn_idx]["content"]}
-
             payload = {
                 "model": turn_model,
                 "max_tokens": self._ai_client._max_tokens,

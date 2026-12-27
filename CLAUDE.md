@@ -66,7 +66,9 @@ recorded speech (STT only) to Groq Whisper.
   `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 105 tools,
   `create_default_registry()`: every tool, schema and tier), and domain modules: `files.py` (file tools,
   terminal, `code_edit`), `apps.py` (app open/close, Claude Code, Steam), `system.py` (system info, battery,
-  power, network/Wi-Fi, `remember`), `desktop.py` (windows, GUI automation, clipboard), `web.py` (SSRF-safe
+  power, network/Wi-Fi, `remember`), `desktop.py` (windows, GUI automation, clipboard; every window move, resize, snap and
+  swap goes through `_change_window()`, which reads the rectangle back from Windows: `verified` / `changed` come from that read, never from the request.
+  `window_control` is SAFE, so it still asks after untrusted content; `restore` uses `_placed` (RAM only) and refuses once the user moved the window), `web.py` (SSRF-safe
   fetch, search, browser CDP tabs, and the SAFE `research` sub-agent tool: `web_search` for 5 results, SSRF-safe
   `web_fetch` of up to `max_sources` pages (1-5, default 3, 3000 chars each), then one isolated tool-less call to the
   fast model with no history that must return strict JSON `{summary, claims, sources}`; claims may only cite URLs
@@ -183,6 +185,12 @@ pins the model (`AIClient.manual_model`) over auto-routing until the next `updat
 to a task (local, chat, coding, research, analysis; chat -> fast model, the rest -> primary) and counts the L2 turns. The executor
 calls it exactly once per new turn (`_route_turn`); a bare `AIClient` always uses its own model.
 
+## Prompt cache inside a turn
+Every model call of a turn, also after an approval, must start with the bytes of the call before it. So memory, summary and state blocks are written
+into the in-RAM messages once (`_process_unlocked`), never per call and never into stored history. Only the newest look at the screen is kept
+(`Message.once_replaced` is what an older one becomes). `_mark_messages()` puts the fourth and last cache breakpoint before the newest picture.
+`tests/test_context_growth.py` checks this. The summary side call (`haiku_summarizer`) has its own short prompt, so it never reads the cache.
+
 ## Provider fallback
 In `ModelRouter`, per request, only for an outage (connection error, stream error, or a status in `RETRYABLE_HTTP`), in this order:
 1. the other Claude model: only when Anthropic answered with an error, `ALTRON_AUTO_ROUTE` is on and no model is pinned;
@@ -197,11 +205,11 @@ The rolling conversation summary is written by Claude, so `main.summarizer_for()
 queued) while any other provider is active. Call it again after every `router.configure()`.
 
 ## Prompt constraint
-`prompts/system_prompt.txt` must stay under **6900 characters** (a test enforces it; the cap covers that file only, the embedded `AgentExecutor.SYSTEM_PROMPT` is ~9,675 chars). Trim wording
+`prompts/system_prompt.txt` must stay under **6900 characters** (a test enforces it; the cap covers that file only, the embedded `AgentExecutor.SYSTEM_PROMPT` is ~9,930 chars). Trim wording
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **3188 passed, 2 skipped** (full suite, run 2026-12-27) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **3233 passed, 7 skipped** (full suite in a checkout without a build, run 2026-12-27; five of the skips are the built-output checks) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

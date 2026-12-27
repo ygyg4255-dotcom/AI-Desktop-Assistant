@@ -12,6 +12,7 @@ logger = get_logger(__name__)
 
 ACTIVE_WINDOW = 20  # live messages sent to the model; older turns live in conversations_archive.jsonl
 MAX_SUMMARY_CHARS = 800
+SUMMARY_MAX_TOKENS = 1024  # the model's thinking counts too: at 220 the summary came back cut off or empty
 SUMMARY_BATCH_SIZE = 6  # overflowed messages collected before one summarizer call
 _MAX_PENDING = 40       # fail-open cap so a dead summarizer cannot grow the buffer forever
 
@@ -23,17 +24,17 @@ _SUMMARY_PROMPT = (
 
 
 def haiku_summarizer(previous: str, batch_text: str) -> str:
-    """Summarize with the fast model (max_tokens=220). Raises on failure; the caller fails open."""
+    """Summarize with the fast model. Raises on failure; the caller fails open."""
     from src.services.ai_client import AIClient
     from src.config.settings import DEFAULT_FAST_MODEL, get_config_value
 
     client = AIClient(
         api_key=get_config_value("AI_API_KEY", "ANTHROPIC_API_KEY", default=""),
         model=get_config_value("AI_FAST_MODEL", default=DEFAULT_FAST_MODEL),
-        max_tokens=220, timeout=20.0,
+        max_tokens=SUMMARY_MAX_TOKENS, timeout=20.0,
     )
     resp = client.make_tool_request({
-        "max_tokens": 220,
+        "max_tokens": SUMMARY_MAX_TOKENS,
         "system": _SUMMARY_PROMPT,
         "messages": [{"role": "user", "content": f"Previous summary:\n{previous or '(none)'}\n\nNew messages:\n{batch_text}"}],
     }, max_attempts=1)
@@ -54,6 +55,7 @@ class ConversationMemory:
         self.rolling_summary = ""
         self.summarizer: Optional[Callable[[str, str], str]] = None  # set by main.py; None = never summarize
         self._pending: List[Dict[str, str]] = []
+        self._wait = 0  # messages still to come before a failed or empty summary is tried again
         self._worker: Optional[threading.Thread] = None
         self._ensure_file()
 
@@ -110,9 +112,10 @@ class ConversationMemory:
             overflow = messages[:-self._max_messages]
             if overflow and self.summarizer is not None:  # not kept for later: a local model's chat must stay local
                 self._pending = (self._pending + overflow)[-_MAX_PENDING:]
+                self._wait -= len(overflow)
             self._write_messages(messages)
             start = (
-                self.summarizer is not None and len(self._pending) >= SUMMARY_BATCH_SIZE
+                self.summarizer is not None and len(self._pending) >= SUMMARY_BATCH_SIZE and self._wait <= 0
                 and not (self._worker and self._worker.is_alive())
             )
             if start:
@@ -125,6 +128,7 @@ class ConversationMemory:
             batch, previous, summarize = list(self._pending), self.rolling_summary, self.summarizer
         if summarize is None or len(batch) < SUMMARY_BATCH_SIZE:
             return
+        self._wait = SUMMARY_BATCH_SIZE
         text = "\n".join(f"{m.get('role')}: {str(m.get('content', ''))[:400]}" for m in batch)
         try:
             new = (summarize(previous, text) or "").strip()[:MAX_SUMMARY_CHARS]
@@ -135,6 +139,7 @@ class ConversationMemory:
             with self._lock:
                 self.rolling_summary = new
                 self._pending = self._pending[len(batch):]
+                self._wait = 0
 
     def get_recent_messages(self, limit: int = ACTIVE_WINDOW) -> List[Dict[str, str]]:
         """Retrieve recent conversation messages up to limit."""

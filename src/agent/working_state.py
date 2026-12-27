@@ -17,7 +17,8 @@ _MAX_EMAILS = 5
 _LISTING_TTL = 900.0  # seconds; an older folder listing or item status is too stale to act on
 # tool -> (input key that names the item, its status once the tool succeeded)
 _ITEM_TOOLS = {"desktop_icon_position": ("target", "moved"), "file_move": ("source", "moved"), "file_copy": ("source", "copied"),
-               "file_delete": ("path", "deleted"), "file_write": ("path", "written"), "move_application_window": ("window_query", "")}
+               "file_delete": ("path", "deleted"), "file_write": ("path", "written"), "move_application_window": ("window_query", ""),
+               "window_control": ("title", "")}
 OPEN_STATUSES = ("failed", "unverified", "pending")  # not done: what a follow-up is about
 _STATUS_TEXT = {  # status -> (English, Arabic)
     "moved": ("✅ Moved", "✅ نُقل"), "copied": ("✅ Copied", "✅ نُسخ"), "deleted": ("✅ Deleted", "✅ حُذف"), "written": ("✅ Saved", "✅ حُفظ"),
@@ -140,12 +141,14 @@ class WorkingState:
     def record(self, tool_name: str, tool_input: Dict[str, Any], result: Any = None) -> None:
         """Keep the per-item receipt of a call: done, failed, unverified, or pending (``result`` None: not run yet)."""
         key, done = _ITEM_TOOLS.get(tool_name, ("", ""))
+        out = result.output if result is not None and isinstance(result.output, dict) else {}
         raw = str((tool_input or {}).get(key) or "").strip()
         name = PureWindowsPath(raw).name or raw
+        if tool_name == "window_control":  # only a window that was found: a wrong title or handle is not an item
+            name = _clean(out.get("window_title"))
         if not name or (tool_name == "move_application_window" and tool_input.get("position") == "swap"):
             return
         self._items.pop(name.lower(), None)
-        out = result.output if result is not None and isinstance(result.output, dict) else {}
         if result is None:
             rows = [{"name": name, "status": "pending"}]
         elif out.get("results"):  # icon moves report every icon, with the label it has on the desktop
@@ -262,8 +265,8 @@ class WorkingState:
             self._screen_ts = time.monotonic()
         elif tool_name.startswith("whatsapp_"):
             self._screen_ts = None
-        if tool_name == "window_control" and inp.get("action") == "focus":
-            self.last_focused_window = {"title": _clean(inp.get("title")), "hwnd": out.get("hwnd")}
+        if tool_name == "window_control" and inp.get("action") in ("focus", "move", "resize", "restore"):
+            self.last_focused_window = {"title": _clean(out.get("window_title") or inp.get("title")), "hwnd": out.get("hwnd")}
         elif tool_name == "move_application_window":
             title = str(out.get("window_title") or "")
             if out.get("position") == "swap" and " <-> " in title:
@@ -273,7 +276,7 @@ class WorkingState:
                 side = "left_title" if out["position"] == "left" else "right_title"
                 self.last_split_windows = {**(self.last_split_windows or {}), side: _clean(title)}
             if title and out.get("position") != "swap":
-                self.last_focused_window = {"title": _clean(title), "hwnd": None}
+                self.last_focused_window = {"title": _clean(title), "hwnd": out.get("hwnd")}
         elif tool_name == "gmail_list_messages":
             msgs = out.get("messages") or []
             self.last_email_ids = [{"id": str(m.get("id", "")), "subject": _clean(m.get("subject"))}

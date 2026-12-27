@@ -4,6 +4,20 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Added (2026-12-27: window control)
+- `window_control` can read a window's position and size, move or resize it to exact pixels, and put it back where it was before Ultron
+  changed it. "صغرها قليلا" had no tool before, so Ultron offered to drag the window with the mouse.
+- Every move, resize, snap and swap is read back from Windows. A window that did not change, or only partly did, is reported as such with its real
+  position, and one that was already there is not reported as moved. Before, snap and swap always answered "done".
+
+### Fixed (2026-12-27: window control and context size)
+- Focusing a maximized window shrank it. Focus now only restores a minimized window.
+- "صغر النافذة قليلا" / "a bit to the right" minimized or snapped the window. It now goes to the model as a size or distance.
+- Steps of Telegram commands and of requests resumed after an approval were missing from `ultron.log`.
+- Each model call of a turn wrote its whole context to the prompt cache again, and a chain of approved steps kept every old look at the screen.
+  Calls now start with the same text as the one before, and only the newest look is kept.
+- The background conversation summary was cut off or empty (its 220-token limit includes the model's thinking) and was then retried on every message.
+
 ### Fixed (2026-12-27: follow-ups about the screen)
 - "بماذا اجاب" / "what did it reply" opened WhatsApp and read the latest chat. A question that names no contact now goes to the model, and when the
   screen was used in the last 15 minutes Ultron looks at it first, silently, and answers from the picture.
