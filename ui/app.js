@@ -23,97 +23,94 @@
   const HUD_TOKEN = sessionStorage.getItem('hud-token') || '';
 
   // DOM Elements
-  const clockEl = document.getElementById('hud-clock');
-  const dateEl = document.getElementById('hud-date');
-  const greetingTitleEl = document.getElementById('greeting-title');
-  const batteryValEl = document.getElementById('battery-value');
+  const byId = (id) => document.getElementById(id);
+  const setText = (id, text) => { const el = byId(id); if (el.textContent !== text) el.textContent = text; };
+  const coreStatusTextEl = byId('core-status-text');
+  const commandFormEl = byId('command-form');
+  const commandInputEl = byId('command-input');
+  const chatMessagesEl = byId('chat-messages');
 
-  // Stats DOM Elements
-  const cpuValEl = document.getElementById('cpu-value');
-  const cpuBarEl = document.getElementById('cpu-bar');
-  const tempValEl = document.getElementById('temp-value');
-  const tempBarEl = document.getElementById('temp-bar');
-  const ramValEl = document.getElementById('ram-value');
-  const ramBarEl = document.getElementById('ram-bar');
-  const diskValEl = document.getElementById('disk-value');
-  const diskBarEl = document.getElementById('disk-bar');
-
-  // Core & Command DOM Elements
-  const coreStatusTextEl = document.getElementById('core-status-text');
-  const commandFormEl = document.getElementById('command-form');
-  const commandInputEl = document.getElementById('command-input');
-  const btnClearInputEl = document.getElementById('btn-clear-input');
-
-  // Conversation DOM Elements
-  const chatMessagesEl = document.getElementById('chat-messages');
-  const btnClearChatEl = document.getElementById('btn-clear-chat');
-  const btnExportChatEl = document.getElementById('btn-export-chat');
+  function api(path, method, body) {
+    const headers = { 'X-HUD-Token': HUD_TOKEN };
+    if (body) headers['Content-Type'] = 'application/json';
+    return fetch(path, { method: method || 'GET', cache: 'no-store', headers: headers, body: body ? JSON.stringify(body) : undefined });
+  }
+  const sendCommand = (text) => api('/command', 'POST', { command: text });
 
   let currentLogs = [];
-  let lastLogsSignature = '';
+  let currentTimes = [];
+  let lastStatus = {};
 
-  // 1. Clock, Date, and Greeting Handlers
-  function updateClockAndGreeting() {
+  // 1. Clock and date
+  function updateClock() {
     const now = new Date();
-
-    // Time: 12-hour format with seconds (e.g. 11:54:25 PM)
-    if (clockEl) {
-      clockEl.textContent = now.toLocaleTimeString('en-US', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: true,
-      });
-    }
-
-    // Date: e.g. November 17, 2026
-    if (dateEl) {
-      dateEl.textContent = now.toLocaleDateString('en-US', {
-        month: 'long',
-        day: 'numeric',
-        year: 'numeric',
-      });
-    }
-
-    // Dynamic Time-of-Day Greeting
-    if (greetingTitleEl) {
-      const hour = now.getHours();
-      let greeting = 'Good Evening Sir';
-      if (hour >= 5 && hour < 12) {
-        greeting = 'Good Morning Sir';
-      } else if (hour >= 12 && hour < 17) {
-        greeting = 'Good Afternoon Sir';
-      }
-      if (greetingTitleEl.textContent !== greeting) {
-        greetingTitleEl.textContent = greeting;
-      }
-    }
+    setText('hud-clock', now.toLocaleTimeString('en-GB'));
+    setText('hud-date', now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }));
   }
+  setInterval(updateClock, 1000);
+  updateClock();
 
-  setInterval(updateClockAndGreeting, 1000);
-  updateClockAndGreeting();
+  const shortTime = () => new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
-  // Helper: Format Time for Chat Bubbles (e.g. 11:54 PM)
-  function formatBubbleTime() {
-    return new Date().toLocaleTimeString('en-US', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
+  // Notifications: toasts received while this page is open, plus current health problems.
+  const notices = [];
+  let healthNotices = [];
+  function miniRow(text, right, className) {
+    const row = document.createElement('div');
+    row.className = 'mini-row ' + (className || '');
+    const label = document.createElement('span');
+    label.textContent = text; label.title = text; label.dir = 'auto';
+    row.append(label);
+    if (right) row.append(right);
+    return row;
+  }
+  function fillNotices(el) {
+    const rows = healthNotices.concat(notices).map((n) => {
+      const time = document.createElement('time');
+      time.textContent = n.time || '';
+      return miniRow(n.text, time, n.level);
     });
+    el.replaceChildren(...(rows.length ? rows : [miniRow('No notifications', null, 'empty')]));
+  }
+  function renderNotices() {
+    fillNotices(byId('notice-list'));
+    const count = healthNotices.length + notices.length;
+    byId('notice-count').hidden = !count;
+    setText('notice-count', String(count));
+    if (openList === 'notices') fillNotices(byId('list-body'));
+  }
+  function addNotice(text, level) {
+    notices.unshift({ text: text, level: level || 'info', time: shortTime() });
+    notices.length = Math.min(notices.length, 30);
+    renderNotices();
+  }
+  let healthSignature = null;
+  function renderHealth(health) {
+    const problems = health.filter((i) => i.severity !== 'info');
+    const signature = problems.map((i) => i.message).join('|');
+    if (signature === healthSignature) return;
+    healthSignature = signature;
+    healthNotices = problems.map((i) => ({ text: i.message, level: i.severity }));
+    renderNotices();
   }
 
   // Silent toast for scheduler events; each toast id is shown once (first poll only records it).
   let lastToastId = null;
-  function showToast(toast) {
-    if (!toast) return;
-    if (lastToastId === null) { lastToastId = toast.id; return; }
-    if (toast.id === lastToastId) return;
-    lastToastId = toast.id;
+  function popToast(text) {
     const el = document.createElement('div');
     el.className = 'ultron-toast';
-    el.textContent = toast.text;
+    el.textContent = text;
     document.body.appendChild(el);
     setTimeout(() => el.remove(), 8000);
+  }
+  function showToast(toast) {
+    // No toast yet still counts as the first poll, otherwise the first real one would only be recorded.
+    const id = toast ? toast.id : 0;
+    if (lastToastId === null || id === lastToastId) { lastToastId = id; return; }
+    lastToastId = id;
+    if (!toast) return;
+    popToast(toast.text);
+    addNotice(toast.text);
   }
 
   // 2. Fetch Status and Live Hardware Metrics
@@ -128,6 +125,7 @@
 
       const data = await response.json();
       failures = 0;
+      lastStatus = data;
       if ((data.state || '').trim().toLowerCase() === 'offline') {
         goOffline();
         return;
@@ -135,7 +133,11 @@
       renderState(data.state || 'Idle');
       renderServices(data);
       renderMetrics(data.metrics || data);
-      renderLogs(data.logs || []);
+      renderLogs(data.logs || [], data.log_times || []);
+      renderHealth(data.health || []);
+      renderTasks();
+      setText('display-ai-voice', data.voice || '-');
+      setText('response-time', data.response_s === undefined ? '--' : `${data.response_s}s`);
       showToast(data.toast);
 
       if (data.ai_config) {
@@ -160,16 +162,23 @@
     try { window.close(); } catch (e) { /* tab not script-closable; stays on Offline */ }
   }
 
-  // Phase/channel plus per-service health, one line (textContent only).
+  // One chip per service, and one line saying whether Ultron can work (textContent only).
+  const GOOD_STATES = ['configured', 'active', 'authorized', 'polling'];
   function renderServices(data) {
-    const el = document.getElementById('svc-strip');
-    if (!el) return;
     const s = data.services || {};
-    const parts = [`${data.phase || 'idle'}${data.channel ? ' · ' + data.channel : ''}`];
-    for (const k of ['ai', 'camera', 'gmail', 'telegram']) if (s[k]) parts.push(`${k}: ${s[k].state}`);
-    el.textContent = parts.join('  |  ');
-    const err = (data.health || []).find((i) => i.severity === 'error');
-    el.title = [err && err.message, s.camera && s.camera.error].filter(Boolean).join('\n');
+    const chips = [['ai', 'AI'], ['camera', 'Camera'], ['gmail', 'Gmail'], ['telegram', 'Telegram']].filter(([k]) => s[k]).map(([k, name]) => {
+      const chip = document.createElement('span');
+      chip.textContent = name;
+      chip.className = GOOD_STATES.includes(s[k].state) ? 'on' : '';
+      chip.title = `${name}: ${s[k].state.replace(/_/g, ' ')}`;
+      return chip;
+    });
+    byId('svc-strip').replaceChildren(...chips);
+    const problem = (data.health || []).find((i) => i.severity === 'error');
+    const ready = !problem && s.ai && s.ai.state === 'configured';
+    byId('ready-line').className = ready ? 'ready' : 'ready warn';
+    setText('ready-line', ready ? '✔ All Systems Ready' : `⚠ ${problem ? problem.message : 'AI key missing'}`);
+    byId('svc-strip').title = [problem && problem.message, s.camera && s.camera.error].filter(Boolean).join('\n');
   }
 
   // 3. Render State Accents & Subtitle
@@ -197,206 +206,259 @@
     }
   }
 
-  // 4. Render Live Hardware Stats
+  // 4. Render Live Hardware Stats. null = Windows has no such sensor: show "--", never a guess.
+  const trend = { cpu: [], ram: [], net: [], temp: [] };
+  function spark(name, value, max) {
+    const h = trend[name];
+    h.push(value);
+    if (h.length > 60) h.shift();
+    const top = max || Math.max(...h) * 1.15 || 1;
+    const points = h.map((v, i) => `${(100 - (h.length - 1 - i) * 100 / 59).toFixed(1)},${(29 - 27 * Math.min(1, v / top)).toFixed(1)}`);
+    byId(`${name}-spark`).setAttribute('d', `M${points.join('L')}`);
+    byId(`${name}-area`).setAttribute('d', `M${points.join('L')}L100,30L${points[0].split(',')[0]},30Z`);
+  }
+  function gauge(name, percent, detail) {
+    const known = typeof percent === 'number';
+    const p = known ? Math.min(100, Math.max(0, percent)) : 0;
+    byId(`${name}-ring`).style.strokeDasharray = `${p * 0.75} 100`;  // the dial spans 270 degrees
+    setText(`${name}-value`, known ? `${Math.round(p)}%` : '--');
+    setText(`${name}-detail`, detail);
+  }
+  const mbps = (v) => (typeof v === 'number' ? v.toFixed(1) : '--');
+
   function renderMetrics(m) {
-    if (!m) return;
-
-    // CPU Usage
-    if (m.cpu_percent !== undefined) {
-      const cpu = Math.min(100, Math.max(0, parseFloat(m.cpu_percent) || 0));
-      if (cpuValEl) cpuValEl.textContent = `${cpu.toFixed(1)} %`;
-      if (cpuBarEl) cpuBarEl.style.width = `${cpu}%`;
-    }
-
-    // CPU Temp / Frequency Fallback
-    if (m.cpu_temp !== undefined) {
-      const temp = parseFloat(m.cpu_temp) || 0;
-      if (tempValEl) tempValEl.textContent = `${temp.toFixed(1)} °C`;
-      if (tempBarEl) tempBarEl.style.width = `${Math.min(100, (temp / 100) * 100)}%`;
-    } else if (m.cpu_freq_mhz) {
-      if (tempValEl) tempValEl.textContent = `${m.cpu_freq_mhz} MHz`;
-      if (tempBarEl) tempBarEl.style.width = '50%';
-    }
-
-    // RAM Usage
-    if (m.ram_used_gb !== undefined && m.ram_total_gb !== undefined) {
-      const ramPct = Math.min(100, Math.max(0, parseFloat(m.ram_percent) || 0));
-      if (ramValEl) ramValEl.textContent = `${m.ram_used_gb} / ${m.ram_total_gb} GB`;
-      if (ramBarEl) ramBarEl.style.width = `${ramPct}%`;
-    }
-
-    // Disk Usage
-    if (m.disk_used_gb !== undefined && m.disk_total_gb !== undefined) {
-      const diskPct = Math.min(100, Math.max(0, parseFloat(m.disk_percent) || 0));
-      if (diskValEl) diskValEl.textContent = `${m.disk_used_gb} / ${m.disk_total_gb} GB`;
-      if (diskBarEl) diskBarEl.style.width = `${diskPct}%`;
-    }
-
-    // Battery
-    if (m.battery_percent !== undefined && batteryValEl) {
-      const plug = m.battery_plugged ? '⚡' : '🔋';
-      batteryValEl.textContent = `${plug} ${m.battery_percent}%`;
-    }
+    if (!m || m.cpu_percent === undefined) return;
+    gauge('cpu', m.cpu_percent, m.cpu_freq_mhz ? `${(m.cpu_freq_mhz / 1000).toFixed(2)} GHz` : '--');
+    gauge('gpu', m.gpu_percent, typeof m.gpu_percent === 'number' ? 'Load' : 'No sensor');
+    gauge('ram', m.ram_percent, `${m.ram_used_gb} / ${Math.round(m.ram_total_gb)} GB`);
+    gauge('disk', m.disk_percent, `${Math.round(m.disk_used_gb)} / ${Math.round(m.disk_total_gb)} GB`);
+    for (const id of ['net-up', 'net-up-2']) setText(id, mbps(m.net_up_mbps));
+    for (const id of ['net-down', 'net-down-2']) setText(id, mbps(m.net_down_mbps));
+    setText('temp-value', typeof m.cpu_temp === 'number' ? `${Math.round(m.cpu_temp)}°C` : '--');
+    setText('battery-value', `${m.battery_plugged ? '⚡' : '🔋'} ${m.battery_percent}%`);
+    spark('cpu', m.cpu_percent, 100);
+    spark('ram', m.ram_percent, 100);
+    if (typeof m.net_down_mbps === 'number') spark('net', m.net_down_mbps + m.net_up_mbps);
+    if (typeof m.cpu_temp === 'number') spark('temp', m.cpu_temp, 110);
   }
 
-  // 5. Render Deduplicated Conversation Messages Feed
-  function renderLogs(logs) {
-    if (!chatMessagesEl) return;
-    currentLogs = logs;
+  // 5. Conversation: "live" is this session's feed; the other tabs read the saved archive.
+  const searchEl = byId('chat-search');
+  let range = 'live';
+  let lastFeedSignature = null;
 
-    const signature = logs.join('|||');
-    if (signature === lastLogsSignature) return;
-    lastLogsSignature = signature;
-
-    if (!logs || logs.length === 0) {
-      chatMessagesEl.innerHTML = `
-        <div class="msg-bubble system">
-          <span class="bubble-sender">[SYSTEM]</span>
-          <span class="bubble-text">Ultron is online. Listening for voice and commands.</span>
-        </div>`;
-      return;
-    }
-
-    chatMessagesEl.innerHTML = '';
-    const nowTime = formatBubbleTime();
-
-    logs.forEach((entry) => {
-      const trimmed = entry.trim();
-      if (!trimmed) return;
-
-      const bubble = document.createElement('div');
-      bubble.className = 'msg-bubble';
-
-      const timeSpan = document.createElement('span');
-      timeSpan.className = 'bubble-time';
-      timeSpan.textContent = nowTime;
-
-      const lower = trimmed.toLowerCase();
-      if (
-        lower.startsWith('user:') ||
-        lower.startsWith('voice:') ||
-        lower.startsWith('user said:') ||
-        lower.startsWith('telegram:')
-      ) {
-        bubble.classList.add('user');
-        const colonIdx = trimmed.indexOf(':');
-        const sender = trimmed.slice(0, colonIdx);
-        const text = trimmed.slice(colonIdx + 1).trim();
-
-        bubble.innerHTML = `<span class="bubble-sender">${sender}:</span> <span class="bubble-text">${escapeHtml(text)}</span>`;
-      } else if (lower.startsWith('ultron:')) {
-        bubble.classList.add('ultron');
-        const text = trimmed.slice(7).trim();
-        bubble.innerHTML = `<span class="bubble-sender">Ultron:</span> <span class="bubble-text">${escapeHtml(text)}</span>`;
-      } else {
-        bubble.classList.add('system');
-        bubble.innerHTML = `<span class="bubble-text">${escapeHtml(trimmed)}</span>`;
-      }
-
-      bubble.appendChild(timeSpan);
-      chatMessagesEl.appendChild(bubble);
-    });
-
+  function parseLog(entry) {
+    const m = /^(user said|user|voice|telegram|ultron):\s*/i.exec(entry);
+    if (!m) return { who: 'system', sender: '', text: entry };
+    return { who: m[1].toLowerCase() === 'ultron' ? 'ultron' : 'user', sender: m[1], text: entry.slice(m[0].length) };
+  }
+  function renderFeed(rows, emptyText) {
+    const signature = JSON.stringify([range, rows, emptyText]);
+    if (signature === lastFeedSignature) return;
+    lastFeedSignature = signature;
+    if (!rows.length) rows = [{ who: 'system', sender: '', text: emptyText, time: '' }];
+    chatMessagesEl.replaceChildren(...rows.map((r) => {
+      const row = document.createElement('div');
+      row.className = `msg-bubble ${r.who}`;
+      const head = document.createElement('div');
+      head.className = 'bubble-head';
+      const sender = document.createElement('span');
+      sender.className = 'bubble-sender';
+      sender.textContent = r.who === 'system' ? 'System' : r.sender;
+      const time = document.createElement('time');
+      time.textContent = r.time || '';
+      head.append(sender, time);
+      const text = document.createElement('div');
+      text.className = 'bubble-text';
+      text.dir = 'auto';
+      text.textContent = r.text;
+      row.append(head, text);
+      return row;
+    }));
     chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
   }
-
-  function escapeHtml(str) {
-    return str
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
+  // An approval card can shrink the feed: keep the newest message in view.
+  new ResizeObserver(() => { chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight; }).observe(chatMessagesEl);
+  function renderLogs(logs, times) {
+    currentLogs = logs;
+    currentTimes = times;
+    if (range !== 'live') return;
+    const words = searchEl.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const rows = logs.map((entry, i) => ({ ...parseLog(entry.trim()), time: times[i] }))
+      .filter((r) => r.text && words.every((w) => r.text.toLowerCase().includes(w)));
+    renderFeed(rows, words.length ? 'No matching messages.' : 'Ultron is online. Listening for voice and commands.');
   }
+  async function loadArchive() {
+    const asked = range + searchEl.value;
+    try {
+      const resp = await api(`/history?range=${range}&q=${encodeURIComponent(searchEl.value)}`);
+      const turns = resp.ok ? (await resp.json()).turns : [];
+      if (asked !== range + searchEl.value) return;  // a newer tab or search replaced this one
+      const today = new Date().toLocaleDateString('sv');  // YYYY-MM-DD, like the archive
+      renderFeed(turns.reverse().map((t) => ({
+        who: t.role === 'user' ? 'user' : 'ultron', sender: t.role === 'user' ? 'User' : 'Ultron', text: t.text,
+        time: t.ts.startsWith(today) ? t.ts.slice(11, 16) : t.ts.slice(5, 16),
+      })), 'No saved messages here.');
+    } catch (err) {
+      renderFeed([], 'Could not load the archive.');
+    }
+  }
+  function refreshFeed() {
+    if (range === 'live') renderLogs(currentLogs, currentTimes); else loadArchive();
+  }
+  function setRange(name) {
+    range = name;
+    document.querySelectorAll('#chat-range button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.range === name)));
+    refreshFeed();
+  }
+  byId('chat-range').addEventListener('click', (e) => { if (e.target.dataset.range) setRange(e.target.dataset.range); });
+  let searchTimer = null;
+  searchEl.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(refreshFeed, 250); });
 
   // 6. Interactive Command Submission via Text Input
-  if (commandFormEl && commandInputEl) {
-    commandFormEl.addEventListener('submit', async function (e) {
-      e.preventDefault();
-      const cmd = commandInputEl.value.trim();
-      if (!cmd) return;
+  commandFormEl.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    const cmd = commandInputEl.value.trim();
+    if (!cmd) return;
+    commandInputEl.value = '';
+    searchEl.value = '';
+    setRange('live');
+    renderLogs(currentLogs.concat(`User: ${cmd}`), currentTimes.concat(shortTime()));  // shown before the server confirms
+    renderState('Thinking');
+    try {
+      await sendCommand(cmd);
+    } catch (err) {
+      console.error('Command submission error:', err);
+    }
+  });
+  byId('btn-clear-input').addEventListener('click', function () {
+    commandInputEl.value = '';
+    commandInputEl.focus();
+  });
 
-      commandInputEl.value = '';
+  // 7. Quick actions and modes
+  byId('btn-clear-chat').addEventListener('click', async function () {
+    try {
+      await api('/clear_logs', 'POST');
+      setRange('live');
+      renderLogs([], []);
+    } catch (err) {
+      console.error('Clear logs error:', err);
+    }
+  });
+  const lastFrom = (who) => (currentLogs.map(parseLog).filter((r) => r.who === who).pop() || {}).text;
+  byId('btn-retry').addEventListener('click', function () {  // never re-sent by itself: the request may have had side effects
+    commandInputEl.value = lastFrom('user') || '';
+    commandInputEl.focus();
+  });
+  byId('btn-copy').addEventListener('click', async function () {
+    const text = lastFrom('ultron');
+    try {
+      if (text) await navigator.clipboard.writeText(text);
+      popToast(text ? 'Reply copied.' : 'There is no reply to copy yet.');
+    } catch (err) {
+      popToast('Could not copy the reply.');
+    }
+  });
+  byId('btn-settings').addEventListener('click', () => openSettingsModal());
+  byId('btn-hide').addEventListener('click', () => { if (window.pywebview) window.pywebview.api.dismiss(); });
 
-      // Optimistically append user message to chat feed
-      if (chatMessagesEl) {
-        const bubble = document.createElement('div');
-        bubble.className = 'msg-bubble user';
-        bubble.innerHTML = `
-          <span class="bubble-sender">User:</span>
-          <span class="bubble-text">${escapeHtml(cmd)}</span>
-          <span class="bubble-time">${formatBubbleTime()}</span>
-        `;
-        chatMessagesEl.appendChild(bubble);
-        chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
-      }
-
-      // Immediately switch state display to Thinking
-      renderState('Thinking');
-
-      try {
-        await fetch('/command', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-HUD-Token': HUD_TOKEN,
-          },
-          body: JSON.stringify({ command: cmd }),
-        });
-      } catch (err) {
-        console.error('Command submission error:', err);
-      }
-    });
+  async function listenNow() {
+    try {
+      await api('/listen', 'POST', {});
+      await fetchStatus();
+      if (!/listen/i.test(lastStatus.state || '')) popToast('The microphone is muted or switched off.');
+    } catch (err) {
+      console.error('Listen error:', err);
+    }
   }
+  byId('btn-mic').addEventListener('click', listenNow);
+  byId('btn-voice').addEventListener('click', listenNow);
+  byId('btn-vision').addEventListener('click', () => {
+    const camera = (lastStatus.services || {}).camera || {};
+    sendCommand(camera.state === 'active' ? 'stop camera' : 'start camera').catch((err) => console.error('Camera error:', err));
+  });
 
-  // Clear Input Button
-  if (btnClearInputEl && commandInputEl) {
-    btnClearInputEl.addEventListener('click', function () {
-      commandInputEl.value = '';
-      commandInputEl.focus();
+  // Tasks: what Ultron is doing now, then pending reminders and scheduled actions.
+  let scheduled = [];
+  let openList = '';
+  const BUSY = { thinking: 'Thinking', executing_tool: 'Working', awaiting_approval: 'Waiting for your approval' };
+  function fillTasks(el) {
+    const rows = [];
+    const busy = BUSY[lastStatus.phase];
+    if (busy) rows.push(miniRow(lastFrom('user') ? `${busy}: ${lastFrom('user')}` : busy, null, 'busy'));
+    scheduled.forEach((t) => {
+      const side = document.createElement('span');
+      side.className = 'mini-side';
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'icon-btn';
+      cancel.textContent = '✕';
+      cancel.title = 'Cancel this task';
+      cancel.addEventListener('click', async () => { await api(`/scheduled/${t.id}`, 'DELETE'); loadScheduled(); });
+      side.append(t.remaining, cancel);
+      rows.push(miniRow(t.title, side));
     });
+    el.replaceChildren(...(rows.length ? rows : [miniRow('Nothing running or scheduled', null, 'empty')]));
+    return busy ? scheduled.length + 1 : scheduled.length;
   }
+  let taskSignature = null;
+  function renderTasks() {
+    const signature = JSON.stringify([lastStatus.phase, scheduled, openList, lastFrom('user')]);
+    if (signature === taskSignature) return;  // keeps the cancel buttons stable between polls
+    taskSignature = signature;
+    const count = fillTasks(byId('task-list'));
+    byId('task-count').hidden = !count;
+    setText('task-count', `${count} active`);
+    if (openList === 'tasks') fillTasks(byId('list-body'));
+  }
+  async function loadScheduled() {
+    try {
+      const resp = await api('/scheduled');
+      if (resp.ok) scheduled = (await resp.json()).tasks;
+    } catch (err) { /* offline: keep the last list */ }
+    renderTasks();
+  }
+  function showList(kind, title) {
+    openList = kind;
+    setText('list-title', title);
+    byId('list-modal').style.display = 'flex';
+    if (kind === 'tasks') { fillTasks(byId('list-body')); loadScheduled(); } else fillNotices(byId('list-body'));
+  }
+  byId('btn-automation').addEventListener('click', () => showList('tasks', 'AUTOMATION'));
+  byId('btn-notifications').addEventListener('click', () => showList('notices', 'NOTIFICATIONS'));
+  byId('btn-close-list').addEventListener('click', () => { openList = ''; byId('list-modal').style.display = 'none'; });
 
-  // 7. Clear Conversation Logs
-  if (btnClearChatEl) {
-    btnClearChatEl.addEventListener('click', async function () {
-      try {
-        await fetch('/clear_logs', { method: 'POST', headers: { 'X-HUD-Token': HUD_TOKEN } });
-        if (chatMessagesEl) {
-          chatMessagesEl.innerHTML = `
-            <div class="msg-bubble system">
-              <span class="bubble-sender">[SYSTEM]</span>
-              <span class="bubble-text">Conversation history cleared.</span>
-            </div>`;
-        }
-        lastLogsSignature = '';
-      } catch (err) {
-        console.error('Clear logs error:', err);
-      }
-    });
-  }
+  // Microphone loudness for the waveform and meters; asked for only while the page is visible.
+  setInterval(async function () {
+    if (document.hidden || window.ultronHidden || offlineShown) return;
+    try {
+      const resp = await api('/level');
+      const level = resp.ok ? (await resp.json()).level : 0;
+      if (window.UltronCore) window.UltronCore.setLevel(level);
+      document.documentElement.style.setProperty('--level', Math.min(1, Math.sqrt(level * 6)).toFixed(2));
+    } catch (err) { /* fetchStatus reports the outage */ }
+  }, 200);
 
   // 8. Export Chat as .txt File
-  if (btnExportChatEl) {
-    btnExportChatEl.addEventListener('click', function () {
-      const logsToExport = currentLogs.length > 0 ? currentLogs : ['[SYSTEM] No conversation logs recorded.'];
-      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const content = `U.L.T.R.O.N // Conversation Log Export\nExported: ${new Date().toLocaleString()}\n` +
-        `============================================================\n\n` +
-        logsToExport.join('\n\n') +
-        `\n\n============================================================\n`;
+  byId('btn-export-chat').addEventListener('click', function () {
+    const logsToExport = currentLogs.length > 0 ? currentLogs : ['[SYSTEM] No conversation logs recorded.'];
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const content = `U.L.T.R.O.N // Conversation Log Export\nExported: ${new Date().toLocaleString()}\n` +
+      `============================================================\n\n` +
+      logsToExport.join('\n\n') +
+      `\n\n============================================================\n`;
 
-      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `ultron_chat_${timestamp}.txt`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    });
-  }
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ultron_chat_${timestamp}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  });
 
   // 9. AI Configuration Modal & Hot-Reloading
   const settingsModalEl = document.getElementById('settings-modal');
@@ -458,6 +520,8 @@
     if (displayAiEngineEl) {
       const label = (PROVIDERS[cfg.provider] || PROVIDERS.anthropic).label.toUpperCase();
       displayAiEngineEl.textContent = `${label} (${cfg.model || '-'})`;
+      displayAiEngineEl.title = displayAiEngineEl.textContent;
+      setText('model-name', cfg.model || '-');
     }
     if (displayAiLangEl && cfg.language) {
       displayAiLangEl.textContent = cfg.language;
@@ -732,7 +796,7 @@
   // Request data comes from tool args (model/user controlled): render with textContent only.
   const approvalsCardEl = document.getElementById('approvals-card');
   const approvalsListEl = document.getElementById('approvals-list');
-  let lastApprovalsSignature = '';
+  let lastApprovalsSignature = null;  // null = redraw; '' already means "no approvals"
   const approvalsInFlight = new Set();
 
   function renderApprovals(pending) {
@@ -847,7 +911,7 @@
     if (!pin || approvalsInFlight.has(req.id)) return;
     input.value = '';  // never keep the PIN in the DOM after submitting
     approvalsInFlight.add(req.id);
-    lastApprovalsSignature = '';
+    lastApprovalsSignature = null;
     try {
       await fetch('/approve', {
         method: 'POST',
@@ -858,7 +922,7 @@
       console.error('PIN submission error');
     } finally {
       approvalsInFlight.delete(req.id);
-      lastApprovalsSignature = '';
+      lastApprovalsSignature = null;
       fetchApprovals();
     }
   }
@@ -866,7 +930,7 @@
   async function submitApproval(req, decision) {
     if (approvalsInFlight.has(req.id)) return;
     approvalsInFlight.add(req.id);
-    lastApprovalsSignature = '';
+    lastApprovalsSignature = null;
     try {
       // args_hash binds the decision to exactly the args shown above.
       await fetch('/approve', {
@@ -878,7 +942,7 @@
       console.error('Approval submission error:', err);
     } finally {
       approvalsInFlight.delete(req.id);
-      lastApprovalsSignature = '';
+      lastApprovalsSignature = null;
       fetchApprovals();
     }
   }
@@ -979,6 +1043,9 @@
   // Initial fetch and 1-second interval polling
   fetchStatus();
   fetchApprovals();
+  loadScheduled();
+  renderNotices();
   setInterval(fetchStatus, 1000);
+  setInterval(loadScheduled, 10000);
   setInterval(fetchApprovals, 1000);
 })();

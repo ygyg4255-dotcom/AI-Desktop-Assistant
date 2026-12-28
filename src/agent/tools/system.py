@@ -2,6 +2,7 @@
 from typing import Dict, Any, List
 import os
 import shutil
+import sqlite3
 import threading
 import time
 import subprocess
@@ -12,7 +13,7 @@ from src.services import adb_service, network_service, secret_reveal
 from src.services.battery_monitor import get_battery_monitor
 from src.services.lockdown_service import get_lockdown_service
 from src.agent.permissions import needs_approval_lockdown, needs_approval_phone, needs_approval_power_control
-from src.agent.tools.base import ToolResult, _tool_error
+from src.agent.tools.base import ToolResult, _as_bool, _tool_error
 from src.agent.tools.desktop import _get_clipboard_unicode, _set_clipboard_unicode, mark_clipboard_secret
 
 logger = get_logger(__name__)
@@ -629,23 +630,37 @@ def handle_phone_control(params: Dict[str, Any], approved: bool = False) -> Tool
         return _tool_error(str(err))
 
 
-def handle_battery_alert(params: Dict[str, Any]) -> ToolResult:
-    monitor = get_battery_monitor()
-    action = str(params.get("action") or "list").lower()
-    if action == "set":
-        try:
-            alert = monitor.add(params.get("percent"), str(params.get("mode") or "auto").lower())
-        except (TypeError, ValueError) as err:
-            return _tool_error(str(err))
-        word = "reaches or drops below" if alert["mode"] == "below" else "reaches or rises above"
-        return ToolResult(success=True, output={
-            "alert": alert, "message": f"I'll notify you once when the battery {word} {alert['percent']}%."})
-    if action == "list":
-        return ToolResult(success=True, output={"alerts": monitor.list()})
-    if action == "clear":
-        try:
-            pct = None if params.get("percent") in (None, "") else int(params["percent"])
-        except (TypeError, ValueError):
-            return _tool_error("percent must be a whole number.")
-        return ToolResult(success=True, output={"cleared": monitor.clear(pct)})
-    return _tool_error("action must be set, list or clear.")
+def handle_set_battery_alert(params: Dict[str, Any]) -> ToolResult:
+    try:
+        alert = get_battery_monitor().add(params.get("threshold_percent"), str(params.get("direction") or "lte").strip().lower(),
+                                          _as_bool(params.get("repeat", False)))
+    except ValueError as err:
+        return _tool_error(str(err))
+    except (sqlite3.Error, OSError) as err:
+        return _tool_error(f"The alert was NOT saved, so nothing is being watched: {err}")
+    level, low = alert["threshold_percent"], alert["direction"] == "lte"
+    msg = (f"Saved: I'll notify you {'every time' if alert['repeat'] else 'once, when'} the battery "
+           + (f"drops to {level}% on battery power." if low else f"charges up to {level}%."))
+    if not alert["armed"]:
+        msg += (f" It is already at or {'below' if low else 'above'} {level}%, so this fires only after it goes back "
+                f"{'above' if low else 'below'} and crosses again. If the user meant the other way, cancel this one "
+                f"and set direction '{'gte' if low else 'lte'}'.")
+    return ToolResult(success=True, output={"alert": alert, "message": msg})
+
+
+def handle_list_battery_alerts(params: Dict[str, Any]) -> ToolResult:
+    alerts = get_battery_monitor().list()
+    return ToolResult(success=True, output={"alerts": alerts, "message": f"{len(alerts)} active battery alert(s)." if alerts
+                                            else "No battery alert is saved: nothing is being watched. Offer to create one."})
+
+
+def handle_cancel_battery_alert(params: Dict[str, Any]) -> ToolResult:
+    level = params.get("threshold_percent")
+    try:
+        level = None if level in (None, "") else int(level)
+    except (TypeError, ValueError):
+        return _tool_error("threshold_percent must be a whole number.")
+    count = get_battery_monitor().clear(level)
+    if not count:
+        return _tool_error("There is no active battery alert" + (f" at {level}%." if level is not None else "."))
+    return ToolResult(success=True, output={"cancelled": count, "message": f"Cancelled {count} battery alert(s)."})

@@ -29,7 +29,9 @@ class PermissionGate:
         "load_tool_pack",
         "system_info",
         "workspace_routine",  # only structured open_app/open_folder/open_url steps, re-checked per step
-        "battery_alert",  # only schedules a notification to the owner
+        "set_battery_alert",  # only schedules a notification to the owner
+        "list_battery_alerts",
+        "cancel_battery_alert",
         "browser_open",
         # Closing apps/windows: the owner asked for no approval/PIN (handlers verify the result).
         "app_close",

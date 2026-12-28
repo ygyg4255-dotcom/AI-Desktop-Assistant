@@ -16,6 +16,7 @@ import secrets
 import socket
 import threading
 import time
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Optional, Callable, Any, Dict
 
@@ -28,10 +29,13 @@ from src.config.settings import (
 from src.security import pin as pin_mod
 from src.agent.approvals import ApprovalManager
 from src.services.openai_compat import OpenAICompatClient, private_target_error, validate_base_url
-from src.config.health import check_config
+from src.config.health import check_config, lang_from_setting
 from src.config.version import __version__
 from src.services.service_health import approval_view, effective_phase, get_services
-from src.services.hud_status import get_hud_status, clear_hud_logs, push_hud_toast, update_hud_status, get_system_metrics
+from src.services import memory_service, piper_voices
+from src.services.hud_status import (
+    clear_hud_logs, get_hud_status, get_mic_level, get_system_metrics, push_hud_toast, update_hud_status,
+)
 
 logger = get_logger("hud")
 
@@ -53,14 +57,15 @@ _REMOTE_PATHS = {"/remote", "/remote/status", "/remote/command", "/remote/approv
 _LOOPBACK = {"127.0.0.1", "::1"}
 
 _API_PATHS = {"/status", "/status.json", "/config", "/test_config", "/command", "/clear_logs",
-              "/approvals", "/approve", "/config/pin", "/memories", "/reveal", "/remote_qr"}
-_JSON_ONLY_PATHS = {"/command", "/config", "/test_config", "/approve", "/config/pin", "/memories", "/reveal"}
+              "/approvals", "/approve", "/config/pin", "/memories", "/reveal", "/remote_qr",
+              "/history", "/level", "/listen"}
+_JSON_ONLY_PATHS = {"/command", "/config", "/test_config", "/approve", "/config/pin", "/memories", "/reveal", "/listen"}
 _CONFIG_FIELDS = {"api_key", "model", "language", "provider", "base_url"}
 
 # Registered callbacks
 _COMMAND_HANDLER: Optional[Callable[[str], None]] = None
 _CONFIG_UPDATED_CALLBACK: Optional[Callable[[Dict[str, Any]], None]] = None
-# "telegram" / "microphone" -> zero-arg callbacks the orchestrator registers to apply a change live.
+# "telegram" / "microphone" / "listen" -> zero-arg callbacks the orchestrator registers.
 _SETTINGS_HOOKS: Dict[str, Callable[[], None]] = {}
 # ApprovalManager (src.agent.approvals) used by /approvals and /approve.
 _APPROVAL_MANAGER: Any = None
@@ -115,6 +120,7 @@ def _get_status_payload_str() -> str:
     data["services"] = get_services()
     data["health"] = [i.to_dict() for i in check_config()]
     data["version"] = __version__
+    data["voice"] = piper_voices.voice_label(lang_from_setting())
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -330,6 +336,26 @@ def command_route():
     if cmd and _COMMAND_HANDLER:
         threading.Thread(target=_COMMAND_HANDLER, args=(cmd,), daemon=True).start()
     return jsonify({"status": "ok", "command": cmd})
+
+
+@flask_app.route("/listen", methods=["POST"])
+def listen_route():
+    """The HUD mic button: same as pressing Alt+R."""
+    _fire_hook("listen")
+    return jsonify({"status": "ok"})
+
+
+@flask_app.route("/level")
+def level_route():
+    return jsonify({"level": get_mic_level()})
+
+
+@flask_app.route("/history")
+def history_route():
+    """Archived turns for the conversation tabs, newest first (redacted when they were stored)."""
+    days = {"today": 0, "week": 6}.get(request.args.get("range", ""))
+    since = "" if days is None else (date.today() - timedelta(days=days)).isoformat()
+    return jsonify({"turns": memory_service.recent(request.args.get("q", "")[:200], since=since)})
 
 
 # --- Phone remote (opt-in): token-gated, reuses the HUD command/approval handlers ---

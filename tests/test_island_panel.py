@@ -1,4 +1,4 @@
-"""Click-to-toggle web-HUD popup under the Dynamic Island (headless: the WebView2 child is mocked)."""
+"""Web-HUD popup toggled by the island's Settings button (headless: the WebView2 child is mocked)."""
 import io
 import json
 import os
@@ -10,8 +10,7 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -66,8 +65,13 @@ def qapp():
 @pytest.fixture
 def island(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("ALTRON_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ALTRON_HUD_TOKEN", raising=False)
+    monkeypatch.setattr(di, "OutsideClickWatcher", lambda *a: SimpleNamespace(should_dismiss=lambda: False))  # no real mouse
     w = di.DynamicIsland()
     w.show()
+    w.toggle()  # expanded, animation finished: the Settings button is on screen
+    w._spring.stop()
+    w.set_progress(1.0)
     w.proc = FakeProc()
     w.panel = ip.HudPopup(w, spawn=lambda: w.proc)
     yield w
@@ -86,10 +90,9 @@ def child_says(island, event, done):
     raise AssertionError(f"{event} was not handled")
 
 
-def click(widget, kind=QEvent.MouseButtonPress):
-    pos = widget.mapToGlobal(QPoint(130, 20))
-    QApplication.sendEvent(widget, QMouseEvent(kind, QPointF(130, 20), QPointF(pos),
-                                               Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+def click(island, at=None, send=QTest.mouseClick):
+    """A real click on the island's window (default: where the Settings button is), so Qt decides what it hits."""
+    send(island.windowHandle(), Qt.LeftButton, Qt.NoModifier, at or island.settings.geometry().center())
 
 
 @pytest.mark.parametrize("anchor,screen,expected", [
@@ -107,7 +110,7 @@ def test_popup_size_is_capped_at_90_percent():
     assert ip.popup_size(QRect(0, 0, 1000, 600)) == (900, 540)
 
 
-def test_island_click_toggles_popup(island):
+def test_settings_button_toggles_popup(island):
     click(island)
     assert island.panel.is_open and island.proc.sent[-1]["cmd"] == "show"
     child_says(island, "shown", lambda: island.panel._shown)
@@ -128,11 +131,39 @@ def test_click_while_the_popup_is_still_starting_does_not_cancel_it(island):
     assert [m["cmd"] for m in island.proc.sent[2:]] == ["hide", "show"]  # closes, then reopens
 
 
+def test_a_long_message_stays_in_front_of_the_hud(island, monkeypatch):
+    """Near the bottom of the screen the HUD has no room left to move down, and it opens on top of everything."""
+    raised = []
+    monkeypatch.setattr(island, "raise_", lambda: raised.append(island.panel._shown))
+    click(island)
+    child_says(island, "shown", lambda: island.panel._shown)
+    assert raised == [True]  # once the HUD is up, not before
+
+
 def test_double_click_counts_as_one_click(island):
     click(island)
     island.panel._shown = True  # even when the child confirms before the second press
-    click(island, QEvent.MouseButtonDblClick)  # Windows sends press, release, double-click
-    assert [m["cmd"] for m in island.proc.sent] == ["show"]
+    QTest.mouseDClick(island.windowHandle(), Qt.LeftButton, Qt.NoModifier, island.settings.geometry().center())
+    assert [m["cmd"] for m in island.proc.sent] == ["show", "hide"]  # one toggle for the click, one for the double-click
+
+
+def test_only_the_settings_button_opens_the_hud(island):
+    """Clicking the island, messages, Alt+R (listening) and finished turns never do."""
+    for expanded in (False, True, False):
+        click(island, QPoint(60, 5))
+        assert island._expanded is expanded
+    island.set_listening(True)
+    island.notify("Battery at 15%")
+    island.notify("Opened Notepad.", reply=True)
+    click(island, QPoint(60, 60))  # on the text
+    assert not island._expanded
+    assert island.proc.sent == [] and not island.panel.is_open
+
+
+def test_settings_click_leaves_the_island_and_its_message_alone(island):
+    island.notify("Battery at 15%")
+    click(island)
+    assert island.panel.is_open and island._expanded and island._doc.toPlainText() == "Battery at 15%"
 
 
 def test_page_api_exposes_only_dismiss(monkeypatch):
@@ -185,10 +216,9 @@ def test_dismissal_from_page_marks_closed_so_next_click_opens(island):
     assert island.panel.is_open
 
 
-def test_island_stays_eyes_only(island):
+def test_settings_button_is_the_only_widget_on_the_island(island):
     island.panel.open_panel()
-    assert [c for c in island.findChildren(QWidget)] == []
-    assert not hasattr(island, "text")
+    assert island.findChildren(QWidget) == [island.settings]
 
 
 def test_closing_island_shuts_popup_down(island):
@@ -334,6 +364,15 @@ def test_outside_click_dismisses_only_outside_popup_and_island(cursor, dismiss):
     t[0] = 1.0
     u.down, u.cursor = True, cursor
     assert w.should_dismiss() is dismiss
+
+
+def test_tap_shorter_than_the_poll_is_still_a_click():
+    """A touchpad tap goes down and up between two polls: only the "pressed since the last call" bit is left."""
+    u, t = FakeUser32(), [0.0]
+    w = _watcher(u, lambda: t[0])
+    t[0], u.cursor = 1.0, (50, 50)
+    u.GetAsyncKeyState = lambda vk: int(vk == 1)
+    assert w.should_dismiss() is True
 
 
 def test_button_already_held_at_show_is_not_a_click():

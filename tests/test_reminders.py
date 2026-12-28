@@ -258,7 +258,7 @@ def test_fire_handler_speaks_logs_to_hud_and_sends_telegram(monkeypatch):
     toast.assert_called_once_with("Ultron reminder", "drink water")
     tg.assert_called_once()
     assert "drink water" in tg.call_args.args[0]
-    assert hud == [{"log_entry": "Ultron: Reminder: drink water"}]
+    assert hud == [{"log_entry": "Ultron: Reminder: drink water", "alert": True}]
 
 
 def test_fire_handler_stays_quiet_when_muted_but_still_logs(monkeypatch):

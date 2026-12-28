@@ -53,6 +53,7 @@ HIDDEN_IMPORTS = [
     "win32clipboard",
     "win32con",
     "win32gui",
+    "win32pdh",
     "win32process",
     "pyautogui",
     "PIL.ImageGrab",

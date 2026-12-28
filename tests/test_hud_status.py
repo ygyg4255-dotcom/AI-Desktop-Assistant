@@ -54,6 +54,31 @@ def test_clear_logs(status_file):
     assert json.loads(status_file.read_text(encoding="utf-8"))["logs"] == []
 
 
+def test_messages_get_new_ids_through_repeats_and_clears(status_file):
+    """The island shows every id once, so an id may never come back."""
+    hs.push_hud_toast("Drink water")
+    hs.push_hud_toast("Drink water")  # the feed merges it
+    hs.update_hud_status(log_entry="User: hi")
+    hs.update_hud_status(state="Idle", log_entry="Ultron: Done.")
+    first = hs.get_hud_status()["messages"]
+    assert [(m["text"], m["alert"]) for m in first] == [("Drink water", True), ("Drink water", True), ("Done.", False)]
+    hs.clear_hud_logs()
+    assert json.loads(status_file.read_text(encoding="utf-8"))["messages"] == []  # a cleared chat leaves no text on disk
+    hs.init_hud_status()
+    for i in range(30):
+        hs.update_hud_status(log_entry=f"Ultron: {i}")
+    later = hs.get_hud_status()["messages"]
+    ids = [m["id"] for m in first + later]
+    assert ids == sorted(set(ids)) and later[-1]["text"] == "29" and len(later) < 30
+
+
+def test_island_texts_never_hold_secrets(status_file):
+    key = "sk-ant-" + "a1B2c3D4" * 4
+    hs.push_hud_toast(f"key {key}")
+    hs.update_hud_status(pending_approvals=[f"Send {key}?"])
+    assert key not in status_file.read_text(encoding="utf-8")
+
+
 def test_active_config_cached_until_env_changes(tmp_path, monkeypatch):
     calls = []
     real = settings.Settings

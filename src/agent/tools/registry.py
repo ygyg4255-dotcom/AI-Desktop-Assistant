@@ -5,7 +5,7 @@ from src.services import adb_service
 from src.agent.tools.base import Tool, ToolCategory, ToolParameter, ToolResult
 from src.agent.tools.files import handle_code_edit, handle_file_copy, handle_file_delete, handle_file_list, handle_file_move, handle_file_open, handle_file_read, handle_file_restore, handle_file_search, handle_file_write, handle_terminal_command
 from src.agent.tools.apps import handle_app_close, handle_app_open, handle_browser_open, handle_claude_code_run, handle_steam_add_to_cart, handle_steam_launch_game, handle_steam_library, handle_steam_list_installed, handle_steam_open_store_page, handle_steam_search_store, handle_workspace_routine
-from src.agent.tools.system import POWER_ACTIONS, handle_battery_alert, handle_lockdown_mode, handle_phone_control, handle_load_tool_pack, handle_network_control, handle_power_control, handle_process_list, handle_remember, handle_set_active_model, handle_update_user_profile, handle_search_conversation_archive, handle_log_habit, handle_get_user_habits, handle_system_control, handle_system_info, handle_usage_summary
+from src.agent.tools.system import POWER_ACTIONS, handle_cancel_battery_alert, handle_list_battery_alerts, handle_set_battery_alert, handle_lockdown_mode, handle_phone_control, handle_load_tool_pack, handle_network_control, handle_power_control, handle_process_list, handle_remember, handle_set_active_model, handle_update_user_profile, handle_search_conversation_archive, handle_log_habit, handle_get_user_habits, handle_system_control, handle_system_info, handle_usage_summary
 from src.agent.tools.desktop import _GUI_BUTTONS, handle_clipboard_manager, handle_desktop_icon_position, handle_gui_click, handle_gui_hotkey, handle_gui_scroll, handle_gui_type, handle_move_application_window, handle_window_close, handle_window_control
 from src.agent.tools.web import handle_browser_close_tab, handle_browser_list_tabs, handle_browser_open_url, handle_browser_read_page, handle_browser_switch_tab, handle_browser_video_control, handle_open_url, handle_research, handle_web_fetch, handle_web_search
 from src.agent.tools.media import handle_camera_send_to_telegram, handle_camera_start, handle_camera_stop, handle_capture_and_inspect_screen, handle_capture_camera, handle_media_control, handle_play_music, handle_youtube_play, handle_youtube_play_and_summarize
@@ -285,15 +285,31 @@ def create_default_registry() -> ToolRegistry:
     ))
 
     registry.register(Tool(
-        name="battery_alert",
-        description="Notify the user (Telegram + HUD) once when the battery reaches a percentage. Use whenever they ask to be told/alerted at any battery level, e.g. 'tell me when it hits 40%' or 'when charging reaches 80%'. action=set with percent (mode auto: above if percent is higher than the current level, else below; below only fires on battery, above only while charging); action=list shows active alerts; action=clear cancels all (or one percent). Alerts fire once.",
+        name="set_battery_alert",
+        description="Save an alert that notifies the user (Telegram + HUD) when the battery crosses a percentage; it survives restarts. Use whenever they ask to be told/alerted at a battery level. direction: lte = drops to it, on battery power ('tell me when it hits 40%'); gte = charges up to it ('when charging reaches 80%'). Fires once and is then removed; repeat=true keeps it and fires once per crossing.",
         category=ToolCategory.SYSTEM,
         parameters=[
-            ToolParameter("action", "string", "set, list or clear", required=False, default="list", enum=["set", "list", "clear"]),
-            ToolParameter("percent", "number", "Battery percentage 1-100 (set; optional for clear)", required=False, default=None),
-            ToolParameter("mode", "string", "below, above or auto (default auto)", required=False, default="auto", enum=["below", "above", "auto"]),
+            ToolParameter("threshold_percent", "number", "Battery percentage 1-100"),
+            ToolParameter("direction", "string", "lte (default): drops to; gte: charges up to", required=False, default="lte", enum=["lte", "gte"]),
+            ToolParameter("repeat", "boolean", "Keep the alert and fire at every crossing (default false)", required=False, default=False),
         ],
-        handler=handle_battery_alert,
+        handler=handle_set_battery_alert,
+        requires_permission=False,
+    ))
+    registry.register(Tool(
+        name="list_battery_alerts",
+        description="List the saved battery alerts. The only proof that one is active: check it before saying so. armed=false: already past the level, fires at the next crossing.",
+        category=ToolCategory.SYSTEM,
+        parameters=[],
+        handler=handle_list_battery_alerts,
+        requires_permission=False,
+    ))
+    registry.register(Tool(
+        name="cancel_battery_alert",
+        description="Cancel the battery alert(s) at threshold_percent, or all of them when it is omitted.",
+        category=ToolCategory.SYSTEM,
+        parameters=[ToolParameter("threshold_percent", "number", "Level of the alert to cancel (omit for all)", required=False)],
+        handler=handle_cancel_battery_alert,
         requires_permission=False,
     ))
 

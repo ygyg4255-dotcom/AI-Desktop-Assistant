@@ -27,7 +27,7 @@ from src.services.signals import CallbackSignal
 from src.services import piper_voices
 from src.services.voice_fx import FX_NONE, FX_ULTRON, apply_voice_fx, normalize_fx_name
 
-from src.services.hud_status import update_hud_status
+from src.services.hud_status import set_mic_level, update_hud_status
 
 logger = get_logger(__name__)
 
@@ -307,9 +307,7 @@ class TTSManager:
             import edge_tts
             import pygame
 
-            voice = "en-US-ChristopherNeural"
-            if any('\u0600' <= c <= '\u06ff' for c in text):
-                voice = "ar-SA-HamedNeural"
+            voice = piper_voices.EDGE_VOICES[piper_voices.language_for_text(text)]
 
             async def _generate():
                 # Deep, calm and deliberate: slight pitch drop and slower rate.
@@ -1034,6 +1032,8 @@ class SpeechRecognitionListener:
                 if not frame_bytes or len(frame_bytes) != 960:
                     continue
 
+                samples = np.frombuffer(frame_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                set_mic_level(float(np.sqrt(np.mean(samples ** 2))))
                 is_voice = vad.is_speech(frame_bytes)
                 pre_roll_frames.append(frame_bytes)
                 sliding_speech_flags.append(1 if is_voice else 0)
