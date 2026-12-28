@@ -1,14 +1,18 @@
 # U.L.T.R.O.N — Secure Local AI Desktop Assistant
 
+[![Tests](https://github.com/ygyg4255-dotcom/AI-Desktop-Assistant/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ygyg4255-dotcom/AI-Desktop-Assistant/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.13-blue.svg)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6.svg)](https://www.microsoft.com/windows)
 [![AI](https://img.shields.io/badge/AI-Anthropic%20Claude-d97757.svg)](https://www.anthropic.com/)
 [![UI](https://img.shields.io/badge/UI-Flask%20HUD-brightgreen.svg)](https://flask.palletsprojects.com/)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Ultron** is an autonomous Windows desktop assistant. It listens for a wake word, talks back, runs tools on your PC (files, apps, windows, browser, media, email) and can be driven from your phone. Every risky action goes through a permission gate that you control.
+**Ultron** is a local-first, autonomous desktop assistant for Windows, written in Python. It listens for a wake word, talks back, runs tools on your PC (files, apps, windows, browser, media, email) and can be driven from your phone. Every risky action goes through a permission gate that you control.
+
+The HUD, the tools, the saved memory and the wake-word speech recognition run on your PC. Chat goes to the AI provider you choose: Anthropic Claude by default, or OpenAI, Gemini, a custom endpoint or a local Ollama model.
 
 ![Ultron HUD](docs/altron-hud.png)
+*Screenshot from an earlier build, before the project was renamed to Ultron.*
 
 **Version 1.0.0** · [Changelog](CHANGELOG.md)
 
@@ -37,9 +41,9 @@
 | Area | Highlights |
 |---|---|
 | Files and desktop | `file_list`, Recycle Bin `file_delete` and `file_restore`, desktop icon control, window and GUI automation, clipboard |
-| Web | SSRF-safe fetch, `web_search`, browser tab control, YouTube |
+| Web | SSRF-safe fetch, `web_search`, `research` (a short summary with its sources), browser tab control, YouTube |
 | Communication | Telegram, Gmail (read, archive, star, send with approval), WhatsApp |
-| System | system info, battery alerts, Wi-Fi vault, shutdown/restart (always asks) |
+| System | system info, battery alerts, AI usage and cost summary, Wi-Fi vault, shutdown/restart (always asks) |
 | Productivity | reminders, scheduler, to-dos, notes, PDF creation |
 | Integrations | Artcraft apps (DeckCraft, WordCraft, GridCraft, PdfCraft), Steam (never checks out) |
 
@@ -54,34 +58,38 @@
 - An [Anthropic API key](https://console.anthropic.com/)
 
 ### Install and run
-```bash
-git clone https://github.com/<your-username>/AI-Desktop-Assistant.git
+In Windows PowerShell:
+```powershell
+git clone https://github.com/ygyg4255-dotcom/AI-Desktop-Assistant.git
 cd AI-Desktop-Assistant
 python -m venv venv
-venv\Scripts\activate
+.\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-copy .env.example .env
+Copy-Item .env.example .env
 ```
+If PowerShell blocks the activation script, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned` first. It applies to that window only.
 
 Open `.env` and set at least `ANTHROPIC_API_KEY`, then start Ultron:
 
-```bash
+```powershell
 python main.py
 ```
 
 The HUD server listens on `http://127.0.0.1:5000` (5001 if busy), and the island appears at the top of the screen. Press `Ctrl+C` to stop.
 
+To talk to it, say "Ultron" followed by your request, or press `Alt+R` to speak without the wake word.
+
 > To let Ultron move desktop icons, right-click the Desktop, choose **View**, and turn off **Auto arrange icons**.
 
 ### Run the tests
-```bash
+```powershell
 pip install -r requirements-dev.txt
 python -W error -m pytest -p no:cacheprovider
 ```
-`pytest.ini` limits collection to `tests/` and `test_agent.py`. Tests use a temporary `ALTRON_DATA_DIR` and never touch your real `.env` or the network. CI runs the suite on every push.
+`pytest.ini` limits collection to `tests/` and `test_agent.py`. Tests use a temporary `ALTRON_DATA_DIR` and never touch your real `.env` or the network. CI runs a `ruff` check and the suite on every push and pull request.
 
 ### Build the `.exe` (optional)
-```bash
+```powershell
 python build_exe.py            # onedir: dist\Ultron\Ultron.exe
 python build_exe.py --onefile  # single file
 ```
@@ -97,6 +105,9 @@ Copy `.env.example` to `.env` and edit it. Precedence everywhere: explicit argum
 |---|---|
 | `ANTHROPIC_API_KEY` | Claude API key (required for the default provider) |
 | `AI_PROVIDER`, `OPENAI_*`, `GEMINI_*`, `OLLAMA_*`, `CUSTOM_*` | Optional multi-provider settings |
+| `AI_FALLBACK_PROVIDER` | Provider to use when the active one has an outage (empty = off) |
+| `ALTRON_AUTO_ROUTE` | `true` picks the fast or the main Claude model for each request (default `false`) |
+| `ALTRON_DAILY_BUDGET_USD` | Daily cap on the estimated cost of AI calls (`0` = no cap) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram control, approvals, file sending and Lockdown alerts |
 | `TELEGRAM_OWNER_USER_ID` | Required for group chats (negative chat ID) |
 | `ALTRON_REMOTE_ENABLED` | `true` enables the LAN phone remote (default `false`) |
@@ -117,7 +128,7 @@ Copy `.env.example` to `.env` and edit it. Precedence everywhere: explicit argum
 | Ollama | none | `OLLAMA_MODEL` | `OLLAMA_BASE_URL`, loopback only |
 | Custom | `CUSTOM_API_KEY` | `CUSTOM_MODEL` | `CUSTOM_BASE_URL`, `https://` or loopback `http://` |
 
-Switching is live, with no restart. Keys are stored per provider, and HTTP redirects are blocked so a key can never follow one. Local models through Ollama need a GPU with about 8 GB of VRAM to be usable.
+Switching is live, with no restart. Keys are stored per provider, and HTTP redirects are blocked so a key can never follow one. The `research` tool always uses Anthropic, whichever provider is active. Local models through Ollama need a GPU with about 8 GB of VRAM to be usable.
 
 ### Telegram setup
 1. In Telegram, message [`@BotFather`](https://t.me/BotFather), send `/newbot`, and copy the bot token.
@@ -189,7 +200,7 @@ A broken check always denies, never approves.
 | `src/ui/` | Dynamic Island (PySide6, separate process) and the WebView2 HUD popup. |
 
 ### Runtime directory
-All mutable state lives in `%USERPROFILE%\.ai-desktop-assistant\` (override with `ALTRON_DATA_DIR`), never in the project folder: `memory.json`, `status.json`, `conversation_history.json`, `memory.db`, `assistant.db`, `wifi_vault.json` (DPAPI-encrypted) and `ultron.log` (rotating, secrets redacted).
+All mutable state lives in `%USERPROFILE%\.ai-desktop-assistant\` (override with `ALTRON_DATA_DIR`), never in the project folder: `memory.json`, `status.json`, `conversation_history.json`, `memory.db`, `scheduler.db`, `assistant.db`, `wifi_vault.json` (DPAPI-encrypted) and `ultron.log` (rotating, secrets redacted).
 
 ---
 

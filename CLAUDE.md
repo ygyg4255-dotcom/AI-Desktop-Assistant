@@ -4,7 +4,7 @@
 Ultron is an autonomous Windows desktop assistant: a headless Python orchestrator with a
 local Flask "radar" HUD (shown in an embedded WebView2 popup opened from the island), always-on voice (wake word, VAD, faster-whisper STT,
 TTS), desktop/file/app automation tools behind a permission gate, and remote control plus
-approvals over Telegram. Chat and tools talk only to the Anthropic Claude API; an optional `GROQ_API_KEY` sends
+approvals over Telegram. Chat uses the Anthropic Claude API by default (`ModelRouter` can switch it, see S2); an optional `GROQ_API_KEY` sends
 recorded speech (STT only) to Groq Whisper.
 
 ## Architecture (official runtime path)
@@ -76,6 +76,11 @@ recorded speech (STT only) to Groq Whisper.
 - `src/security/`: `pin.py` (PBKDF2 approval PIN hash/verify; `python -m src.security.pin`).
 - `src/config/`: `version.py` (`__version__ = "1.0.0"`, the only place the release version is set; read by settings, the startup log, `/status` and `build_exe.py`), `health.py` (bilingual en/ar startup diagnostics, `check_config`; never returns secrets), `settings.py` (configuration), `paths.py` (runtime dir, `get_known_folder()`: the one OneDrive-aware resolver for Desktop/Documents/Downloads/Pictures/Music/Videos, used by every file tool via `tools.resolve_user_path`), `log.py`
   (logging).
+- `src/storage/`: `state_files.py` (safe JSON state reads, see S8), `sqlite_util.py` (connections that commit and close), `db.py` (`assistant.db`).
+- Other `src/agent/` modules: `memory_store.py` (long-term facts, SQLite + FTS5 in `memory.db`), `tool_router.py` (sticky tool packs,
+  `ALTRON_DYNAMIC_TOOLS`), `tool_prompts.py` (tool-result feedback), `vision.py` and `screen_geometry.py` (screenshots, DPI and coordinates).
+- Other `src/services/` modules: `scheduler.py` (reminders and deferred actions in `scheduler.db`), `remote_access.py` (LAN phone remote, QR),
+  `lockdown_service.py`, `routines.py`, `adb_service.py` (fixed allowlist, never raw `adb shell`), `wake_gate.py`, `memory_service.py` (conversation archive).
 
 ## Configuration
 - Use `src.config.settings.get_config_value(*keys, default=...)` (or `Settings()`, which
@@ -92,7 +97,7 @@ recorded speech (STT only) to Groq Whisper.
 Runtime state lives in `~/.ai-desktop-assistant/` (override with `ALTRON_DATA_DIR`), never in
 the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 `telegram_offset.json`, `telegram_ephemeral.json` (pending secret-message deletions, ids only), `conversation_history.json` (redacted, capped, reference-only), `usage_stats.json` (daily token/cost totals and per-turn records),
-`assistant.db` and `ultron.log` (rotating: 1 MB x 3). Use
+`memory.db`, `scheduler.db`, `assistant.db` and `ultron.log` (rotating: 1 MB x 3). Use
 `src.config.paths.runtime_file(name)` for new files.
 
 ## Logging
@@ -191,9 +196,11 @@ before adding rules, and keep the password and compound-request rules intact (te
 - Tests must set `ALTRON_DATA_DIR` to a temp dir when they touch runtime files. They must
   never touch the real `.env`, network or data dir. Check log output with `caplog`,
   not `capsys`.
+- CI (`.github/workflows/ci.yml`, Windows, Python 3.13) runs `ruff check --isolated --select E9,F63,F7,F82 .`, then
+  `python -W error -m pytest -p no:cacheprovider -q`. A clean checkout has no built `.exe`, so the five built-output checks skip too:
+  2988 passed, 7 skipped on `main` (run 2026-12-28).
 
 ## Codebase Knowledge Graph (Graphify)
 This project maintains a codebase knowledge graph in `graphify-out/` (`GRAPH_REPORT.md`, `graph.json`).
 - For architectural queries, component boundaries, god nodes, import cycles, and cross-module interactions, read `graphify-out/GRAPH_REPORT.md` first before performing broad raw file searches.
 - Do not run `/graphify` via LLM unless explicitly asked; refresh locally when needed via `$env:GRAPHIFY_BACKEND="none"; graphify .`.
--
