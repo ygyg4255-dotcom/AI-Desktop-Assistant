@@ -38,6 +38,7 @@ def _no_real_screen(monkeypatch):
         raise OSError("real screen capture blocked in tests")
 
     monkeypatch.setattr(ImageGrab, "grab", grab)
+    monkeypatch.setattr("src.agent.vision.grab_window", grab)
 
 
 @pytest.fixture(autouse=True)

@@ -32,6 +32,9 @@ class PermissionGate:
         "set_battery_alert",  # only schedules a notification to the owner
         "list_battery_alerts",
         "cancel_battery_alert",
+        "list_rules",  # watch rules: starting one is gated (create_rule), stopping one never needs to be
+        "toggle_rule",
+        "delete_rule",
         "browser_open",
         # Closing apps/windows: the owner asked for no approval/PIN (handlers verify the result).
         "app_close",
@@ -135,6 +138,8 @@ class PermissionGate:
         "telegram_send_file",  # sensitive paths (secrets, Wi-Fi vault, browser data) ask
         "remember",  # secret-looking text asks (memory_store.looks_secret)
         "schedule_task",  # kind=action that needs approval (shutdown, DANGEROUS tools) asks at scheduling time
+        "create_rule",  # asks when any action would (rule_action_gate), always for shutdown/restart/sleep
+        "start_watch",  # only notifies; watching a sensitive file asks
         "lockdown_mode",  # only disarm asks (needs_approval_lockdown); arm/status run
         "phone_control",  # only status/battery/connect/media run (needs_approval_phone); transfers and power ask
         "power_control",  # shutdown/restart ask (needs_approval_power_control); lock/sleep/cancel run

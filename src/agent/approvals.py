@@ -300,6 +300,49 @@ def _replaces_note(args: Dict[str, Any], copy: bool, arabic: bool) -> str:
     return " (سيستبدل الملف الموجود)" if arabic else " (replaces the existing file)"
 
 
+# (trigger type, mode) -> (English, Arabic) condition of a watch rule. {t}: target, {v}: value
+_RULE_WHEN = {
+    ("window", "changed"): ("the window '{t}' changes", "تتغير النافذة '{t}'"),
+    ("window", "idle"): ("the window '{t}' stops changing", "تتوقف النافذة '{t}' عن التغير"),
+    ("window", "exited"): ("the window '{t}' closes", "تُغلق النافذة '{t}'"),
+    ("window", "visual_llm"): ("the window '{t}' shows: {v}", "تُظهر النافذة '{t}': {v}"),
+    ("screen", "changed"): ("the screen changes", "تتغير الشاشة"),
+    ("screen", "idle"): ("the screen stops changing", "تتوقف الشاشة عن التغير"),
+    ("screen", "visual_llm"): ("the screen shows: {v}", "تُظهر الشاشة: {v}"),
+    ("file", "changed"): ("the file '{t}' changes", "يتغير الملف '{t}'"),
+    ("file", "idle"): ("the file '{t}' stops changing", "يتوقف الملف '{t}' عن التغير"),
+    ("file", "match"): ("new text in '{t}' matches: {v}", "يُضاف إلى '{t}' نص يطابق: {v}"),
+    ("process", ""): ("the program '{t}' exits", "ينتهي البرنامج '{t}'"),
+    ("battery", ""): ("the battery drops to {v}%", "تنخفض البطارية إلى {v}%"),
+    ("timer", ""): ("this time comes: {v}", "يحين الوقت: {v}"),
+}
+CARD_LIMIT = 3500  # characters of a rule's card on Telegram (which allows 4096): no step may be cut off
+
+
+def describe_rule(args: Dict[str, Any], arabic: bool) -> str:
+    """A watch rule in one line, with every step it will run: this is what the owner approves."""
+    def as_dict(value: Any) -> Dict[str, Any]:  # the card can be shown before the tool has checked the model's input
+        return value if isinstance(value, dict) else {}
+
+    trigger, condition, actions = as_dict(args.get("trigger")), as_dict(args.get("condition")), args.get("actions")
+    kind, mode = str(trigger.get("type") or "").lower(), str(condition.get("mode") or "").lower()
+    when = (_RULE_WHEN.get((kind, "")) or _RULE_WHEN.get((kind, mode)) or (f"{kind} {mode}",) * 2)[arabic].format(
+        t=redact_secrets(_clean(trigger.get("target")))[:80], v=redact_secrets(_clean(condition.get("value"))).rstrip("%")[:150])
+    steps = []
+    for n, a in enumerate(map(as_dict, actions if isinstance(actions, list) else []), 1):
+        tool, inner = str(a.get("tool") or "?"), as_dict(a.get("args"))
+        text = _clean((describe_action_ar if arabic else describe_action)(tool, inner, f"تشغيل {tool}" if arabic else f"Run {tool}"))
+        if tool == "capture_and_inspect_screen":
+            text = "إرسال لقطة شاشة إلى تيليجرام" if arabic else "Send a screenshot to Telegram"
+        elif tool == "power_control" and inner.get("action") in ("shutdown", "restart", "sleep"):
+            text += " (بعد تنبيه وعد تنازلي)" if arabic else " (after a warning and a countdown)"
+        steps.append(f"{n}) {text if tool == 'create_rule' or len(text) <= 300 else text[:299] + '…'}")
+    name = redact_secrets(_clean(args.get("name")))[:60]
+    if arabic:
+        return f"قاعدة «{name}»: عندما {when}، سأنبهك" + (f" ثم أنفذ: {'؛ '.join(steps)}" if steps else "")
+    return f"Rule '{name}': when {when}, notify you" + (f", then: {'; '.join(steps)}" if steps else "")
+
+
 def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") -> str:
     """Plain-language one-line description of a gated call (no raw args or code, secrets redacted)."""
     args = args or {}
@@ -343,6 +386,8 @@ def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") ->
     if tool_name == "schedule_task":
         inner = describe_action(str(a.get("action_name") or ""), a.get("action_args") or {}, "Run a tool")
         return f"Schedule for {a.get('run_at_or_delay', 'later')}: {inner}"
+    if tool_name == "create_rule":
+        return describe_rule(args, arabic=False)
     if tool_name in ("terminal_execute", "claude_code_run"):
         return _command_card(tool_name, a, "Command" if tool_name == "terminal_execute" else "Coding task",
                              "Model's summary (unverified)")
@@ -376,6 +421,8 @@ def describe_action_ar(tool_name: str, args: Dict[str, Any], fallback: str = "")
     if tool_name == "schedule_task":
         inner = describe_action_ar(str(a.get("action_name") or ""), {**(a.get("action_args") or {}), "summary": ""})
         return f"جدولة ({_clean(a.get('run_at_or_delay') or 'لاحقا', 40)}): {inner}"
+    if tool_name == "create_rule":
+        return describe_rule(args, arabic=True)
     if tool_name == "terminal_execute":
         said = _clean(a.get("summary"), 150)
         return describe_command(args, arabic=True) + (f"\nملخص النموذج (غير موثّق): {said}" if said else "")
@@ -387,7 +434,8 @@ def describe_action_ar(tool_name: str, args: Dict[str, Any], fallback: str = "")
 def pin_prompt_ar(tool_name: str, args: Dict[str, Any], fallback: str = "") -> str:
     """The whole Telegram PIN prompt: one line saying what the PIN is for (no unverified model summary)."""
     action = describe_action_ar(tool_name, {**(args or {}), "summary": ""}, fallback)
-    return f"الرمز السري مطلوب: {redact_secrets(_clean(action))[:330]}"  # 330 fits _command_card's head and tail
+    # 330 fits _command_card's head and tail
+    return f"الرمز السري مطلوب: {redact_secrets(_clean(action))[:CARD_LIMIT if tool_name == 'create_rule' else 330]}"
 
 
 @dataclass

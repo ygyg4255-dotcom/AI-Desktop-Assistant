@@ -34,6 +34,42 @@ def grab_screen(all_screens: bool = False):
     return ImageGrab.grab(all_screens=all_screens)
 
 
+def grab_window(hwnd: int):
+    """One window as a PIL image, in memory only, also while other windows cover it. Raises OSError when it cannot be read."""
+    ensure_dpi_aware()
+    import ctypes
+
+    import win32gui
+    import win32ui
+    from PIL import Image
+
+    if not win32gui.IsWindow(hwnd) or win32gui.IsIconic(hwnd):
+        raise OSError("the window is closed or minimized")
+    window_dc = source = memory = bitmap = None
+    try:
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        size = (right - left, bottom - top)
+        window_dc = win32gui.GetWindowDC(hwnd)
+        source = win32ui.CreateDCFromHandle(window_dc)
+        memory = source.CreateCompatibleDC()
+        bitmap = win32ui.CreateBitmap()
+        bitmap.CreateCompatibleBitmap(source, *size)
+        memory.SelectObject(bitmap)
+        # 2 = PW_RENDERFULLCONTENT: without it (and in ImageGrab.grab(window=)) VS Code and browsers come out black
+        if not ctypes.windll.user32.PrintWindow(hwnd, memory.GetSafeHdc(), 2):
+            raise OSError("Windows did not draw the window")
+        return Image.frombuffer("RGB", size, bitmap.GetBitmapBits(True), "raw", "BGRX", 0, 1).copy()
+    except (win32ui.error, win32gui.error, ValueError) as err:  # e.g. closed at this very moment
+        raise OSError(f"window capture failed: {err}") from err
+    finally:
+        for dc in filter(None, (memory, source)):
+            dc.DeleteDC()
+        if bitmap is not None and bitmap.GetHandle():
+            win32gui.DeleteObject(bitmap.GetHandle())
+        if window_dc:
+            win32gui.ReleaseDC(hwnd, window_dc)
+
+
 def compress_image(img, max_width: int = MAX_WIDTH, quality: int = JPEG_QUALITY) -> bytes:
     """Resize ``img`` (a PIL image) to at most ``max_width`` wide and return JPEG bytes."""
     from PIL import Image

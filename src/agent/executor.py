@@ -282,7 +282,7 @@ TAINT_EXEMPT_TOOLS = frozenset({
     # harmless reads (no side effects) and closing apps (the owner asked for no approval there)
     "file_search", "file_list", "file_read", "process_list", "usage_summary", "load_tool_pack", "system_info",
     "web_fetch", "web_search", "research", "gmail_list_messages", "gmail_read_message", "browser_list_tabs", "browser_read_page",
-    "todo_list", "note_list", "note_read", "list_reminders", "list_scheduled_tasks", "list_battery_alerts", "steam_list_installed",
+    "todo_list", "note_list", "note_read", "list_reminders", "list_scheduled_tasks", "list_battery_alerts", "list_rules", "steam_list_installed",
     "steam_library", "steam_search_store", "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read",
     "app_close", "window_close",
 })
@@ -290,7 +290,7 @@ TAINT_EXEMPT_TOOLS = frozenset({
 AUDIT_TOOLS = (TAINT_EXEMPT_TOOLS - {"app_close", "window_close"}) | {"capture_and_inspect_screen"}
 # These run code or can carry data out in a URL: an earlier approval in the turn never covers them.
 TAINT_ALWAYS_ASK_TOOLS = frozenset({
-    "terminal_execute", "claude_code_run", "schedule_task", "workspace_routine", "open_url", "browser_open", "browser_open_url",
+    "terminal_execute", "claude_code_run", "schedule_task", "create_rule", "workspace_routine", "open_url", "browser_open", "browser_open_url",
 })
 _PROVIDER_MESSAGES = {  # kind -> (English, Arabic); never includes raw provider text (may echo URLs/keys)
     "rate": ("The AI service is busy (rate limited). Please wait a moment and try again.",
