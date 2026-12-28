@@ -2,7 +2,8 @@
 
 Expanded, it shows four small bars that follow the microphone and a Settings button, the only thing that
 opens the web HUD. An unread message (reply, alert, approval) expands it too: its full text stands under the
-waveform and the island grows downward to fit. Black and light gray in every state; no color means anything.
+waveform and the island grows downward to fit. Once read it is hidden with the island and shown again with it,
+until a newer message takes its place. Black and light gray in every state; no color means anything.
 
 The black island is painted on a translucent window (spring expand, eased collapse). The window is resized only
 before the island grows and after it has shrunk, never while it moves.
@@ -21,8 +22,9 @@ from pathlib import Path
 
 import psutil
 from PySide6.QtCore import (Property, QEasingCurve, QPointF, QPropertyAnimation, QRect, QRectF, Qt, QTimer, QUrl)
-from PySide6.QtGui import (QAbstractTextDocumentLayout, QColor, QGuiApplication, QIcon, QImage, QPainter, QPainterPath,
-                           QPalette, QPen, QPolygonF, QRegion, QTextDocument)
+from PySide6.QtGui import (QAbstractTextDocumentLayout, QColor, QFontMetricsF, QGuiApplication, QIcon, QImage, QPainter,
+                           QPainterPath, QPalette, QPen, QPolygonF, QRegion, QTextBlockFormat, QTextCursor,
+                           QTextDocument)
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkRequest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget
 
@@ -34,9 +36,9 @@ logger = get_logger(__name__)
 # Frozen: bundled assets live under sys._MEIPASS.
 BASE_DIR = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).resolve().parents[2])
 
-COMPACT = (120, 10)  # resting size: a slim bar
-EXPANDED = (250, 36)  # expanded size; a message makes it taller, never wider
-CANVAS = (260, 36)  # the window without a message; the extra width is for the spring's overshoot
+COMPACT = (196, 10)  # resting size: a slim bar
+EXPANDED = (326, 36)  # expanded size; a message makes it taller, never wider
+CANVAS = (336, 36)  # the window without a message; the extra width is for the spring's overshoot
 MAX_HEIGHT = 0.9  # of the screen; a longer message scrolls with the mouse wheel
 RADIUS = 26
 COLLAPSE_MS = 340
@@ -47,8 +49,9 @@ POLL_MS = 250
 LEVEL_MS = 100  # one waveform bar per microphone sample
 OUTSIDE_MS = 30
 BARS, BAR_W, BAR_STEP, BAR_MIN, BAR_MAX = 4, 3, 5, 4, 16
-SETTINGS_RECT = (212, 3, 30, 30)
-TEXT_X, TEXT_Y, TEXT_W, TEXT_BOTTOM = 24, 36, 212, 16  # the message; multiples of 4 keep it sharp at 125% scaling
+SETTINGS_RECT = (288, 3, 30, 30)
+TEXT_X, TEXT_Y, TEXT_W, TEXT_BOTTOM = 24, 36, 288, 16  # the message; multiples of 4 keep it sharp at 125% scaling
+INK = 4  # room above and below the lines for high marks and low tails; also a multiple of 4
 WAVE_X = TEXT_X  # above the start of the message, as far from the left edge as the gear is from the right
 SURFACE, LIGHT = QColor("#0A0A0A"), QColor("#EDEDED")
 
@@ -122,7 +125,8 @@ class DynamicIsland(QWidget):
         self.panel = None  # web-HUD popup controller, created by the first click on Settings
         self._open = False  # the user clicked it open
         self._listening = False  # Ultron is hearing the user
-        self._messages = {}  # unread text -> is it a reply?
+        self._messages = {}  # text -> is it a reply? Kept when the island closes, until a newer message arrives
+        self._unread = False  # the messages keep the island open: no click has closed it since the last one came
         self._levels = deque([0.0] * BARS, maxlen=BARS)  # bar heights 0..1, newest last
         self._p = 0.0  # 0 = compact, 1 = expanded
         self._v = 0.0
@@ -134,6 +138,10 @@ class DynamicIsland(QWidget):
         self._overflow = self._scroll = 0.0  # text height the screen has no room for, and how much of it was scrolled
         self._doc = QTextDocument(self)  # wraps the text, also Arabic and long paths
         font = self.font()
+        font.setPointSizeF(font.pointSizeF() + 1)
+        self._line = QTextBlockFormat()  # the line height of this size, for larger letters: the island gets no taller
+        self._line.setLineHeight(math.ceil(QFontMetricsF(font).lineSpacing()),
+                                 QTextBlockFormat.LineHeightTypes.FixedHeight.value)
         font.setPointSizeF(font.pointSizeF() + 1)
         self._doc.setDefaultFont(font)
         self._doc.setDocumentMargin(0)
@@ -192,14 +200,18 @@ class DynamicIsland(QWidget):
         self._apply_mask(self.island_rect())
 
     def _fit_text(self) -> None:
-        """Lay out the unread messages and find the height that shows them in full."""
+        """Lay out the messages and find the height that shows them in full."""
+        wanted = self._wanted()
         text = "\n\n".join(sorted(self._messages, key=self._messages.get))  # the reply last: it can be long
-        self.setAccessibleName(text)  # it is painted, so a screen reader would find nothing
-        if not (text or self._open):
+        self.setAccessibleName(text if wanted else "")  # it is painted, so a screen reader would find nothing
+        if not wanted:
             return  # closing: the old text fades with the island
         if text != self._text:
             self._text, self._scroll = text, 0.0
             self._doc.setPlainText(text)
+            cursor = QTextCursor(self._doc)
+            cursor.select(QTextCursor.Document)
+            cursor.mergeBlockFormat(self._line)
         needed = math.ceil(TEXT_Y + self._doc.size().height() + TEXT_BOTTOM) if text else EXPANDED[1]
         self._full_h = min(needed, int(self._screen.geometry().height() * MAX_HEIGHT))
         self._overflow = needed - self._full_h
@@ -257,10 +269,10 @@ class DynamicIsland(QWidget):
             self._rest()
 
     def toggle(self) -> None:
-        """A click on the island: open it, or close it and count its messages as seen."""
+        """A click on the island: open it, or close it and count its messages as seen (they are kept)."""
         self._open = not self._expanded
         if not self._open:
-            self._messages.clear()
+            self._unread = False
         self._refresh()
 
     def _check_outside(self) -> None:
@@ -288,10 +300,14 @@ class DynamicIsland(QWidget):
 
     # ---- messages -------------------------------------------------------------------------
     def notify(self, text: str, reply: bool = False) -> None:
-        """Show ``text`` until the user clicks the island. A new reply replaces the last one, never an alert."""
-        if reply:
+        """Show ``text`` until the user clicks the island. It replaces what was read; a reply also an unread reply,
+        never an unread alert."""
+        if not self._unread:
+            self._messages.clear()
+        elif reply:
             self._messages = {t: r for t, r in self._messages.items() if not r}
         self._messages[text] = reply and self._messages.get(text, True)  # an approval's question is also the turn's reply
+        self._unread = True
         self._open = False  # from here on the message keeps it open, not the user
         self.raise_()  # an open HUD popup lies on top of the place where the island grows
         self._refresh()
@@ -305,8 +321,12 @@ class DynamicIsland(QWidget):
         self._listening = on
         self._refresh()
 
+    def _wanted(self) -> bool:
+        """Should it be expanded: by the user's click, or by a message that was not read yet?"""
+        return self._open or self._unread and bool(self._messages)
+
     def _refresh(self) -> None:
-        wanted = self._open or bool(self._messages)
+        wanted = self._wanted()
         self._fit_text()
         if wanted != self._expanded:
             self.set_expanded(wanted)
@@ -384,17 +404,17 @@ class DynamicIsland(QWidget):
             return
         # Through a gray image: Windows colors emoji (the check mark of a reply is green) and the edges of letters.
         dpr = self.devicePixelRatioF()
-        gray = QImage(math.ceil(TEXT_W * dpr), math.ceil(view * dpr), QImage.Format_Grayscale8)
+        gray = QImage(math.ceil(TEXT_W * dpr), math.ceil((view + 2 * INK) * dpr), QImage.Format_Grayscale8)
         gray.setDevicePixelRatio(dpr)
         gray.fill(SURFACE)
         text = QPainter(gray)
         text.setOpacity(self.content_opacity())
-        text.translate(0, -self._scroll)
+        text.translate(0, INK - self._scroll)
         context = QAbstractTextDocumentLayout.PaintContext()
         context.palette.setColor(QPalette.Text, LIGHT)
         self._doc.documentLayout().draw(text, context)
         text.end()
-        p.drawImage(QPointF(TEXT_X, TEXT_Y), gray)
+        p.drawImage(QPointF(TEXT_X, TEXT_Y - INK), gray)
         if self._overflow:  # a scroll bar, so it is clear that there is more
             bar = view * view / (view + self._overflow)
             c = QColor(LIGHT)

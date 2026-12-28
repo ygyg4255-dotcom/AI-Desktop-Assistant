@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, Qt
-from PySide6.QtGui import QEnterEvent, QImage, QMouseEvent, QWheelEvent
+from PySide6.QtGui import QEnterEvent, QImage, QMouseEvent, QTextDocument, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -27,7 +27,7 @@ from src.services.reminder_service import Reminder
 from src.services.service_health import PHASES
 from src.ui import dynamic_island as di
 
-SLIM, OPEN = (120, 10), (250, 36)  # the bar at rest, and what a click opens when there is no message
+SLIM, OPEN, WINDOW = (196, 10), (326, 36), (336, 36)  # the bar at rest, and what a click opens when there is no message, the window
 
 
 @pytest.fixture(scope="module")
@@ -119,7 +119,7 @@ def light(island, rect=None):
 
 def text_pixels(island):
     """The light pixels under the waveform and the Settings button."""
-    return light(island, island.island_rect().adjusted(0, 34, 0, 0))
+    return light(island, island.island_rect().adjusted(0, 30, 0, 0))
 
 
 def bars(island):
@@ -144,9 +144,9 @@ def colored(image):
 # ---- geometry and surface ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("screen,size,expected", [
-    (QRect(0, 0, 1920, 1080), SLIM, QRect(900, 0, 120, 10)),
-    (QRect(0, 0, 1536, 864), SLIM, QRect(708, 0, 120, 10)),  # 2560x1440 @ 166% scale (logical px)
-    (QRect(-1920, 0, 1920, 1080), SLIM, QRect(-1020, 0, 120, 10)),  # primary left of origin
+    (QRect(0, 0, 1920, 1080), SLIM, QRect(862, 0, 196, 10)),
+    (QRect(0, 0, 1536, 864), SLIM, QRect(670, 0, 196, 10)),  # 2560x1440 @ 166% scale (logical px)
+    (QRect(-1920, 0, 1920, 1080), SLIM, QRect(-1058, 0, 196, 10)),  # primary left of origin
 ])
 def test_notch_is_centered_and_flush_top(screen, size, expected):
     rect = di.notch_rect(screen, size)
@@ -157,7 +157,7 @@ def test_notch_is_centered_and_flush_top(screen, size, expected):
 def test_initial_geometry_flush_top_center(island):
     screen = island._screen.geometry()
     g = island.geometry()
-    assert g.y() == screen.y() and g.size().toTuple() == (260, 36)
+    assert g.y() == screen.y() and g.size().toTuple() == WINDOW
     assert size(island) == SLIM
     assert abs((g.x() + g.width() / 2) - (screen.x() + screen.width() / 2)) <= 1
 
@@ -168,6 +168,18 @@ def test_idle_is_a_slim_black_bar_without_eyes(island):
     assert light(island) == []  # plain black: no eyes, dots, waveform, button or text
     assert not island.settings.isVisibleTo(island)
     assert island.mask().boundingRect().size().toTuple() == SLIM  # clicks beside the bar fall through
+
+
+@pytest.mark.parametrize("opened,expected", [(False, SLIM), (True, OPEN)])
+def test_both_ends_are_painted_and_clicks_beside_them_fall_through(island, opened, expected):
+    if opened:
+        click(island)
+        settle(island)
+    width, height = expected
+    left = (WINDOW[0] - width) // 2
+    assert left > 0 and island.mask().boundingRect() == QRect(left, 0, width, height)
+    row = [island.grab().toImage().pixelColor(x, 1).alpha() for x in range(WINDOW[0])]
+    assert min(row[left + 1:left + width - 1]) == 255 and not any(row[:left] + row[left + width:])
 
 
 def test_surface_is_the_same_near_black_in_every_state(island):
@@ -188,7 +200,7 @@ def test_no_phase_ever_colors_the_island(island, ultron, message):
         settle(island)
         QTest.qWait(70)  # long enough for a fading tint to show
         assert not colored(island.grab().toImage()), phase
-        assert size(island)[0] == (250 if message else 120), phase  # and working never opens it
+        assert size(island)[0] == (OPEN if message else SLIM)[0], phase  # and working never opens it
 
 
 def test_text_is_gray_in_real_windows_rendering(tmp_path):
@@ -213,6 +225,31 @@ def test_text_is_gray_in_real_windows_rendering(tmp_path):
     text = image.copy(0, image.height() // 2, image.width(), image.height() // 2)
     assert len({c for c in rgb(text) if min(c) > 60}) > 5  # there are letters to look at
     assert not colored(image)
+
+
+def test_larger_letters_are_not_clipped_in_real_windows_rendering(tmp_path):
+    """High marks and low tails reach a little out of their lines: with more room around them the picture stays the same."""
+    code = """if True:
+        from PySide6.QtWidgets import QApplication
+        app = QApplication([])
+        from src.ui import dynamic_island as di
+        def painted(text):
+            island = di.DynamicIsland()
+            island.notify(text)
+            while island._spring.isActive():
+                island._spring_t -= 0.016
+                island._spring_tick()
+            return island.grab().toImage()
+        texts = "Opened (jgqpy) \\u00c5|", "\\u062c \\u0631 \\u064a \\u0642 \\u0625\\u0644\\u0649 \\u0623\\u0622"
+        normal = [painted(text) for text in texts]
+        di.INK = 8
+        print([painted(text) == image for text, image in zip(texts, normal)], normal[0] != normal[1])
+    """
+    out = subprocess.run([sys.executable, "-c", code], check=True, timeout=60, cwd=os.path.dirname(main.__file__),
+                         capture_output=True, text=True,
+                         env={**os.environ, "QT_QPA_PLATFORM": "windows", "ALTRON_DATA_DIR": str(tmp_path),  # 125% everywhere
+                              "QT_ENABLE_HIGHDPI_SCALING": "0", "QT_SCALE_FACTOR": "1.25", "QT_FONT_DPI": "96"}).stdout
+    assert out.split("\n")[0] == "[True, True] True"
 
 
 # ---- expanded island -------------------------------------------------------------------------
@@ -258,7 +295,7 @@ def test_each_bar_is_as_tall_as_its_sample_is_loud(island):
 def test_a_message_keeps_the_waveform_and_the_settings_button(island):
     click(island)
     settle(island)
-    header = QRectF(0, 0, 260, 34)
+    header = QRectF(0, 0, WINDOW[0], 30)
     without = light(island, header)
     island.notify("Opened Notepad.")
     settle(island)
@@ -314,16 +351,30 @@ def test_island_grows_down_to_fit_the_message_and_never_sideways(island):
         island.notify(text)
         settle(island)
         width, height = size(island)
-        assert width == 250 and height > last + 10
+        assert width == OPEN[0] and height > last + 10
         assert island.geometry().height() == math.ceil(height)  # the window ends where the island ends
         assert island.mask().boundingRect().height() == math.ceil(height)
         last = height
         click(island)
         settle(island)
         assert size(island) == SLIM and island.geometry().height() == OPEN[1]
-    click(island)
-    settle(island)
-    assert size(island) == OPEN  # no message: back to the plain height
+
+
+def test_larger_letters_do_not_make_the_island_taller(island):
+    """2 pt over the system font, in the height that text of 1 pt over it takes."""
+    font = island.font()
+    base = font.pointSizeF()
+    assert island._doc.defaultFont().pointSizeF() == base + 2
+    font.setPointSizeF(base + 1)
+    smaller = QTextDocument()
+    smaller.setDefaultFont(font)
+    smaller.setDocumentMargin(0)
+    for lines in (1, 2, 5):
+        text = "\n".join(["Done."] * lines)
+        smaller.setPlainText(text)
+        island.notify(text, reply=True)
+        settle(island)
+        assert size(island)[1] == 36 + smaller.size().height() + 16
 
 
 @pytest.mark.parametrize("length", [30, 400])
@@ -342,7 +393,7 @@ def test_text_keeps_clear_of_the_island_edges(island):
     island.notify("x" * 400)
     settle(island)
     xs, ys = zip(*text_pixels(island))
-    assert 5 + 12 <= min(xs) and max(xs) <= 255 - 12 and max(ys) <= size(island)[1] - 12
+    assert 5 + 12 <= min(xs) and max(xs) <= 331 - 12 and max(ys) <= size(island)[1] - 12
 
 
 def test_arabic_starts_at_the_right_edge_and_english_at_the_left(island):
@@ -350,7 +401,7 @@ def test_arabic_starts_at_the_right_edge_and_english_at_the_left(island):
         island.notify(text, reply=True)
         settle(island)
         return [x for x, _ in text_pixels(island)]
-    assert max(columns("ok")) < 130 < min(columns("تم"))
+    assert max(columns("ok")) < WINDOW[0] / 2 < min(columns("تم"))
 
 
 def test_a_new_message_resizes_an_open_island_smoothly(island):
@@ -363,7 +414,7 @@ def test_a_new_message_resizes_an_open_island_smoothly(island):
         while island._spring.isActive():
             frame(island)
             heights.append(size(island)[1])
-            assert size(island)[0] == 250 and island.settings.isVisibleTo(island)
+            assert size(island)[0] == OPEN[0] and island.settings.isVisibleTo(island)
         steps = [abs(b - a) for a, b in zip(heights, heights[1:])]
         assert max(steps) < abs(heights[-1] - heights[0]) / 4 and abs(heights[-1] - heights[0]) > 50
 
@@ -486,13 +537,63 @@ def test_message_stays_until_the_island_is_clicked(island, ultron, kind, opened_
         hud_status.update_hud_status(phase=phase)
         ultron.poll()
         settle(island)
-        assert shown(island) == text and size(island) == (250, height) and height > OPEN[1], phase
+        assert shown(island) == text and size(island) == (OPEN[0], height) and height > OPEN[1], phase
     assert not island._spring.isActive() and not island._outside.isActive()  # no timer will close it
     click(island)
     hud_status.update_hud_status(phase="listening")
     ultron.poll()
     settle(island)
-    assert size(island) == SLIM  # read: it does not come back
+    assert size(island) == SLIM  # read: it does not open by itself again
+
+
+@pytest.mark.parametrize("kind", MESSAGES)
+def test_a_read_message_is_still_there_when_the_island_is_opened_again(island, ultron, kind):
+    send, text = MESSAGES[kind]
+    send()
+    ultron.poll()
+    settle(island)
+    full, picture = size(island), text_pixels(island)
+
+    def click_elsewhere():
+        island.mouse.should_dismiss = lambda: True
+        island._outside.timeout.emit()
+        island.mouse.should_dismiss = lambda: False
+    for hide in (lambda: click(island), click_elsewhere, lambda: click(island)):
+        hide()
+        ultron.poll()
+        settle(island)
+        assert size(island) == SLIM and light(island) == []
+        assert not any(t.isActive() for t in (island._spring, island._level, island._outside))
+        click(island)
+        settle(island)
+        assert shown(island) == island.accessibleName() == text
+        assert size(island) == full and text_pixels(island) == picture
+
+
+@pytest.mark.parametrize("opened_again", [False, True])
+@pytest.mark.parametrize("reply", [False, True])
+def test_only_a_newer_message_replaces_a_read_one(island, opened_again, reply):
+    island.notify("Battery at 15%")
+    island.notify("It is 5 PM.", reply=True)
+    click(island)
+    if opened_again:
+        click(island)
+        assert shown(island) == "Battery at 15%\n\nIt is 5 PM."
+    island.notify("Opened Notepad.", reply=reply)
+    assert island._expanded and shown(island) == "Opened Notepad."
+
+
+def test_a_read_approval_is_gone_once_it_is_answered(island, ultron, executor):
+    question, answer = _ask(executor, ultron, "a.txt")
+    click(island)
+    click(island)
+    assert shown(island) == question
+    click(island)
+    answer()
+    assert not island._expanded
+    click(island)
+    settle(island)
+    assert shown(island) == "" and size(island) == OPEN
 
 
 def test_unread_message_costs_nothing_until_someone_speaks(island, monkeypatch):
@@ -719,7 +820,7 @@ def test_a_long_message_has_stopped_moving_after_a_second(island, opened_before)
     island.notify("word " * 120)
     for _ in range(62):
         frame(island)
-    assert not island._spring.isActive() and island.mask().boundingRect().width() == 250
+    assert not island._spring.isActive() and island.mask().boundingRect().width() == OPEN[0]
 
 
 def test_collapse_uses_bezier_without_overshoot_and_ends_compact(island):
@@ -755,7 +856,7 @@ def test_expanding_again_cancels_the_collapse_without_a_jump(island):
     assert island._collapse.state() != QPropertyAnimation.Running and island._spring.isActive()
     assert size(island)[1] == pytest.approx(before)
     settle(island)
-    assert size(island)[0] == 250 and size(island)[1] < 110
+    assert size(island)[0] == OPEN[0] and size(island)[1] < 110
 
 
 def test_island_rect_stays_centered_flush_top_within_the_window(island):
