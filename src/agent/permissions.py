@@ -505,6 +505,11 @@ def _foreground_process_stem() -> str:
         return ""
 
 
+def foreground_is_password_prompt() -> bool:
+    """A Windows sign-in, credential or administrator (UAC) prompt has the focus. By process, so in every display language."""
+    return _foreground_process_stem() in {"credentialuibroker", "consent", "logonui"}
+
+
 def foreground_is_shell(window_title: str = "", process_name: str = None) -> bool:
     """A-4: the focused window is a shell or Run dialog, so Enter / paste submits a command line."""
     proc = _foreground_process_stem() if process_name is None else re.sub(r"\.exe$", "", str(process_name).lower())

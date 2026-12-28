@@ -6,15 +6,142 @@ import platform
 import re
 from src.config.log import get_logger, redact_secrets
 import src.agent.screen_geometry as geo
-from src.agent.permissions import foreground_is_shell, needs_approval_gui_hotkey, needs_approval_gui_type, protected_process_reason
+from src.agent.permissions import foreground_is_password_prompt, foreground_is_shell, needs_approval_gui_hotkey, needs_approval_gui_type, protected_process_reason
 from src.agent.local_router import parse_move_command
 from src.agent.tools.base import ToolResult
 
 logger = get_logger(__name__)
 
 
+WINDOW_ACTIONS = ("list", "focus", "minimize", "maximize", "get_rect", "move", "resize", "restore")
+_RECT_TOLERANCE = 2  # pixels: Windows rounds on scaled displays
+_placed: Dict[tuple, tuple] = {}  # (hwnd, pid) -> (state before Ultron's first change, state Ultron left it in)
+
+
+def _window_state(hwnd: int) -> Dict[str, Any]:
+    """Where the window is now, in the physical pixels gui_click uses. A minimized one reports the place it returns to."""
+    import win32gui
+    geo.ensure_dpi_aware()
+    placement = win32gui.GetWindowPlacement(hwnd)
+    state = {2: "minimized", 3: "maximized"}.get(placement[1], "normal")
+    left, top, right, bottom = placement[4] if state == "minimized" else win32gui.GetWindowRect(hwnd)
+    return {"x": left, "y": top, "width": right - left, "height": bottom - top, "state": state}
+
+
+def _work_area(hwnd: int) -> tuple:
+    """(left, top, right, bottom) of the monitor the window is on, without its taskbar."""
+    import win32api
+    import win32con
+    geo.ensure_dpi_aware()
+    return win32api.GetMonitorInfo(win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST))["Work"]
+
+
+def _place_text(s: Dict[str, Any]) -> str:
+    return f"x={s['x']}, y={s['y']}, {s['width']}x{s['height']}" + ("" if s["state"] == "normal" else f" ({s['state']})")
+
+
+def _change_window(hwnd: int, title: str, wanted: Dict[str, Any], apply) -> ToolResult:
+    """Run ``apply``, read the window back from Windows and report what was read, never what was asked for.
+
+    ``wanted`` is the part of ``_window_state`` that has to be true afterwards.
+    """
+    def done(now: Dict[str, Any]) -> bool:
+        return all(now[k] == v if k == "state" else abs(now[k] - v) <= _RECT_TOLERANCE for k, v in wanted.items())
+
+    before, key, refused = _window_state(hwnd), (hwnd, _window_pid(hwnd)), ""
+    home, left_in = _placed.get(key, (None, None))
+    if left_in != before:  # moved by the user since (or never by Ultron): this is its place now
+        home = before
+    try:
+        apply()
+    except Exception as err:  # e.g. access denied: the app runs as administrator
+        refused = f" Windows refused: {err}"
+    for _ in range(20):  # apps may apply a change late: up to 1 s
+        after = _window_state(hwnd)
+        if done(after):
+            break
+        time.sleep(0.05)
+    if after != before:
+        _placed[key] = (home, after)
+    ok, changed = done(after), after != before
+    logger.info("Window change %s: %s -> %s", "verified" if ok else "NOT done", _place_text(before), _place_text(after))
+    out = {"window_title": title, "hwnd": hwnd, "before": before, "after": after, "changed": changed, "verified": ok}
+    if ok:
+        out["message"] = (f"'{title}' is now at {_place_text(after)} (it was at {_place_text(before)})." if changed else
+                          f"'{title}' was already at {_place_text(after)}; nothing changed.")
+        return ToolResult(success=True, output=out)
+    asked = _place_text({**after, **wanted})
+    return ToolResult(success=False, output=out, error=(
+        f"Only partly done: asked for {asked}, but '{title}' is now at {_place_text(after)} (it was at {_place_text(before)})."
+        if changed else f"Not done: asked for {asked}, but '{title}' is still at {_place_text(after)}.") + refused)
+
+
+def _place_window(hwnd: int, title: str, x: int, y: int, width: int, height: int) -> ToolResult:
+    import win32con
+    import win32gui
+
+    def apply() -> None:
+        if _window_state(hwnd)["state"] != "normal":  # a maximized window ignores or distorts a move
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        win32gui.MoveWindow(hwnd, x, y, width, height, True)
+    return _change_window(hwnd, title, {"x": x, "y": y, "width": width, "height": height, "state": "normal"}, apply)
+
+
+def _show_window(hwnd: int, title: str, state: str) -> ToolResult:
+    import win32con
+    import win32gui
+    command = {"maximized": win32con.SW_MAXIMIZE, "minimized": win32con.SW_MINIMIZE, "normal": win32con.SW_RESTORE}[state]
+    return _change_window(hwnd, title, {"state": state}, lambda: win32gui.ShowWindow(hwnd, command))
+
+
+def _move_or_resize(hwnd: int, title: str, params: Dict[str, Any]) -> ToolResult:
+    """Exact placement; x, y, width and height that are not given stay as they are."""
+    import win32api
+    import win32con
+    keys = ("x", "y", "width", "height")
+    needed = keys[:2] if params["action"] == "move" else keys[2:]
+    if all(params.get(k) is None for k in needed):
+        return ToolResult(success=False, output=None, error=f"{params['action']} needs {' or '.join(needed)}")
+    now = _window_state(hwnd)
+    if now["state"] == "maximized":  # its borders are past the screen edge: start from the visible area
+        left, top, right, bottom = _work_area(hwnd)
+        now = {"x": left, "y": top, "width": right - left, "height": bottom - top}
+    try:
+        x, y, w, h = (now[k] if params.get(k) is None else int(float(params[k])) for k in keys)
+    except (TypeError, ValueError, OverflowError):
+        return ToolResult(success=False, output=None, error="x, y, width and height must be numbers (screen pixels)")
+    if w <= 0 or h <= 0:
+        return ToolResult(success=False, output=None, error="width and height must be larger than 0")
+    inset = min(60, w // 3)  # enough of the title bar stays reachable with the mouse
+    if not win32api.MonitorFromRect((x + inset, y, x + w - inset, y + 30), win32con.MONITOR_DEFAULTTONULL):
+        return ToolResult(success=False, output=None, error=f"Not done: {w}x{h} at x={x}, y={y} is off the screen")
+    return _place_window(hwnd, title, x, y, w, h)
+
+
+def _restore_window(hwnd: int, title: str) -> ToolResult:
+    """Back to where it was before Ultron changed it; otherwise only out of minimized / maximized."""
+    import win32gui
+    now, key = _window_state(hwnd), (hwnd, _window_pid(hwnd))
+    home, left_in = _placed.get(key, (None, None))
+    if home and left_in == now:
+        target = home
+    elif now["state"] == "normal":
+        return ToolResult(success=False, output={"window_title": title, "hwnd": hwnd}, error=(
+            f"Not done: '{title}' is not minimized or maximized, and there is no earlier position to go back to: "
+            "Ultron did not move it, or the user moved it since"))
+    else:  # flag 2: this minimized window comes back maximized
+        target = {"state": "maximized" if now["state"] == "minimized" and win32gui.GetWindowPlacement(hwnd)[0] & 2 else "normal"}
+    if target["state"] == "normal" and "x" in target:
+        res = _place_window(hwnd, title, target["x"], target["y"], target["width"], target["height"])
+    else:
+        res = _show_window(hwnd, title, target["state"])
+    if res.success:
+        _placed.pop(key, None)
+    return res
+
+
 def handle_window_control(params: Dict[str, Any]) -> ToolResult:
-    """Handle window management tool (list, focus, minimize, maximize)."""
+    """Handle window management tool (list, focus, minimize, maximize, get_rect, move, resize, restore)."""
     import platform
     if platform.system() != "Windows":
         return ToolResult(
@@ -27,12 +154,11 @@ def handle_window_control(params: Dict[str, Any]) -> ToolResult:
     target_title = params.get("title", "").strip().lower()
     target_hwnd = params.get("hwnd")
 
-    valid_actions = ("list", "focus", "minimize", "maximize")
-    if action not in valid_actions:
+    if action not in WINDOW_ACTIONS:
         return ToolResult(
             success=False,
             output=None,
-            error=f"Unsupported action: '{action}'. Choose from 'list', 'focus', 'minimize', 'maximize'."
+            error=f"Unsupported action: '{action}'. Choose from {', '.join(map(repr, WINDOW_ACTIONS))}."
         )
 
     try:
@@ -70,12 +196,24 @@ def handle_window_control(params: Dict[str, Any]) -> ToolResult:
                 error=f"Target window not found matching '{target_title or target_hwnd}'"
             )
 
+        if action in ("get_rect", "move", "resize", "restore"):
+            title = dict(_visible_windows()).get(hwnd)
+            if title is None:  # a hidden window or one of Ultron's own
+                return ToolResult(success=False, output=None, error=f"Target window not found: {hwnd} is not an open window")
+            if action == "get_rect":
+                left, top, right, bottom = _work_area(hwnd)
+                return ToolResult(success=True, output={
+                    "window_title": title, "hwnd": hwnd, "rect": _window_state(hwnd),
+                    "work_area": {"x": left, "y": top, "width": right - left, "height": bottom - top}})
+            return _restore_window(hwnd, title) if action == "restore" else _move_or_resize(hwnd, title, {**params, "action": action})
+
         SW_MINIMIZE = 6
         SW_MAXIMIZE = 3
         SW_RESTORE = 9
 
         if action == "focus":
-            user32.ShowWindow(hwnd, SW_RESTORE)
+            if user32.IsIconic(hwnd):  # on any other window SW_RESTORE would un-maximize it: a move nobody asked for
+                user32.ShowWindow(hwnd, SW_RESTORE)
             user32.SetForegroundWindow(hwnd)
             if user32.GetForegroundWindow() != hwnd:  # Windows' foreground lock can refuse
                 return ToolResult(success=False, output=None,
@@ -99,12 +237,6 @@ def handle_window_control(params: Dict[str, Any]) -> ToolResult:
             return ToolResult(
                 success=True,
                 output={"action": "maximize", "hwnd": hwnd, "message": "Window maximized"}
-            )
-        else:
-            return ToolResult(
-                success=False,
-                output=None,
-                error=f"Unsupported action: '{action}'. Choose from 'list', 'focus', 'minimize', 'maximize'."
             )
     except Exception as e:
         return ToolResult(success=False, output=None, error=str(e))
@@ -300,8 +432,8 @@ def _swap_split_windows() -> ToolResult:
     """Swap the left-half and right-half windows in one call."""
     import ctypes
     import win32gui
-    sw = ctypes.windll.user32.GetSystemMetrics(0)
-    half, work_h = sw // 2, ctypes.windll.user32.GetSystemMetrics(1) - 40
+    geo.ensure_dpi_aware()
+    half = ctypes.windll.user32.GetSystemMetrics(0) // 2
     left = right = None
     for hwnd, title in _visible_windows():  # z-order: first hit is the topmost
         if win32gui.IsIconic(hwnd):
@@ -313,11 +445,21 @@ def _swap_split_windows() -> ToolResult:
             right = (hwnd, title)
     if not (left and right):
         return ToolResult(success=False, output=None, error="Could not find two windows snapped to the left and right halves")
-    win32gui.MoveWindow(left[0], half, 0, half, work_h, True)
-    win32gui.MoveWindow(right[0], 0, 0, half, work_h, True)
+    to_left, to_right = ([s[k] for k in ("x", "y", "width", "height")] for s in (_window_state(left[0]), _window_state(right[0])))
+    failed = [r.error for r in (_place_window(*left, *to_right), _place_window(*right, *to_left)) if not r.success]
+    if failed:
+        return ToolResult(success=False, output=None, error=" ".join(failed))
     return ToolResult(success=True, output={
         "window_title": f"{left[1]} <-> {right[1]}", "position": "swap",
         "message": f"✅ تم تبديل مكان النافذتين: '{left[1]}' و '{right[1]}'"})
+
+
+def _moved(res: ToolResult, position: str, message: str) -> ToolResult:
+    """Name the preset in a verified placement; ``message`` only when the window really moved."""
+    res.output["position"] = position
+    if res.success:
+        res.output["message"] = message if res.output["changed"] else f"نافذة '{res.output['window_title']}' في هذا الموضع أصلا، ولم يتغير شيء."
+    return res
 
 
 def _move_application_window(params: Dict[str, Any]) -> ToolResult:
@@ -344,8 +486,6 @@ def _move_application_window(params: Dict[str, Any]) -> ToolResult:
 
     try:
         import win32gui
-        import win32con
-        import ctypes
 
         found = find_matching_window(window_query)
         if not found:
@@ -357,45 +497,24 @@ def _move_application_window(params: Dict[str, Any]) -> ToolResult:
 
         hwnd, title = found
 
-        # Screen dimensions
-        user32 = ctypes.windll.user32
-        screen_w = user32.GetSystemMetrics(0)
-        screen_h = user32.GetSystemMetrics(1)
-        # Usable height excluding taskbar
-        work_h = screen_h - 40
+        # Usable area of the window's own monitor, excluding the taskbar
+        area_x, area_y, right, bottom = _work_area(hwnd)
+        screen_w, work_h = right - area_x, bottom - area_y
 
         pos_norm = position.replace(" ", "_").replace("-", "_")
 
         # Minimize
         if pos_norm in ("minimize", "تصغير", "اخفاء", "صغر"):
-            win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
-            return ToolResult(
-                success=True,
-                output={
-                    "window_title": title,
-                    "position": "minimize",
-                    "message": f"✅ تم تصغير نافذة '{title}' إلى شريط المهام."
-                }
-            )
+            return _moved(_show_window(hwnd, title, "minimized"), "minimize", f"✅ تم تصغير نافذة '{title}' إلى شريط المهام.")
 
         # Maximize
         if pos_norm in ("maximize", "تكبير", "كامل_الشاشة", "ملء_الشاشة", "كبر"):
-            win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+            res = _moved(_show_window(hwnd, title, "maximized"), "maximize", f"✅ تم تكبير نافذة '{title}' على كامل الشاشة.")
             try:
                 win32gui.SetForegroundWindow(hwnd)
             except Exception:
                 logger.debug("_move_application_window: ignored error", exc_info=True)
-            return ToolResult(
-                success=True,
-                output={
-                    "window_title": title,
-                    "position": "maximize",
-                    "message": f"✅ تم تكبير نافذة '{title}' على كامل الشاشة."
-                }
-            )
-
-        # Restore window if minimized/maximized before positioning
-        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            return res
 
         # Compute position coordinates
         if pos_norm in ("right", "يمين", "اليمين", "لليمين", "في_يمين_الشاشة", "يمين_الشاشة"):
@@ -403,81 +522,65 @@ def _move_application_window(params: Dict[str, Any]) -> ToolResult:
             y = 0
             w = screen_w // 2
             h = work_h
-            pos_label = "right side of the screen"
             pos_ar = "يمين الشاشة"
         elif pos_norm in ("left", "يسار", "اليسار", "لليسار", "شمال", "الشمال", "في_يسار_الشاشة", "يسار_الشاشة"):
             x = 0
             y = 0
             w = screen_w // 2
             h = work_h
-            pos_label = "left side of the screen"
             pos_ar = "يسار الشاشة"
         elif pos_norm in ("top", "اعلى", "أعلى", "فوق"):
             x = 0
             y = 0
             w = screen_w
             h = work_h // 2
-            pos_label = "top half of the screen"
             pos_ar = "أعلى الشاشة"
         elif pos_norm in ("bottom", "اسفل", "أسفل", "تحت"):
             x = 0
             y = work_h // 2
             w = screen_w
             h = work_h // 2
-            pos_label = "bottom half of the screen"
             pos_ar = "أسفل الشاشة"
         elif pos_norm in ("top_right", "أعلى_اليمين", "اعلى_اليمين"):
             x = screen_w // 2
             y = 0
             w = screen_w // 2
             h = work_h // 2
-            pos_label = "top right corner"
             pos_ar = "أعلى يمين الشاشة"
         elif pos_norm in ("top_left", "أعلى_اليسار", "اعلى_اليسار"):
             x = 0
             y = 0
             w = screen_w // 2
             h = work_h // 2
-            pos_label = "top left corner"
             pos_ar = "أعلى يسار الشاشة"
         elif pos_norm in ("bottom_right", "أسفل_اليمين", "اسفل_اليمين"):
             x = screen_w // 2
             y = work_h // 2
             w = screen_w // 2
             h = work_h // 2
-            pos_label = "bottom right corner"
             pos_ar = "أسفل يمين الشاشة"
         elif pos_norm in ("bottom_left", "أسفل_اليسار", "اسفل_اليسار"):
             x = 0
             y = work_h // 2
             w = screen_w // 2
             h = work_h // 2
-            pos_label = "bottom left corner"
             pos_ar = "أسفل يسار الشاشة"
         else:  # center / middle / default
             w = int(screen_w * 0.7)
-            h = int(screen_h * 0.7)
+            h = int(work_h * 0.7)
             x = (screen_w - w) // 2
             y = (work_h - h) // 2
-            pos_label = "center of the screen"
             pos_ar = "وسط الشاشة"
 
-        win32gui.MoveWindow(hwnd, x, y, w, h, True)
+        res = _moved(_place_window(hwnd, title, area_x + x, area_y + y, w, h), pos_norm,
+                     f"✅ تم تحريك نافذة '{title}' إلى {pos_ar} بنجاح!")
 
         try:
             win32gui.SetForegroundWindow(hwnd)
         except Exception:
             logger.debug("_move_application_window: ignored error", exc_info=True)
 
-        return ToolResult(
-            success=True,
-            output={
-                "window_title": title,
-                "position": pos_norm,
-                "coordinates": {"x": x, "y": y, "width": w, "height": h},
-                "message": f"✅ تم تحريك نافذة '{title}' إلى {pos_ar} بنجاح!"
-            }
-        )
+        return res
     except Exception as e:
         return ToolResult(
             success=False,
@@ -579,8 +682,14 @@ def handle_move_application_window(params: Dict[str, Any]) -> ToolResult:
     return _with_foreground(_move_application_window(params))
 
 
+_PASSWORD_PROMPT_ERROR = ("Refused: a Windows password prompt or administrator prompt has the focus. "
+                          "Ask the user to complete it themselves.")
+
+
 def _run_gui(action) -> ToolResult:
     """Run ``action(pyautogui)`` and map pyautogui errors (incl. the fail-safe) to a ToolResult."""
+    if foreground_is_password_prompt():
+        return ToolResult(success=False, output=None, error=_PASSWORD_PROMPT_ERROR)
     try:
         return action(_load_pyautogui())
     except Exception as e:  # pyautogui.FailSafeException is matched by name (also works with mocks)
@@ -902,6 +1011,8 @@ def handle_clipboard_manager(params: Dict[str, Any], approved: bool = False) -> 
 
     # 4. Paste into active window
     if action in ("paste", "لصق", "الصق"):
+        if foreground_is_password_prompt():
+            return ToolResult(success=False, output=None, error=_PASSWORD_PROMPT_ERROR)
         if not approved and foreground_is_shell(_foreground_window_title()):  # A-4: a paste submits a command line
             return ToolResult(success=False, output=None, requires_permission=True, is_dangerous=True,
                               permission_message="Paste into the focused shell window (it can run a command)")

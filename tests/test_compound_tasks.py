@@ -153,7 +153,7 @@ def _screen_then(make_agent, *steps):
     for name in {n for n in steps if n != "capture_and_inspect_screen"}:
         ex.registry.register(_tool(name, ex.calls))
     ex._ai_client.make_tool_request.side_effect = [
-        _tu(i, n) for i, n in enumerate(("capture_and_inspect_screen", *steps))] + [_text("Done.")]
+        _tu(i, n) for i, n in enumerate(("capture_and_inspect_screen", *steps))] + [_text("Done."), _text("Done.")]  # the 2nd: after the look
     ex._process_sync(MSG)
     return ex
 
@@ -184,7 +184,7 @@ def test_approving_a_step_that_reads_new_content_does_not_cover_the_next_one(mak
 def test_untrusted_approval_does_not_leak_into_the_next_turn(make_agent):
     ex = _screen_then(make_agent, "gui_click", "gui_type")
     _approve(ex)
-    assert ex.calls[-1] == "gui_type"
+    assert ex.calls[-2:] == ["gui_type", "capture_and_inspect_screen"]  # the last step is checked before the reply
     ex._ai_client.make_tool_request.side_effect = [_tu(1, "capture_and_inspect_screen"), _tu(2, "gui_type")]
     ex._process_sync(MSG)
     assert ex.calls[-1] == "capture_and_inspect_screen"

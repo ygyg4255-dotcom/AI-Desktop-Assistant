@@ -46,7 +46,7 @@ def test_active_context_goes_on_user_turn_only_and_is_not_stored(tmp_path, monke
     assert "[Active Context]" in payload["messages"][0]["content"]
     assert "last opened app: calc" in payload["messages"][0]["content"]
     assert "[Active Context]" not in payload["system"]
-    assert ex._messages[0].content == "close it"  # stored history stays clean
+    assert ex.memory.get_recent_messages()[0]["content"] == "close it"  # stored history stays clean
 
 
 # --- 2. session trust -------------------------------------------------------------

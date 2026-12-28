@@ -617,6 +617,7 @@ def main() -> None:
 
                     executor.process(
                         user_message=clean_cmd,
+                        on_step=_log_step,
                         on_complete=_on_complete,
                         on_error=_on_error,
                         origin=CHANNEL_TELEGRAM,

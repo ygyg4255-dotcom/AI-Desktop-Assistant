@@ -14,7 +14,7 @@ recorded speech (STT only) to Groq Whisper.
   It must not import PySide6. `src/services/single_instance.py` (named mutex, taken right after `setup_logging()`) makes a second
   launch log a warning and exit before it touches any shared state.
   When `DYNAMIC_ISLAND_ENABLED` is true (default), it also spawns `main.py --island <pid>` (frozen: `Ultron.exe --island`):
-  `src/ui/dynamic_island.py`, a PySide6 top-center island, black (#0A0A0A) with light gray content in **every** state, never a status color: a slim 120x10 bar at rest (no eyes, hover does nothing); expanded it is 250 px wide with a waveform of 4 short bars in the center (the last 4 mic samples), a Settings gear and, under them, the full text of the unread messages. Only the height follows the text (36 px without one, at most 90% of the screen; a longer text scrolls with the mouse wheel).
+  `src/ui/dynamic_island.py`, a PySide6 top-center island, black (#0A0A0A) with light gray content in **every** state, never a status color: a slim 120x10 bar at rest (no eyes, hover does nothing); expanded it is 250 px wide with a waveform of 4 short bars on the left (the last 4 mic samples), a Settings gear on the right and, under them, the full text of the unread messages. Only the height follows the text (36 px without one, at most 90% of the screen; a longer text scrolls with the mouse wheel).
   Rules: a click on the island expands it, or collapses it and counts its messages as seen; a click elsewhere collapses only what the user opened (`OutsideClickWatcher`, polled only then); a message (`notify()`) stays until the island is clicked or its approval is answered elsewhere. A new reply replaces the last reply, never an alert or an approval. Phases and Alt+R change nothing on the slim bar. **Only the Settings button opens the HUD popup**; the island is raised in front of it when a message arrives and when the popup opens.
   Texts come from `status.json`: `update_hud_status()` turns every `Ultron: ...` log entry into a `messages` item (id, uncut text, `alert=True` when it is not a reply) and `pending_approvals` lists the open questions (`create_request(prompt=...)`, the same text as the chat reply, so it is shown once). Both are redacted; clearing the chat empties `messages`. The file is reset at launch, so the island also shows what was raised before it started (config error, overdue reminder).
   The text is painted through a `Format_Grayscale8` image, because Windows draws emoji (most replies start with a green check mark) and ClearType edges in color. The offscreen test platform shows neither: `test_text_is_gray_in_real_windows_rendering` paints on the real one.
@@ -38,7 +38,16 @@ recorded speech (STT only) to Groq Whisper.
   run `AUDIT_TOOLS`. It also keeps the folder sizes a `terminal_execute` listing measured on the Desktop (JSON or a two-column table, real
   desktop items only): `size_filter()` applies "أقل من 10MB" / "smaller than" in code, strictly, and the executor refuses
   `desktop_icon_position` for items outside it), `local_router.parse_move_command()` (the one "move X to <place>" parser: clean name or None, never the sentence),
-  `verifiers.py` (post-run checks; `check_battery_alert_claim()` drops a reply's "battery alert is active" sentence and adds a correction when `scheduler.db` has no such alert),
+  `verifiers.py` (post-run checks; `needs_screen()` names the actions only the screen can confirm (`gui_*`, and `app_open` of an app without a PATH
+  executable): `look()` before, then `screen_changed()` compares the window in front up to 4 times in 2.8 s and never repeats the action. The executor keeps
+  the outcome in `_screen_action`: no change = failure (a hotkey is only unconfirmed) and `_no_effect` refuses the same input again; `_must_look()` holds back speech
+  and turns a reply without a look into one silent `capture_and_inspect_screen` call; `_screen_note()` corrects a reply that hides "unchanged" or "not seen".
+  Short follow-ups (`_read_follow_up`, once per new turn): a question about what the screen shows ("بماذا اجاب", "what did it reply") while
+  `working_state.on_screen()` skips the local router and looks before the first model call. "Do it" / "yes" after a reply that came from a look puts that
+  reply (`working_state.screen_reply`, RAM only; history keeps a placeholder) on the user's message, marks the turn untrusted **before** any tool runs, and
+  looks first. Never restore it without the taint. Not done while an approval is pending (text cannot approve) or when `pending_plan` already has the request.
+  The picture is given to the model only at the end, because it makes the turn untrusted and every later step would ask for approval.
+  Captures are in memory and on demand only: never add a timer or a file. `check_battery_alert_claim()` drops a reply's "battery alert is active" sentence and adds a correction when `scheduler.db` has no such alert),
   `complexity.py` (`classify_turn()`: pure, deterministic, zero-LLM classifier; L1 = a local
   intent hit, L3 = compound, 2+ tool packs or `dev_coding` matched by this message, a URL/attachment, or research
   verbs in English or Arabic; L2 otherwise. The executor labels every new turn (`Turn <id> level=Lx` at INFO; a
@@ -57,7 +66,9 @@ recorded speech (STT only) to Groq Whisper.
   `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 105 tools,
   `create_default_registry()`: every tool, schema and tier), and domain modules: `files.py` (file tools,
   terminal, `code_edit`), `apps.py` (app open/close, Claude Code, Steam), `system.py` (system info, battery,
-  power, network/Wi-Fi, `remember`), `desktop.py` (windows, GUI automation, clipboard), `web.py` (SSRF-safe
+  power, network/Wi-Fi, `remember`), `desktop.py` (windows, GUI automation, clipboard; every window move, resize, snap and
+  swap goes through `_change_window()`, which reads the rectangle back from Windows: `verified` / `changed` come from that read, never from the request.
+  `window_control` is SAFE, so it still asks after untrusted content; `restore` uses `_placed` (RAM only) and refuses once the user moved the window), `web.py` (SSRF-safe
   fetch, search, browser CDP tabs, and the SAFE `research` sub-agent tool: `web_search` for 5 results, SSRF-safe
   `web_fetch` of up to `max_sources` pages (1-5, default 3, 3000 chars each), then one isolated tool-less call to the
   fast model with no history that must return strict JSON `{summary, claims, sources}`; claims may only cite URLs
@@ -125,7 +136,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
 - **S2 JSON-only, allow-listed providers:** `AIClient` stays hard-coded to `api.anthropic.com`
   (prompt caching). `ModelRouter` can switch live to openai/gemini/ollama/custom through
   `src/services/openai_compat.py`: fixed endpoints for openai/gemini, Ollama loopback only,
-  custom `https://` or loopback `http://`; keys stay per provider (`PROVIDER_ENV`). Another provider is used during an
+  custom `https://` or loopback `http://`; a text-only model gets a note instead of the picture and its reply carries `images_dropped` (Ollama is asked through `/api/show`); keys stay per provider (`PROVIDER_ENV`). Another provider is used during an
   outage only if `AI_FALLBACK_PROVIDER` names it (see "Provider fallback"). The `research` tool's
   summarizer is the exception to live switching: it always goes to `api.anthropic.com` via `AIClient`. State-changing endpoints require
   `Content-Type: application/json`. Config values cannot contain line breaks. The only
@@ -143,7 +154,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   (PIN when set). `gui_type`, `gui_hotkey`, `gui_click`, `system_info`, file read/create and app launch/close run directly.
   `terminal_execute` / `file_write` / `file_copy` are CONDITIONAL: `needs_approval_terminal_command` asks for power, move/delete,
   uninstall and unclassifiable (encoded / `iex`) commands; overwriting asks. `code_edit`, `gmail_send_email`, `whatsapp_send` stay
-  DANGEROUS. After email/web/screen text is read, non-exempt tools still ask (taint gate). Approving one such step covers the rest of that
+  DANGEROUS. After email/web/screen text is read, non-exempt tools still ask (taint gate); a look without `send_to_telegram` is a read and does not. Approving one such step covers the rest of that
   resumed turn until it reads new untrusted content; `TAINT_ALWAYS_ASK_TOOLS` (run code or open a URL) always ask again.
 - **User permission toggles:** HUD `/settings*` routes (Telegram setup with live reload, microphone device, Camera/Microphone/Files/Keyboard toggles, Start with Windows via `src/services/startup.py`). Toggles live in `src/config/capabilities.py` (`ALTRON_ALLOW_*`) and are enforced in `Tool.run` (even for approved calls), `CameraService.start` and the voice listener's pause check. The Telegram token is never returned by any GET.
 - **S5 unreadable `.env`:** `pin.configured_hash()` returns `pin.UNREADABLE`, so every approval and PIN-gated setting is refused
@@ -179,6 +190,12 @@ pins the model (`AIClient.manual_model`) over auto-routing until the next `updat
 to a task (local, chat, coding, research, analysis; chat -> fast model, the rest -> primary) and counts the L2 turns. The executor
 calls it exactly once per new turn (`_route_turn`); a bare `AIClient` always uses its own model.
 
+## Prompt cache inside a turn
+Every model call of a turn, also after an approval, must start with the bytes of the call before it. So memory, summary and state blocks are written
+into the in-RAM messages once (`_process_unlocked`), never per call and never into stored history. Only the newest look at the screen is kept
+(`Message.once_replaced` is what an older one becomes). `_mark_messages()` puts the fourth and last cache breakpoint before the newest picture.
+`tests/test_context_growth.py` checks this. The summary side call (`haiku_summarizer`) has its own short prompt, so it never reads the cache.
+
 ## Provider fallback
 In `ModelRouter`, per request, only for an outage (connection error, stream error, or a status in `RETRYABLE_HTTP`), in this order:
 1. the other Claude model: only when Anthropic answered with an error, `ALTRON_AUTO_ROUTE` is on and no model is pinned;
@@ -193,11 +210,11 @@ The rolling conversation summary is written by Claude, so `main.summarizer_for()
 queued) while any other provider is active. Call it again after every `router.configure()`.
 
 ## Prompt constraint
-`prompts/system_prompt.txt` must stay under **6900 characters** (a test enforces it; the cap covers that file only, the embedded `AgentExecutor.SYSTEM_PROMPT` is ~9,395 chars). Trim wording
+`prompts/system_prompt.txt` must stay under **6900 characters** (a test enforces it; the cap covers that file only, the embedded `AgentExecutor.SYSTEM_PROMPT` is ~9,930 chars). Trim wording
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **3080 passed, 2 skipped** (full suite, run 2026-12-26) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **3233 passed, 7 skipped** (full suite in a checkout without a build, run 2026-12-27; five of the skips are the built-output checks) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

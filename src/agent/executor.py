@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from concurrent.futures import Future
 
-from src.agent.tools.base import ToolResult, strip_internal_keys
+from src.agent.tools.base import ToolResult, _as_bool, strip_internal_keys
 from src.agent.tools.registry import ToolRegistry, create_default_registry
 from src.agent.working_state import OPEN_STATUSES, WorkingState, receipts_text
 from src.agent.tool_router import PARALLEL_SAFE, ToolRouter
@@ -43,8 +43,9 @@ import src.agent.memory_store as memory_store
 from src.services import memory_service, scheduler
 from src.services.user_profile import read_profile
 from src.agent.tools.system import register_model_client
-from src.agent.verifiers import VERIFIERS, check_battery_alert_claim, verify_result
-from src.agent.tool_prompts import MAX_TOOL_FAILURES, strip_action_tag, tag_reply, tool_result_prompt
+from src.agent.verifiers import GUI_TOOLS, VERIFIERS, check_battery_alert_claim, look, needs_screen, screen_changed, verify_result
+from src.agent.tool_prompts import (ACT_NOW, ANSWER_FROM_SCREEN, CARRY_OUT, INPUT_SENT, LOOK_AFTER_ACTION, LOOK_SILENTLY,
+                                    MAX_TOOL_FAILURES, strip_action_tag, tag_reply, tool_result_prompt)
 from src.services.ai_client import AIClient, Message
 from src.services.hud_status import get_hud_status, update_hud_status
 from src.services.model_router import ModelRouter
@@ -68,6 +69,18 @@ RETRYABLE_TOOLS = frozenset({"file_search", "file_list", "system_info", "process
                              "file_read", "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read"})
 # Usually called once per item: after an approval the turn resumes when a folder was listed, so the other items still run.
 FILE_BATCH_TOOLS = frozenset({"file_move", "file_copy", "file_delete"})
+LOOK_TOOL = "capture_and_inspect_screen"
+# Shortcuts that only move the focus: often no visible effect, and harmless to press again.
+_NAVIGATION_KEYS = frozenset({"tab", "shift", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"})
+_SCREEN_NOTES = {  # what is known -> (English, Arabic); added to a reply that hides it
+    "unchanged": ("Note: nothing on the screen changed after that.", "ملاحظة: لم يتغير شيء على الشاشة بعد ذلك."),
+    "unseen": ("Note: I could not look at the screen afterwards, so I can't confirm the result.",
+               "ملاحظة: لم أتمكن من رؤية الشاشة بعد ذلك، لذا لا أستطيع تأكيد النتيجة."),
+}
+_APP_NOT_SEEN = {  # screen_changed() result -> (English, Arabic) for an app no process check covers
+    False: ("I started {app}, but nothing new has appeared on the screen yet.", "شغّلت {app}، لكن لم يظهر شيء جديد على الشاشة بعد."),
+    None: ("I started {app}, but I could not check the screen.", "شغّلت {app}، لكن لم أتمكن من فحص الشاشة."),
+}
 _TRANSIENT_RE = re.compile(r"timed? ?out|temporar|busy|being used by another process|try again|connection (?:reset|aborted)", re.I)
 # A request listing several actions ("a, b and then c"); such turns must not fast-return after one tool.
 # Commas between digits (1,000 / 3,5) are not separators; Arabic "و" counts only alone or glued to a common action verb.
@@ -84,6 +97,22 @@ _AUDIT_RE = re.compile(
     r"^\s*(?:(?:هل\s+)?[أاإ]?نت\s+مت[أا]كد[ةه]?|مت[أا]كد[ةه]?|ماذا\s+تقول|ماذا\s+تقصد|هل\s+(?:تمت?|نجحت?|اكتملت?|انته\w+)\b[^?؟.!,،\n]*"
     r"|(?:are\s+)?you\s+sure(?:\s+about\s+(?:that|this|it))?|what\s+(?:are\s+you\s+saying|do\s+you\s+mean)"
     r"|did\s+(?:it|that|they|you)\b[^?؟.!,،\n]*|is\s+(?:it|that)\s+done)\s*[?؟!.]*\s*$", re.IGNORECASE)
+# Short follow-ups, matched on local_router._norm text. First: what does the screen show or answer now?
+_SCREEN_ASK_RE = re.compile(
+    r"^(?!.*(?:واتس|تلغرام|تيليجرام|ميتا|بريد|ايميل|whatsapp|telegram|meta ai|mail\b))(?:"
+    r".*\b(?:ب?ماذا|بما|شو|ايش|ما الذي) (?:اجاب|رد|قال|كتب|حدث|حصل|ظهر|يظهر|يقول|تقول \S)"
+    r"|.*\b(?:ما|ماهو|ما هو|ما هي|اعطني|اقرا(?: لي)?) (?:الرد|الجواب|الاجابه|النتيجه)\b|هل (?:اجاب|رد|ظهر)"
+    r"|what (?:did|does|has) (?!you\b|i\b).*\b(?:repl|answer|respon|sa(?:y|id)|write|written|show)"
+    r"|(?:what(?:'s| is| was)|read(?: me)?|give me) the (?:reply|answer|response|result)\b|what happened\b"
+    r"|did (?!you\b|i\b)\S+ (?:reply|answer|respond))")
+_ACK = r"(?:نعم|اجل|ايوه?|طيب|حسنا|اوكي?|تمام|موافق|اكيد|هيا|الان|من فضلك|yes|yeah|yep|ok(?:ay)?|sure|please|now)\b[\s,،.!]*"
+_YES_RE = re.compile(rf"^(?:{_ACK})+$")  # an answer only when something was asked; otherwise just "ok, thanks"
+_DO_IT_RE = re.compile(
+    rf"^(?:{_ACK})*(?:قم ب(?:ذلك|هذا|ها?)|افعل(?:ها?| ذلك| هذا)|نف[ذد](?:ها?| ذلك| هذا)?|تابع|ا?كمل|استمر|واصل|ابدا"
+    rf"|go (?:ahead|on)|do (?:it|that|this|so)|proceed|continue|carry on)\b[\s,،.!]*(?:{_ACK})*$"
+    r"|^(?!.*(?:\b(?:لا|كيف|هل|لماذا|not|never|how|why|what)\b|n't)).*"
+    r"\b(?:نف[ذد]|طبق|ب?اتباع|اتبع|do|follow|execute|run|perform|carry out)\b.*\b(?:(?:ال)?خطوات|steps)\b")
+_ASKS_RE = re.compile(r"[?؟]\W*$")  # \W: an emoji or a bracket may follow
 # A reply that owns up to a problem; without one, items that were not done are added from the receipts.
 # shortcut: word match only, so "x is not big, and y was moved" passes for a failed y; compare per item if that shows up.
 _ADMITS_RE = re.compile(r"\b(?:not|fail\w*|unable|could|error|waiting|pending)\b|n't|لم |لا |ليس|تعذ|فشل|غير |بانتظار|❌|⚠|⏳", re.IGNORECASE)
@@ -141,6 +170,15 @@ class AgentResponse:
     # True when ``content`` was already dispatched sentence-by-sentence to the
     # ``on_sentence`` callback while streaming; callers must not speak it again.
     streamed_speech: bool = False
+
+
+@dataclass
+class ScreenAction:
+    """The last action of a turn whose effect only the screen can show, and what is known about it."""
+    tool_name: str
+    changed: Optional[bool]  # the screen changed after it; None: it could not be captured
+    looked: bool = False     # a capture ran afterwards
+    seen: bool = False       # ... and the model got the picture
 
 
 class SpeechStreamer:
@@ -337,7 +375,7 @@ def _url_host_named(host: str, text: str) -> bool:
 
 
 _EXTERNAL_TOOL_RE = re.compile(r"web|browse|fetch|search|read|http|terminal|screenshot|screen|ocr|clipboard|youtube|claude_code|camera|vision|telegram", re.I)
-from src.agent.local_router import match_local_intent, parse_move_command  # noqa: E402,F401 (tests patch executor.match_local_intent)
+from src.agent.local_router import _norm, match_local_intent, parse_move_command  # noqa: E402,F401 (tests patch executor.match_local_intent)
 
 
 def clean_tool_confirmation(
@@ -348,6 +386,9 @@ def clean_tool_confirmation(
     user_message: str
 ) -> str:
     """Ensure raw [Tool Result] JSON is never displayed, returning a natural confirmation message."""
+    if (last_tool_name == "move_application_window" and last_result and last_result.success
+            and isinstance(last_result.output, dict) and content == last_result.output.get("message")):
+        content = ""  # the tool's own text is Arabic only: write it below in the user's language
     trimmed = (content or "").strip()
     is_raw_output = (
         not trimmed
@@ -468,6 +509,9 @@ def clean_tool_confirmation(
             return out_dict.get("message", "✅ Swapped the two windows.")
         pos_ar = POSITIONS_AR.get(pos, "الموضع المطلوب")
         pos_en = pos.replace("_", " ").title()
+        if out_dict.get("changed") is False:  # it was already there: claim no move
+            return (f"نافذة '{title or 'التطبيق'}' موجودة أصلا في {pos_ar}، ولم يتغير شيء." if is_arabic
+                    else f"Window '{title or 'Application'}' was already at {pos_en}; nothing changed.")
         if is_arabic:
             return f"✅ تم تحريك وضبط نافذة '{title or 'التطبيق'}' في {pos_ar} بنجاح!"
         else:
@@ -736,14 +780,14 @@ WINDOW MANAGEMENT vs DESKTOP ICONS (CRITICAL DISTINCTION):
 SCREEN VISION & CAPABILITIES:
 - You CAN see the user's PC screen: `capture_and_inspect_screen` captures the desktop and attaches the screenshot as an image you can actually look at (text, errors, buttons, UI elements).
 - When asked if you can see the screen, what is on the screen, to read an error, or to inspect the user's workspace, NEVER say "No" or claim that you lack vision or eyes. ALWAYS use `capture_and_inspect_screen`, then describe what you really see in the image. Never invent screen content you have not captured.
-- `capture_and_inspect_screen` also delivers the screenshot to the user's Telegram chat when requested (set send_to_telegram=false if the user only wants you to look).
+- Looking is silent: use it on your own whenever you need to find a button, dialog or field, or to check that an action worked. Do not mention it or describe the screen unless the user asks what is visible. Set send_to_telegram=true only when the user asks to receive the screenshot.
 
 WEBCAM VISION:
 - You CAN see through the user's webcam: `capture_camera` takes one photo and attaches it as an image (instant when the background camera is on). When the user asks you to look through the camera, see them, or identify/describe something they are holding or showing, ALWAYS call it, then answer ONLY the question asked (e.g. "what am I holding?" -> just name the item; no background, room or location unless asked). For "what did I move?" / "what changed?" call it with `compare_seconds_ago` (e.g. 5) to get an earlier frame and the current one, and compare them. `camera_start` / `camera_stop` turn the background camera on/off when asked. Never claim you have no camera access, and only look when the user asks: camera frames are never sent to you otherwise.
 
 GUI AUTOMATION:
 - You CAN operate the mouse and keyboard. `gui_click` and `gui_scroll` run immediately when the user asks. `gui_type` and `gui_hotkey` are shown to the user for approval first: call them directly (never ask permission in text; the gate sends the approval card). To open/toggle the VS Code terminal send `ctrl+j`, never ctrl+backtick (fails on non-US layouts). After focusing a window, call `gui_hotkey` in the same turn; never stop to ask. To swap/reverse a split-screen layout, reposition BOTH windows (left<->right) in the same turn. If declined or pending, say so and do NOT claim it happened.
-- Look first: capture the screen, then pass `gui_click` the x/y pixel position on the screenshot you were shown. Do NOT scale coordinates yourself: the tool maps them to the real screen using the capture's `screenshot_size` and `screen_size`. Act, then capture again to verify the result.
+- Look first: capture the screen, then pass `gui_click` the x/y pixel position on the screenshot you were shown. Do NOT scale coordinates yourself: the tool maps them to the real screen using the capture's `screenshot_size` and `screen_size`. Act, then capture again to verify the result: confirm it in one short sentence, or say what did not change. If it is still loading, look once more; never send the same click, text or Enter twice to make sure.
 - When the user explicitly asks to click a visible UI element (e.g. "click System"), capture the screen if you do not have a current view, then call `gui_click` in the same turn. Do NOT ask "Should I click it?" for click or scroll requests.
 - NEVER type into password, PIN, passcode or other credential fields, never type secrets, API keys or tokens, and never handle credentials: if a sign-in or password prompt appears, stop and ask the user to enter it themselves.
 - Prefer dedicated tools (app_open, whatsapp_send, ...) over GUI automation when one exists.
@@ -765,7 +809,7 @@ WHATSAPP DESKTOP AUTOMATION:
 - Supports phone numbers (Moroccan 06/07 numbers automatically converted to 212) or contact/group names.
 
 IMPORTANT RULES:
-1. When asked to move, snap, position, maximize, or minimize an open APPLICATION WINDOW or BROWSER (نافذة أو متصفح أو برنامج), ALWAYS use the `move_application_window` tool.
+1. When asked to move, snap, position, maximize, or minimize an open APPLICATION WINDOW or BROWSER (نافذة أو متصفح أو برنامج), ALWAYS use the `move_application_window` tool. Only for an exact size or place, "a bit smaller/larger" (صغرها قليلا), or putting it back where it was (اعدها الى مكانها), use `window_control` (get_rect, move, resize, restore), never the mouse. Never move or resize a window the user did not ask about.
 2. When asked to visually move or position desktop shortcut icons or files on the Windows Desktop wallpaper background, use the `desktop_icon_position` tool.
 3. When asked if you can see the screen, what is open/visible, what an error says, or to capture/take a screenshot, ALWAYS use the `capture_and_inspect_screen` tool. For clicking, typing, hotkeys or scrolling on screen use the `gui_*` tools (typing/hotkeys need approval; never for credentials). When asked to look through the camera/webcam, use `capture_camera`.
 4. When asked to adjust volume (volume_up, volume_down, volume_mute, set_volume), screen brightness (brightness_up, brightness_down, set_brightness), or open Windows settings, ALWAYS use the `system_control` tool for instant execution. NEVER use terminal_execute or PowerShell for volume or brightness.
@@ -830,6 +874,10 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._turn_audit = False  # this message only asks about earlier work: nothing may change
         self._turn_tainted = self._turn_untrusted = self._turn_private = self._turn_private_read = False
         self._taint_approved = False  # the owner approved a step after seeing the untrusted-content warning
+        self._screen_action: Optional[ScreenAction] = None
+        self._look_hint = ""  # added to a look that is not a check after an action: answer from it, or act
+        self._no_effect = ""  # args hash of the last on-screen action, when nothing changed after it
+        self._blind = False  # the model of this turn cannot see pictures
         self._turn_search_urls: set = set()  # URLs web_search returned this turn
         self._turn_seen: List[str] = [""]  # user text + this turn's tool results (web_fetch URL check)
         self._memory.clear()
@@ -849,6 +897,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._max_iterations = 20
         # Set by _approval_response when an approved tool should resume the interrupted task.
         self._resume_ctx: Dict[str, Dict[str, Any]] = {}  # L-12: keyed by the approval's args hash
+        self._on_step: Optional[Callable[[AgentStep], None]] = None  # the running turn's, reused when it resumes
         # Called as (AgentResponse, origin) with the final reply of a resumed task.
         self.on_resume_complete: Optional[Callable[[Any, str], None]] = None
 
@@ -905,8 +954,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
     def _append_tool_feedback(self, tool_name: str, result_repr: str, result: ToolResult) -> None:
         """Hand a tool result back to the model; a screenshot goes in as a multimodal image block.
 
-        Only the newest screenshot stays in the in-memory message list (older ones become
-        a text placeholder), and image data is never passed to ``_remember``/history.
+        Only the newest screenshot stays in the in-memory message list. An older one becomes a text placeholder,
+        and its window list and instructions go too: they describe a screen that is gone, and a chain of approved
+        steps would carry all of them. Image data is never passed to ``_remember``/history.
         """
         self._turn_seen.append(result_repr)
         if tool_name == "web_search":
@@ -916,17 +966,18 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         if any(not ok for _, ok in self._turn_outcomes):  # multi-step: keep the final reply honest per step
             text += (" Steps this turn: " + ", ".join(f"{n} {'ok' if ok else 'FAILED'}" for n, ok in self._turn_outcomes)
                      + ". In your reply say which steps succeeded and which failed; never claim a FAILED step was done.")
+        if tool_name == LOOK_TOOL:
+            text += LOOK_SILENTLY + (LOOK_AFTER_ACTION.format(tool=self._screen_action.tool_name) if self._screen_action else self._look_hint)
+        elif tool_name in GUI_TOOLS and self._must_look():
+            text += INPUT_SENT
         if result.success and result.image:
-            kinds = self.__dict__.setdefault("_image_kinds", {})  # id(message) -> "camera" | "screenshot"
             for msg in self._messages:
-                placeholder = CAMERA_PLACEHOLDER if kinds.get(id(msg)) == "camera" else SCREENSHOT_PLACEHOLDER
-                msg.content = strip_image_data(msg.content, placeholder)
-            new_msg = Message(
-                role="user",
-                content=[result.image, *getattr(result, "extra_content", []), {"type": "text", "text": text}],
-            )
-            kinds[id(new_msg)] = result.image_kind
-            self._messages.append(new_msg)
+                msg.content = msg.once_replaced or msg.content
+            content = [result.image, *getattr(result, "extra_content", []), {"type": "text", "text": text}]
+            old = strip_image_data(content, CAMERA_PLACEHOLDER if result.image_kind == "camera" else SCREENSHOT_PLACEHOLDER)
+            if tool_name == LOOK_TOOL and not (isinstance(result.output, dict) and result.output.get("sent_to_telegram")):
+                old = old[:1]  # sending it to the phone is an action: that stays known
+            self._messages.append(Message(role="user", content=content, once_replaced=old))
         else:
             self._messages.append(Message(role="user", content=text))
 
@@ -1043,6 +1094,10 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._taint_approved = False  # new content: the earlier approval did not cover it
             if tool_name == "clipboard_manager":
                 self._turn_private = True  # the reply may quote clipboard text: kept out of history (audit M-9)
+        if tool_name != LOOK_TOOL and tool_name not in TAINT_EXEMPT_TOOLS:
+            self._no_effect = ""
+        on_screen = needs_screen(tool_name, tool_input)
+        before = look() if on_screen else None
         update_hud_status(phase="executing_tool", log_entry=None)
         try:
             result = tool.run(tool_input, approved=approved)
@@ -1062,6 +1117,11 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 result.success, result.error = False, detail
             if tool_name in VERIFIERS and isinstance(result.output, dict):
                 result.output["verified"] = not detail  # the model must not claim more than this
+            if on_screen and not detail:
+                self._check_on_screen(tool_name, tool_input, result, before)
+        if tool_name == LOOK_TOOL and self._screen_action:
+            self._screen_action.looked = True
+            self._screen_action.seen = bool(result.success and result.image)
         if result.success:
             self._working_state.update(tool_name, tool_input, result.output)
             if tool_name == "load_tool_pack":
@@ -1077,6 +1137,59 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._tool_failures[tool_name] = self._tool_failures.get(tool_name, 0) + 1
         return result
 
+    def _check_on_screen(self, tool_name: str, tool_input: Dict[str, Any], result: ToolResult, before: Any) -> None:
+        """Wait for the screen to react to an action that was just sent, and put what happened into ``result``."""
+        changed = screen_changed(before, tool_name)
+        arabic = _is_arabic(self._turn_seen[0])
+        if tool_name == "app_open":
+            result.output["verified"] = bool(changed)
+            if changed:
+                return  # a window appeared: nothing left to look at
+            result.output["message"] = _APP_NOT_SEEN[changed][arabic].format(app=tool_input.get("app_name") or tool_input.get("path"))
+        else:
+            result.output["screen_changed"] = changed
+        self._screen_action = ScreenAction(tool_name, changed)
+        if changed is not False or tool_name == "app_open":
+            return
+        if tool_name == "gui_hotkey":  # many shortcuts (Ctrl+C) show nothing: not confirmed, but not failed either
+            result.output["message"] += " Nothing on the screen changed."
+            keys = tool_input.get("keys")
+            keys = " ".join(map(str, keys)) if isinstance(keys, (list, tuple)) else str(keys)
+            if set(re.findall(r"[^+\s]+", keys.lower())) <= _NAVIGATION_KEYS:
+                return
+        else:
+            result.success, result.error = False, (
+                f"Verification failed: the input was sent, but nothing on the screen changed. ({result.output['message']})")
+        self._no_effect = args_hash(tool_name, strip_internal_keys(tool_input))
+
+    def _read_follow_up(self, user_message: str, plan: Sequence[str]) -> Tuple[bool, bool]:
+        """(asks about the screen, look before the model is asked) for a short follow-up. Call it once per new turn.
+
+        "Do it" after a reply that came from the screen hands the model that reply back: history keeps only a placeholder, so it
+        used to look again and explain the same steps. The turn is untrusted from the start, as when the reply was written.
+        """
+        words = _norm(user_message) if len(user_message.split()) <= 8 else ""
+        state = self._working_state
+        steps, state.screen_reply = state.screen_reply, ""  # an answer to the last reply only
+        if _SCREEN_ASK_RE.search(words):
+            self._look_hint = ANSWER_FROM_SCREEN
+            return True, state.on_screen()
+        if not (_DO_IT_RE.search(words) or (_YES_RE.search(words) and (plan or _ASKS_RE.search(steps)))):
+            return False, False
+        self._look_hint = ACT_NOW
+        if not steps or plan:  # a plan already says what to do, in the user's own words
+            return False, False
+        state.screen_reply = steps  # kept until a new reply replaces it: an approval may expire
+        if self._approvals is not None and self._approvals.list_pending():
+            return False, False  # that "yes" is meant for the open question, and text can never approve it
+        self._messages[-1].content += CARRY_OUT.format(reply=steps)
+        self._turn_tainted = self._turn_untrusted = True
+        return False, True
+
+    def _must_look(self) -> bool:
+        """An on-screen action of this turn was not looked at yet, and the model can see."""
+        return self._screen_action is not None and not self._screen_action.looked and not self._blind
+
     # -- out-of-band approvals (audit S5a) -------------------------------------
     @property
     def approvals(self) -> Optional[ApprovalManager]:
@@ -1090,6 +1203,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
     def run_approved(self, tool_name: str, tool_input: Dict[str, Any]) -> ToolResult:
         """Run a tool the user approved out-of-band, with exactly the stored args."""
         with self._run_lock:  # L-12: never mutate turn/taint state while another turn runs
+            self._screen_action = None  # another turn's; the paused turn's own one is in its resume context
             return self._run_approved_locked(tool_name, tool_input)
 
     def _run_approved_locked(self, tool_name: str, tool_input: Dict[str, Any]) -> ToolResult:
@@ -1131,13 +1245,14 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._turn_outcomes = ctx.get("outcomes", []) + [(tool_name, result.success)]
         self._turn_private = self._turn_private or ctx.get("private", False)
         self._taint_approved = ctx.get("taint_approved", False)
+        self._screen_action = self._screen_action or ctx.get("screen_action")
         self._messages = list(ctx.get("messages", []))
         try:
             self._append_tool_feedback(tool_name, json.dumps(result.output, ensure_ascii=False, default=str)
                                        if result.success else f"Error: {result.error}", result)
             resp = self._process_sync(ctx["user_message"], origin=ctx["origin"], resume_prompt=prompt,
                                       resume_taint=ctx.get("taint", (False, False)), resume_level=ctx.get("level"), resume_model=ctx.get("model"),
-                                      resume_outcomes=done, resume_messages=self._messages)
+                                      resume_outcomes=done, resume_messages=self._messages, on_step=ctx.get("on_step"))
         except Exception:
             logger.exception("Resuming after approved %s failed", tool_name)
             return False
@@ -1230,6 +1345,10 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         update_hud_status(phase="awaiting_approval", log_entry=f"Approval pending: {tool_name} — {summary}")
         return prompt
 
+    def _drop_stale_resumes(self) -> None:
+        now = time.monotonic()
+        self._resume_ctx = {h: c for h, c in self._resume_ctx.items() if now - c.get("ts", 0) <= _RESUME_CTX_TTL}
+
     def _approval_response(self, tool_name: str, tool_input: Dict[str, Any], result: ToolResult,
                            user_message: str, tools_used: List[str],
                            tool_outcomes: Optional[List[str]] = None, more_steps: bool = False,
@@ -1244,22 +1363,23 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         for u in queued:
             self._working_state.record(u["name"], u["input"])
         # A command's output is for the model to read: answer from it, or go on with what the user asked (a move by size).
-        more_steps = more_steps or tool_name == "terminal_execute" or (
+        # An on-screen action is looked at before the user hears that it worked.
+        more_steps = more_steps or tool_name == "terminal_execute" or tool_name in GUI_TOOLS or (
             tool_name in FILE_BATCH_TOOLS and self._working_state.listing() is not None)
         if more_steps and self._approvals is not None:
             now = time.monotonic()
             args = strip_internal_keys(tool_input)
-            self._resume_ctx = {h: c for h, c in self._resume_ctx.items() if now - c.get("ts", 0) <= _RESUME_CTX_TTL}
+            self._drop_stale_resumes()
             self._resume_ctx[args_hash(tool_name, args)] = {
                 "ts": now, "user_message": user_message, "origin": self._origin, "done": list(tool_outcomes or []),
                 # RAM only, never written to disk: what this turn read, plus the call that is now waiting
                 "messages": [*self._messages, Message(
                     role="assistant", content=f"Using tool: {tool_name} with input: {json.dumps(args, ensure_ascii=False)}")],
-                "outcomes": list(self._turn_outcomes), "private": self._turn_private,
+                "outcomes": list(self._turn_outcomes), "private": self._turn_private, "screen_action": self._screen_action,
                 "queued": "".join(f"Planned but not run yet: {u['name']} "
                                   f"{json.dumps(strip_internal_keys(u['input']), ensure_ascii=False)}. " for u in queued),
                 # the approved tool's own output (e.g. a download) taints the resumed steps too
-                "level": self._turn_level, "model": self._turn_model,
+                "level": self._turn_level, "model": self._turn_model, "on_step": self._on_step,
                 # a non-DANGEROUS tool asking in an untrusted turn means the untrusted-content gate is what gets approved
                 "taint_approved": (self._turn_untrusted and not _reads_untrusted(tool_name, tool_input)
                                    and (self._taint_approved or not self._gate.is_dangerous(tool_name))),
@@ -1332,9 +1452,17 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             if outside:
                 return ToolResult(success=False, output=None, error=outside)
 
+        if self._no_effect and tool_name in GUI_TOOLS and self._no_effect == args_hash(tool_name, strip_internal_keys(tool_input)):
+            self._tool_failures[tool_name] = MAX_TOOL_FAILURES
+            return ToolResult(success=False, output=None, error=(
+                "Not sent again: this exact input was just sent and nothing on the screen changed. Sending it twice could do it twice. "
+                "Look at the screen, then use another target or tell the user what did not happen."))
+
+        # Looking is a read like file_read; sending the picture to a phone is not, so that still asks.
+        silent_look = tool_name == LOOK_TOOL and not _as_bool((tool_input or {}).get("send_to_telegram"))
         net_command = tool_name == "terminal_execute" and bool(
             _TERMINAL_NET_RE.search(str((tool_input or {}).get("command") or "")))  # file dumps taint after, not before
-        if ((self._turn_untrusted or net_command) and tool_name not in TAINT_EXEMPT_TOOLS
+        if ((self._turn_untrusted or net_command) and tool_name not in TAINT_EXEMPT_TOOLS and not silent_look
                 and not self._gate.is_dangerous(tool_name)  # untiered tools are gated too (fail closed)
                 and (not self._taint_approved or tool_name in TAINT_ALWAYS_ASK_TOOLS)):
             # Untrusted text was read this turn (or this command downloads some): no silent actions.
@@ -1550,6 +1678,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         ``resume_outcomes`` its steps so far and ``resume_messages`` its context, both up to the approved call.
         """
         self._origin = origin
+        self._on_step = on_step
         self._tool_failures = {}
         self._outcome_base = 0 if resume_prompt is None else max(0, len(self._turn_outcomes) - 1)  # count the approved step
         self._turn_seen = [user_message or ""]  # user text (web_fetch URL check)
@@ -1558,6 +1687,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._turn_tainted = self._turn_untrusted = self._turn_private = self._turn_private_read = False
             self._taint_approved = False
             self._turn_outcomes = []
+            self._screen_action, self._no_effect, self._blind = None, "", False
             self._working_state.begin_turn()
         else:  # a resumed turn keeps the paused turn's taint even if another turn ran in between
             self._turn_tainted = self._turn_tainted or bool(resume_taint[0])
@@ -1594,19 +1724,22 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
         turn_idx = len(self._messages) - 1
         mem_block = ""
-        # Volatile state rides on this turn's user message (a copy), never in the cached system prompt.
+        # Volatile state rides on this turn's user message, never in the cached system prompt.
         if self._turn_audit:
             self._working_state.recheck_icons()  # answer from where the icons are now
         ctx_block = self._working_state.render()
         if self._turn_audit and ctx_block:
             ctx_block += "\nThis message only asks about earlier work: answer from the status above or a read-only check, change nothing."
         plan = self._working_state.pending_plan
+        self._look_hint = ""
+        asks_screen, look_first = self._read_follow_up(user_message, plan) if resume_prompt is None else (False, False)
         if not self._turn_audit:
             self._working_state.pending_plan = []  # kept below only if still not acted on
             picked = next(filter(None, map(self._working_state.size_filter_text, (user_message, *reversed(plan)))), "")
             ctx_block += f"\n{picked}" if picked else ""  # sizes are known, so the block is never empty here
         ctx_block = ctx_block + "\n\n" if ctx_block else ""
         if resume_prompt is None:
+            self._drop_stale_resumes()  # a denied or expired approval would keep its screenshot in RAM
             try:
                 mem_block = memory_store.format_block(memory_store.get_store().search(user_message))
             except Exception:
@@ -1621,7 +1754,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
         # Fast Local Intent Router (Bypass LLM for instant system controls and YouTube playback)
         # Compound requests go to the LLM: a local intent would run only one of the steps.
-        local_intent = None if resume_prompt or _is_compound(user_message) else match_local_intent(user_message)
+        local_intent = None if resume_prompt or look_first or _is_compound(user_message) else match_local_intent(user_message)
         if resume_prompt is None:
             self._turn_compound = _is_compound(user_message)
             self._turn_level, turn_model = self._route_turn(
@@ -1682,7 +1815,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             elif receipts:
                 final_content = receipts_text(receipts, _is_arabic(user_message))
             elif result.success and isinstance(result.output, dict) and result.output.get("message"):
-                final_content = result.output["message"]
+                final_content = clean_tool_confirmation(result.output["message"], tool_name, tool_input, result, user_message)
             else:
                 final_content = confirmation if result.success else f"Action failed: {result.error}"
 
@@ -1711,6 +1844,15 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             )
 
         self._turn_model = turn_model
+        # Volatile state goes into this turn's in-RAM messages once, never into the system prompt or the stored history. Every
+        # later call of the turn, also after an approval, then starts with the same bytes and reads them from the prompt cache.
+        summary = self._memory.rolling_summary
+        if summary and resume_messages is None and self._messages:
+            first = self._messages[0]
+            first.content = f"[Earlier conversation summary, reference only]\n{summary}\n[End summary]\n\n{first.content}"
+        model_line = f"[Active model: {turn_model}]\n" if self._auto_route_on() else ""  # changes per turn: not in the system prompt
+        if self._messages:  # empty only when memory.json cannot be written
+            self._messages[turn_idx].content = f"{model_line}{ctx_block}{mem_block}{self._messages[turn_idx].content}"
         iteration = 0
         final_content = ""
         last_tool_name = ""
@@ -1724,22 +1866,6 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._state = AgentState.THINKING
 
             messages = [m.to_api_format() for m in self._messages]
-            # Memory goes into this turn's user message only (a copy): the system prompt and cached history stay byte-identical.
-            if mem_block and iteration == 1 and 0 <= turn_idx < len(messages) and isinstance(messages[turn_idx].get("content"), str):
-                messages[turn_idx] = {**messages[turn_idx], "content": mem_block + messages[turn_idx]["content"]}
-
-            summary = self._memory.rolling_summary
-            if summary and messages and isinstance(messages[0].get("content"), str):
-                # After the cached system prompt: only the first message changes, never system/tools/profile.
-                messages[0] = {**messages[0], "content": f"[Earlier conversation summary, reference only]\n{summary}\n[End summary]\n\n" + messages[0]["content"]}
-
-            if ctx_block and 0 <= turn_idx < len(messages) and isinstance(messages[turn_idx].get("content"), str):
-                messages[turn_idx] = {**messages[turn_idx], "content": ctx_block + messages[turn_idx]["content"]}
-
-            if self._auto_route_on() and 0 <= turn_idx < len(messages) and isinstance(messages[turn_idx].get("content"), str):
-                # Kept out of the cached system prompt so a Haiku/Sonnet switch does not invalidate it.
-                messages[turn_idx] = {**messages[turn_idx], "content": f"[Active model: {turn_model}]\n" + messages[turn_idx]["content"]}
-
             payload = {
                 "model": turn_model,
                 "max_tokens": self._ai_client._max_tokens,
@@ -1757,11 +1883,15 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             if stt_done is not None:
                 tid = self._turn_id
                 first_cb = lambda: usage_tracker.record_latency(tid, (time.perf_counter() - stt_done) * 1000)
-            streamer = SpeechStreamer(on_sentence, first_cb) if on_sentence else None
+            # Nothing is spoken while an action is unchecked: this reply may be replaced by a look at the screen.
+            streamer = SpeechStreamer(on_sentence, first_cb) if on_sentence and not self._must_look() else None
             try:
-                response_data = _validated_response(self._make_tool_request(
-                    payload, on_text=streamer.feed if streamer else None
-                ))
+                if look_first and iteration == 1:  # it would only ask for the look: this saves a model call
+                    response_data = {"content": [{"type": "tool_use", "id": None, "name": LOOK_TOOL, "input": {}}]}
+                else:
+                    response_data = _validated_response(self._make_tool_request(
+                        payload, on_text=streamer.feed if streamer else None
+                    ))
             except Exception as err:
                 if self._cancel_flag:
                     raise  # the user cancelled: not a provider outage
@@ -1773,6 +1903,13 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 break
 
             tool_uses = self._parse_tool_use(response_data)
+            if response_data.get("images_dropped"):  # a text-only model: it answered without seeing the screen
+                self._blind = True
+                if self._screen_action:
+                    self._screen_action.seen = False
+            if not tool_uses and self._must_look() and "Using tool:" not in str(response_data["content"]):
+                self._screen_action.looked = True  # once, even when the look itself is refused
+                tool_uses = [{"id": None, "name": LOOK_TOOL, "input": {}}]  # about to answer unchecked: look first
 
             if not tool_uses:
                 streamed_speech = bool(streamer and streamer.spoke)
@@ -1802,9 +1939,6 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                             tool_input = json.loads(m_sub.group(1)) if m_sub else {}
 
                         if isinstance(tool_input, dict) and self.registry.get(tool_name):
-                            last_tool_name = tool_name
-                            last_tool_input = tool_input
-
                             tool_step = AgentStep(
                                 step_type="tool_use",
                                 content=f"Using tool: {tool_name}",
@@ -1820,7 +1954,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                                 return self._approval_response(
                                     tool_name, tool_input, res, user_message, tools_used, tool_outcomes,
                                     more_steps=bool(tool_outcomes) or _is_compound(user_message))
-                            last_tool_result = res
+                            if tool_name != LOOK_TOOL or not self._screen_action:
+                                last_tool_name, last_tool_input, last_tool_result = tool_name, tool_input, res
                             tools_used.append(tool_name)
                             tool_outcomes.append(f"{tool_name} {'ok' if res.success else 'failed'}")
 
@@ -1834,7 +1969,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                             if on_step:
                                 on_step(result_step)
 
-                            if tool_name in DIRECT_ACTION_TOOLS and res.success and not res.image and not _is_compound(user_message):
+                            if (tool_name in DIRECT_ACTION_TOOLS and res.success and not res.image and not self._screen_action
+                                    and not _is_compound(user_message)):
                                 confirm_msg = ""
                                 if isinstance(res.output, dict):
                                     confirm_msg = res.output.get("message") or res.output.get("summary") or ""
@@ -1908,7 +2044,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 final_content = sanitize_final_reply(final_content, user_message)
                 earlier = " ".join(m.content for m in self._messages[max(0, turn_idx - 2):turn_idx] if isinstance(m.content, str))
                 final_content, alert_note = check_battery_alert_claim(final_content, user_message, earlier, tools_used)
-                for note in filter(None, (alert_note, self._missing_receipts(final_content, user_message))):
+                for note in filter(None, (alert_note, self._missing_receipts(final_content, user_message),
+                                          self._screen_note(final_content, user_message))):
                     final_content = f"{final_content}\n\n{note}".strip()
                     if streamed_speech:  # the reply was already spoken: say the correction too
                         streamer.feed(note)
@@ -1932,8 +2069,6 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             for tool_idx, tool_use in enumerate(tool_uses):
                 tool_name = tool_use["name"]
                 tool_input = tool_use["input"]
-                last_tool_name = tool_name
-                last_tool_input = tool_input
 
                 tool_step = AgentStep(
                     step_type="tool_use",
@@ -2004,7 +2139,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
 
                     self._pending_permission = None
 
-                last_tool_result = result
+                if tool_name != LOOK_TOOL or not self._screen_action:  # a reply built from a look would describe the screen
+                    last_tool_name, last_tool_input, last_tool_result = tool_name, tool_input, result
                 tools_used.append(tool_name)
                 tool_outcomes.append(f"{tool_name} {'ok' if result.success else 'failed'}")
 
@@ -2030,7 +2166,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 # Direct action tool fast-return: bypass second LLM summarization call
                 # (never for a screenshot: the model has to look at the image)
                 remaining_in_turn = len(tool_uses) - 1 - tool_idx
-                if tool_name in DIRECT_ACTION_TOOLS and result.success and remaining_in_turn == 0 and not result.image and not _is_compound(user_message):
+                if (tool_name in DIRECT_ACTION_TOOLS and result.success and remaining_in_turn == 0 and not result.image
+                        and not self._screen_action and not _is_compound(user_message)):
                     confirm_msg = ""
                     if isinstance(result.output, dict):
                         confirm_msg = result.output.get("message") or result.output.get("summary") or ""
@@ -2084,9 +2221,11 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         looked = "capture_and_inspect_screen"
         ran = {*tools_used, *(o.rsplit(" ", 1)[0] for o in resume_outcomes)}
         measured = self._working_state.size_filter(user_message) is not None  # the command run here only measured sizes
-        if (not self._turn_audit and not ran - RETRYABLE_TOOLS - {looked} - ({"terminal_execute", "load_tool_pack"} if measured else set())
+        if looked in ran and self._turn_untrusted and not self._turn_private:
+            self._working_state.screen_reply = resp_text
+        if (not self._turn_audit and not asks_screen and not look_first and not ran - RETRYABLE_TOOLS - {looked} - ({"terminal_execute", "load_tool_pack"} if measured else set())
                 and (measured or self._working_state.listing() or self._working_state.items() or looked in ran)
-                and re.search(r"[?؟]\W*$", resp_text)):  # \W: an emoji or a bracket may follow
+                and _ASKS_RE.search(resp_text)):
             self._working_state.pending_plan = [*plan, user_message][-5:]  # asked instead of acting: the follow-up runs it
         self._remember("assistant", resp_text, tool_outcomes)
         self._log_outcome(user_message, tool_outcomes)
@@ -2106,6 +2245,14 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         if len(rows) > 1 or any(r["status"] in OPEN_STATUSES for r in rows):
             return receipts_text(rows, _is_arabic(user_message))
         return ""
+
+    def _screen_note(self, reply: str, user_message: str) -> str:
+        """What the screen check found and ``reply`` hides ("" when it is honest or there was nothing to check)."""
+        act = self._screen_action
+        if act is None or _ADMITS_RE.search(reply):
+            return ""
+        known = "unchanged" if act.changed is False else "" if act.seen else "unseen"
+        return _SCREEN_NOTES[known][_is_arabic(user_message)] if known else ""
 
     def _missing_receipts(self, reply: str, user_message: str) -> str:
         """Receipt lines for items that were not done and that ``reply`` hides or presents as done ("" when it is honest)."""

@@ -4,9 +4,44 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Added (2026-12-27: window control)
+- `window_control` can read a window's position and size, move or resize it to exact pixels, and put it back where it was before Ultron
+  changed it. "صغرها قليلا" had no tool before, so Ultron offered to drag the window with the mouse.
+- Every move, resize, snap and swap is read back from Windows. A window that did not change, or only partly did, is reported as such with its real
+  position, and one that was already there is not reported as moved. Before, snap and swap always answered "done".
+
+### Fixed (2026-12-27: window control and context size)
+- Focusing a maximized window shrank it. Focus now only restores a minimized window.
+- "صغر النافذة قليلا" / "a bit to the right" minimized or snapped the window. It now goes to the model as a size or distance.
+- Steps of Telegram commands and of requests resumed after an approval were missing from `ultron.log`.
+- Each model call of a turn wrote its whole context to the prompt cache again, and a chain of approved steps kept every old look at the screen.
+  Calls now start with the same text as the one before, and only the newest look is kept.
+- The background conversation summary was cut off or empty (its 220-token limit includes the model's thinking) and was then retried on every message.
+
+### Fixed (2026-12-27: follow-ups about the screen)
+- "بماذا اجاب" / "what did it reply" opened WhatsApp and read the latest chat. A question that names no contact now goes to the model, and when the
+  screen was used in the last 15 minutes Ultron looks at it first, silently, and answers from the picture.
+- "قم بذلك" / "نفذ تلك الخطوات" / "yes" after a reply about the screen explained the same steps again instead of doing them. That reply is not kept in
+  history, so the model did not know the steps, and it was told to repeat the earlier question. Now it gets the steps and a fresh look at once, and
+  is told to act. The steps came from the screen, so each action still asks for approval as before.
+
+### Changed (2026-12-27: Ultron checks the screen itself)
+- After a click, typed text, shortcut or scroll, Ultron compares the window in front before and after (up to 2.8 seconds), then looks at the
+  screen once, silently, before it answers. It confirms in one sentence or says what did not change. It no longer describes the screen unless asked.
+- When nothing changed, a click, typed text or scroll counts as failed, and the same input is not sent a second time. A reply that hides this
+  gets a correction.
+- Looking needs no approval, also after untrusted content was read. Sending the picture to Telegram still does, and what a look shows is still
+  untrusted: the next action asks as before.
+- `capture_and_inspect_screen` sends to Telegram only when asked (it did so by default) and leaves no file. Screenshots used to be kept in
+  `~/.ai-desktop-assistant/screenshots`; the ones already there are not deleted.
+- Apps without a known process name (Spotify, WhatsApp, Settings...) were always reported as opened. Now a window has to appear.
+- An approved click, text or shortcut now continues the request, so its result is checked too.
+- A model that cannot see pictures no longer ends the request with an error: it goes on without them, and the reply says the result is not confirmed.
+- The mouse and keyboard tools and paste refuse to act while a Windows password or administrator prompt has the focus.
+
 ### Changed (2026-12-25: island)
 - The island has no eyes any more. At rest it is a slim black bar; expanded it is a slim pill with
-  four small bars that follow the microphone, and a Settings button.
+  four small bars on the left that follow the microphone, and a Settings button on the right.
 - Replies, reminders, alerts and approval requests show their full text on the island, which grows downward to fit. A text taller than 90% of
   the screen scrolls with the mouse wheel. This includes replies to commands sent from Telegram.
 - The island is black with light gray content in every state. The blue, green, amber and red tints are gone, and emoji are gray.

@@ -30,6 +30,17 @@ def _isolate_screen_geometry():
 
 
 @pytest.fixture(autouse=True)
+def _no_real_screen(monkeypatch):
+    """No test reads the developer's screen; one that needs a picture installs its own ImageGrab.grab."""
+    from PIL import ImageGrab
+
+    def grab(*args, **kwargs):
+        raise OSError("real screen capture blocked in tests")
+
+    monkeypatch.setattr(ImageGrab, "grab", grab)
+
+
+@pytest.fixture(autouse=True)
 def _no_ambient_approval_pin(monkeypatch):
     """A developer's real APPROVAL_PIN_HASH must not change how other tests approve."""
     from src.security import pin
