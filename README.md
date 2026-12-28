@@ -12,7 +12,6 @@
 The HUD, the tools, the saved memory and the wake-word speech recognition run on your PC. Chat goes to the AI provider you choose: Anthropic Claude by default, or OpenAI, Gemini, a custom endpoint or a local Ollama model.
 
 ![Ultron HUD](docs/altron-hud.png)
-*Screenshot from an earlier build, before the project was renamed to Ultron.*
 
 **Version 1.0.0** · [Changelog](CHANGELOG.md)
 

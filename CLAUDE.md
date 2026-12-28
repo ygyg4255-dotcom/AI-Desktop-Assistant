@@ -207,7 +207,7 @@ before adding rules, and keep the password and compound-request rules intact (te
   not `capsys`.
 - CI (`.github/workflows/ci.yml`, Windows, Python 3.13) runs `ruff check --isolated --select E9,F63,F7,F82 .`, then
   `python -W error -m pytest -p no:cacheprovider -q`. A clean checkout has no built `.exe`, so the five built-output checks skip too:
-  2988 passed, 7 skipped on `main` (run 2026-12-28).
+  3075 passed, 7 skipped on `main` (run 2026-12-28).
 
 ## Codebase Knowledge Graph (Graphify)
 This project maintains a codebase knowledge graph in `graphify-out/` (`GRAPH_REPORT.md`, `graph.json`).
