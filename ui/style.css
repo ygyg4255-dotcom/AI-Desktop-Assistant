@@ -248,6 +248,16 @@ button { font-family: inherit; color: inherit; }
 
 .header-btn { padding: 3px 8px; border: 1px solid rgba(255, 70, 85, 0.4); border-radius: 6px; background: rgba(255, 30, 50, 0.10); color: #ff8d97; font-size: 11.5px; white-space: nowrap; cursor: pointer; }
 .header-btn:hover { background: #c71528; color: #fff; }
+
+/* Memories window */
+.memory-list { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #8d1420 transparent; }
+.memory-row { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.memory-list .memory-row { padding: 6px 8px; border: 1px solid rgba(255, 70, 85, 0.22); border-radius: 7px; }
+.memory-list .step { margin-inline-start: 18px; }
+.memory-row > div, .memory-row > input { flex: 1; min-width: 0; }
+.memory-text { font-size: 13px; overflow-wrap: anywhere; user-select: text; }
+.memory-meta { font-size: 11px; color: var(--text-muted); }
+
 .reveal-secret { padding: 8px 12px; font-family: var(--font-mono); user-select: all; word-break: break-all; }
 
 @media (prefers-reduced-motion: reduce) {

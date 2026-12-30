@@ -32,7 +32,7 @@ _SECRET_WORDS = re.compile(
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories(
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL,
-  created REAL NOT NULL, last_used REAL, hits INTEGER NOT NULL DEFAULT 0);
+  created REAL NOT NULL, last_used REAL, hits INTEGER NOT NULL DEFAULT 0, source TEXT);
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
   text, content='memories', content_rowid='id', tokenize='unicode61');
 CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
@@ -54,6 +54,10 @@ def _tokens(text: str) -> List[str]:
     return [t for t in (w.lower() for w in _WORD.findall(text or "")) if len(t) >= 3]
 
 
+def _clean(text: str) -> str:
+    return " ".join(redact_secrets(text or "").split())[:MAX_TEXT]
+
+
 def _fts(text: str, op: str) -> str:
     return f" {op} ".join(f'"{t}"' for t in dict.fromkeys(_tokens(text)))
 
@@ -64,26 +68,31 @@ class MemoryStore:
         self._lock = threading.Lock()
         with self._conn() as c:
             c.executescript(_SCHEMA)
+            c.execute("BEGIN IMMEDIATE")  # two threads can open the store at once: only one may add the column
+            if "source" not in {r["name"] for r in c.execute("PRAGMA table_info(memories)")}:
+                c.execute("ALTER TABLE memories ADD COLUMN source TEXT")  # rows from before it stay NULL = unknown
 
     def _conn(self) -> sqlite3.Connection:
         return connect_closing(self._path)
 
     # -- write ---------------------------------------------------------------
-    def add(self, kind: str, text: str) -> Optional[int]:
-        """Store a memory; a near-identical one of the same kind is updated instead. Returns its id."""
+    def add(self, kind: str, text: str, source: Optional[str] = None) -> Optional[int]:
+        """Store a memory; a near-identical one of the same kind is updated instead. Returns its id.
+
+        ``source`` is who wrote the current text: chat, hud or automatic (None = unknown)."""
         if kind not in KINDS:
             raise ValueError(f"kind must be one of {KINDS}")
-        text = " ".join(redact_secrets(text or "").split())[:MAX_TEXT]
+        text = _clean(text)
         if not _tokens(text):
             return None
         now = time.time()
         with self._lock, self._conn() as c:
             dup = self._find_dup(c, kind, text, DEDUP_SIMILARITY if kind == "outcome" else SUPERSEDE_SIMILARITY)
             if dup is not None:
-                c.execute("UPDATE memories SET text=?, created=?, last_used=? WHERE id=?", (text, now, now, dup))
+                c.execute("UPDATE memories SET text=?, created=?, last_used=?, source=? WHERE id=?", (text, now, now, source, dup))
                 return dup
-            new_id = c.execute("INSERT INTO memories(kind,text,created,last_used) VALUES(?,?,?,?)",
-                               (kind, text, now, now)).lastrowid
+            new_id = c.execute("INSERT INTO memories(kind,text,created,last_used,source) VALUES(?,?,?,?,?)",
+                               (kind, text, now, now, source)).lastrowid
             if kind == "outcome":
                 c.execute("DELETE FROM memories WHERE kind='outcome' AND id NOT IN "
                           "(SELECT id FROM memories WHERE kind='outcome' ORDER BY created DESC LIMIT ?)", (MAX_OUTCOMES,))
@@ -101,9 +110,19 @@ class MemoryStore:
                 return r["id"]
         return None
 
-    def delete(self, mem_id: int) -> bool:
+    def update(self, mem_id: int, old: str, text: str, source: str) -> bool:
+        """Replace the text of this pref/fact only: unlike ``add``, never merges. False when it no longer says ``old``."""
+        text = _clean(text)
+        if not _tokens(text):
+            raise ValueError("Nothing memorable in that text.")
         with self._lock, self._conn() as c:
-            return c.execute("DELETE FROM memories WHERE id=?", (mem_id,)).rowcount > 0
+            return c.execute("UPDATE memories SET text=?, created=?, source=? WHERE id=? AND text=? AND kind IN ('pref','fact')",
+                             (text, time.time(), source, mem_id, old)).rowcount > 0
+
+    def delete(self, mem_id: int, old: Optional[str] = None) -> bool:
+        """``old``: only if it still says this. SQLite reuses the id of a deleted row for a new memory."""
+        with self._lock, self._conn() as c:
+            return c.execute("DELETE FROM memories WHERE id=? AND text=COALESCE(?, text)", (mem_id, old)).rowcount > 0
 
     def delete_matching(self, query: str) -> int:
         """Delete memories containing ALL query words (strict: forgetting must not over-delete)."""
@@ -123,7 +142,8 @@ class MemoryStore:
     def list(self, limit: int = 200) -> List[Dict[str, Any]]:
         with self._conn() as c:
             return [dict(r) for r in c.execute(
-                "SELECT id,kind,text,created,last_used,hits FROM memories ORDER BY created DESC LIMIT ?", (limit,))]
+                "SELECT id,kind,text,created,last_used,hits,COALESCE(source,'unknown') AS source FROM memories "
+                "ORDER BY created DESC LIMIT ?", (limit,))]
 
     def search(self, query: str, k: int = 4, max_chars: int = 600) -> List[Dict[str, Any]]:
         """Top-k relevant BM25 matches within a character budget; bumps hits/last_used on what it returns.

@@ -41,7 +41,7 @@ from src.agent.history import HISTORY_FILENAME, PersistentHistory
 from src.agent.vision import CAMERA_PLACEHOLDER, SCREENSHOT_PLACEHOLDER, strip_image_data
 from src.agent.memory import ACTIVE_WINDOW, ConversationMemory
 import src.agent.memory_store as memory_store
-from src.services import memory_service, scheduler
+from src.services import habit_tracker, memory_service, scheduler, user_profile
 from src.services.user_profile import read_profile
 from src.agent.tools.system import register_model_client
 from src.agent.verifiers import GUI_TOOLS, VERIFIERS, check_battery_alert_claim, look, needs_screen, screen_changed, verify_result
@@ -1008,7 +1008,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         tools = ", ".join(dict.fromkeys(o.rsplit(" ", 1)[0] for o in used))
         request = " ".join(user_message.split())[:100]
         try:
-            memory_store.get_store().add("outcome", f'"{request}" -> {tools}: {status}')
+            memory_store.get_store().add("outcome", f'"{request}" -> {tools}: {status}', "automatic")
         except Exception:
             logger.debug("outcome logging failed", exc_info=True)
 
@@ -2400,8 +2400,10 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._pending_permission.reject()
         self._state = AgentState.IDLE
 
-    def clear_history(self) -> bool:
-        """Forget every conversation. False when the archive could not be deleted (in use by another program)."""
+    def clear_history(self, everything: bool = False) -> bool:
+        """Forget every conversation and saved memory; ``everything`` also deletes the profile and habits, never the routines.
+
+        False when something could not be deleted (in use by another program)."""
         self._messages = []
         self._steps = []
         self._resume_ctx = {}
@@ -2410,8 +2412,12 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._history.clear()
         self._previous_context = ""
         self._tool_router.reset()
+        done = memory_service.clear(self._memory.path.parent / memory_service.ARCHIVE_FILENAME)
         try:
-            memory_store.get_store().clear()  # "forget everything" also drops long-term memories
-        except Exception:
-            logger.debug("memory clear failed", exc_info=True)
-        return memory_service.clear(self._memory.path.parent / memory_service.ARCHIVE_FILENAME)
+            memory_store.get_store().clear()  # long-term memories go too
+        except Exception as err:
+            logger.warning("Could not clear the saved memories: %s", type(err).__name__)
+            done = False
+        if everything:
+            done = all([done, user_profile.clear(), habit_tracker.clear()])  # a list: each one is tried
+        return done
