@@ -96,3 +96,11 @@ def map_to_screen(x: int, y: int, screen: Size) -> Size:
     image_w, image_h = image
     screen_w, screen_h = screen
     return round(x * screen_w / image_w), round(y * screen_h / image_h)
+
+
+def map_from_screen(x: int, y: int, screen: Size) -> Size:
+    """The other way round: the point to pass to ``gui_click`` for a real screen pixel."""
+    image = last_screenshot_size()
+    if not image:
+        return x, y
+    return round(x * image[0] / screen[0]), round(y * image[1] / screen[1])

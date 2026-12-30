@@ -19,7 +19,7 @@ from src.config.paths import is_network_path
 from src.services import artcraft_service
 from src.services import hud_status as hs
 
-NEW_SOURCES = ["file_read", "note_read", "clipboard_manager", "capture_and_inspect_screen", "capture_camera",
+NEW_SOURCES = ["file_read", "note_read", "clipboard_manager", "capture_and_inspect_screen", "screen_find", "capture_camera",
                "wordcraft_read", "deckcraft_read", "gridcraft_read", "pdfcraft_read", "steam_search_store"]
 UNC = [r"\\evil.example\share\a.txt", "//evil.example/share", r"\\evil.example@80\x", r"\\?\UNC\evil\s\a",
        r"\\.\pipe\x", r"\/evil\share"]
@@ -54,7 +54,7 @@ def test_content_source_makes_turn_untrusted(tmp_path, name):
 
 
 def test_read_tools_stay_taint_exempt():
-    assert {"file_read", "note_read", "steam_search_store", "wordcraft_read", "deckcraft_read",
+    assert {"file_read", "note_read", "screen_find", "steam_search_store", "wordcraft_read", "deckcraft_read",
             "gridcraft_read", "pdfcraft_read"} <= TAINT_EXEMPT_TOOLS
 
 

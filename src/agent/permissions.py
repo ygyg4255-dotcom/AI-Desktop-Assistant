@@ -117,6 +117,7 @@ class PermissionGate:
         "move_application_window",
         "youtube_play_and_summarize",
         "capture_and_inspect_screen",
+        "screen_find",
         "whatsapp_read",
         # Manual model switch, on-demand archive search, habit log: local, reversible, no side effects.
         "set_active_model", "update_user_profile",
