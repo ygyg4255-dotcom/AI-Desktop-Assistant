@@ -111,6 +111,8 @@ from src.agent.tools.desktop import (  # noqa: F401
     _with_foreground,
     find_matching_window,
     handle_clipboard_manager,
+    handle_close_desktop,
+    handle_create_desktop,
     handle_desktop_icon_position,
     handle_gui_click,
     handle_gui_hotkey,

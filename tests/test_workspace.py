@@ -1,4 +1,4 @@
-"""workspace_status, switch_desktop and the rule that window titles are untrusted and private."""
+"""workspace_status, switch_desktop, create_desktop, close_desktop and the rule that window titles are untrusted and private."""
 import json
 import logging
 import re
@@ -19,11 +19,14 @@ from PIL import Image
 import src.agent.executor as executor_mod
 import src.agent.virtual_desktops as vd
 from src.agent import tools
+from src.agent.approvals import ApprovalManager, describe_action, describe_action_ar
 from src.agent.executor import AgentExecutor
 from src.agent.local_router import match_local_intent
 from src.agent.memory import ConversationMemory
-from src.agent.permissions import PermissionGate
+from src.agent.permissions import PermissionGate, needs_approval_gui_hotkey
+from src.agent.recovery import Recovery
 from src.agent.tools.base import ToolResult
+from src.config import capabilities
 
 IDS = [bytes([n]) * 16 for n in (1, 2, 3)]
 PINNED, NO_DESKTOP = b"\x09" * 16, b"\x00" * 16
@@ -38,16 +41,35 @@ def _gone():
 # --- virtual_desktops: a fake Windows ----------------------------------------------------------------------------
 
 class FakeWindows:
-    """Three desktops. ``follows``: Windows shows the desktop of the window that gets the focus."""
+    """Three desktops. ``follows``: Windows shows the desktop of the window that gets the focus. ``obeys``: its shortcuts work."""
 
     def __init__(self):
-        self.shown, self.follows, self.move_error = 1, True, None
+        self.ids, self.shown, self.follows, self.obeys, self.move_error = list(IDS), 1, True, True, None
+        self.held, self.shortcuts, self.torn = set(), [], 0  # torn: reads that fail because Explorer is between its two writes
         self.locked, self.inputs = False, []  # locked: the focus is refused until this process sent an input
         self.where = {}  # window -> desktop id
         self.created, self.destroyed, self.focused = [], [], []
 
     def read(self):
-        return list(IDS), self.shown
+        if self.torn:
+            self.torn -= 1
+            raise vd.DesktopError("Windows does not say which virtual desktop is shown.")
+        return list(self.ids), self.shown
+
+    def keybd_event(self, key, _scan, flags, _extra):
+        if flags & 2:
+            return self.held.remove(key)
+        self.held.add(key)
+        if key in (0x5B, 0x11) or self.held != {0x5B, 0x11, key}:  # Windows and Ctrl
+            return None
+        # who would get the keys if Windows did not take them, and the desktop they are for
+        self.shortcuts.append((key, self.shown, self.focused[-1:] == [77] and not self.destroyed))
+        if self.obeys and key == ord("D"):
+            self.ids.append(bytes([len(self.ids) + 1]) * 16)
+            self.shown, self.torn = len(self.ids), 2
+        elif self.obeys and key == 0x73 and len(self.ids) > 1:
+            del self.ids[self.shown - 1]
+            self.shown, self.torn = max(1, self.shown - 1), 2
 
     def GetWindowDesktopId(self, hwnd):
         if hwnd not in self.where:
@@ -64,7 +86,7 @@ class FakeWindows:
         if self.locked and not self.inputs:
             return 0
         if self.follows:
-            self.shown = IDS.index(self.where[hwnd]) + 1
+            self.shown = self.ids.index(self.where[hwnd]) + 1
         return 1
 
 
@@ -77,8 +99,9 @@ def windows(monkeypatch):
     monkeypatch.setattr(vd, "_manager", lambda: w)
     monkeypatch.setattr(vd, "SWITCH_LIMIT", 0.05)
     monkeypatch.setattr(vd, "SETTLE", 0)
+    monkeypatch.setattr(vd, "NEW_SETTLE", 0)
     monkeypatch.setattr(ctypes, "windll", SimpleNamespace(user32=SimpleNamespace(
-        GetSystemMetrics=lambda n: 0, SetForegroundWindow=w.SetForegroundWindow, mouse_event=lambda *a: w.inputs.append(a))))
+        GetSystemMetrics=lambda n: 0, SetForegroundWindow=w.SetForegroundWindow, keybd_event=w.keybd_event, mouse_event=lambda *a: w.inputs.append(a))))
     monkeypatch.setattr(win32gui, "CreateWindowEx", lambda *a: w.created.append(a) or 77)
     monkeypatch.setattr(win32gui, "ShowWindow", lambda *a: None)
     monkeypatch.setattr(win32gui, "PumpWaitingMessages", lambda: None)
@@ -154,13 +177,50 @@ def test_the_window_is_removed_when_windows_refuses(windows, caplog):
     assert windows.destroyed == [77] and "switch failed (COMError)" in caplog.text
 
 
+def test_create_counts_the_desktops_again(windows):
+    assert vd.create() == (3, 4, 4)
+    assert windows.shortcuts == [(ord("D"), 1, True)] and not windows.held and windows.destroyed == [77]
+
+
+def test_close_goes_there_first_and_counts_again(windows):
+    assert vd.close(3) == (3, 2, 2)
+    assert windows.shortcuts == [(0x73, 3, True)] and not windows.held and windows.destroyed == [77]
+    assert windows.ids == IDS[:2]
+
+
+def test_the_shown_desktop_can_be_closed(windows):
+    assert vd.close(1) == (3, 2, 1) and windows.ids == IDS[1:]
+
+
+def test_nothing_is_closed_when_windows_does_not_go_there(windows):
+    """The keys close the desktop that is shown: pressed too early they would close the user's own."""
+    windows.follows = False
+    with pytest.raises(vd.DesktopError, match="Not closed: Windows did not switch to desktop 2"):
+        vd.close(2)
+    assert not windows.shortcuts and windows.ids == IDS and windows.destroyed == [77]
+
+
+@pytest.mark.parametrize("number, count, error", [(0, 3, "no desktop 0"), (-1, 3, "no desktop -1"), (4, 3, "no desktop 4"), (2, 1, "no desktop 2"),
+                                                  (1, 1, "Refusing to close the only desktop")])
+def test_what_cannot_be_closed_is_not_touched(windows, number, count, error):
+    windows.ids = IDS[:count]
+    with pytest.raises(vd.DesktopError, match=error):
+        vd.close(number)
+    assert not windows.shortcuts and not windows.created
+
+
+def test_a_shortcut_that_does_nothing_changes_no_count(windows):
+    windows.obeys = False
+    assert vd.create() == (3, 3, 1) and vd.close(2) == (3, 3, 2)
+
+
 def test_a_hanging_explorer_does_not_hang_ultron(monkeypatch):
     release = threading.Event()
     monkeypatch.setattr(vd, "LIMIT", 0.05)
     monkeypatch.setattr(vd, "_locate", lambda windows: release.wait(5))
     vd._locate.__name__ = "_locate"
     try:
-        with pytest.raises(vd.DesktopError, match="did not answer"):
+        with pytest.raises(vd.DesktopError, match=r"did not answer .*\(timed out\)"):  # recovery.py knows it by these words
             vd.locate([1])
     finally:
         release.set()
@@ -192,7 +252,7 @@ CLOAKED = {FAR, FAR_MIN, SUSPENDED}
 @pytest.fixture
 def desk(monkeypatch):
     import win32gui
-    d = SimpleNamespace(front=EDITOR, hidden=["tray.exe"], switched=[], now=lambda n: n)
+    d = SimpleNamespace(front=EDITOR, hidden=["tray.exe"], switched=[], now=lambda n: n, count=3, created=0, closed=[], obeys=True)
     monkeypatch.setattr(win32gui, "EnumWindows", lambda cb, a: [cb(h, a) for h in TITLES])
     monkeypatch.setattr(win32gui, "IsWindowVisible", lambda h: True)
     monkeypatch.setattr(win32gui, "GetWindowText", lambda h: TITLES.get(h, ""))
@@ -202,12 +262,22 @@ def desk(monkeypatch):
     monkeypatch.setattr(tools.desktop, "_is_background_tool_window", lambda h: False)
     monkeypatch.setattr(tools.desktop, "_app_name", lambda h: f"app{h}.exe")
     monkeypatch.setattr(tools.desktop, "_hidden_apps", lambda: d.hidden)
-    monkeypatch.setattr(vd, "locate", lambda hwnds: (1, 3, {h: WHERE[h] for h in hwnds if h in WHERE}))
+    monkeypatch.setattr(vd, "locate", lambda hwnds: (1, d.count, {h: WHERE[h] for h in hwnds if h in WHERE}))
 
     def switch(number):
         d.switched.append(number)
         return 1, d.now(number), 3
+
+    def create():
+        d.created += 1
+        return d.count, d.count + d.obeys, 4
+
+    def close(number):
+        d.closed.append(number)
+        return d.count, d.count - d.obeys, 1
     monkeypatch.setattr(vd, "switch", switch)
+    monkeypatch.setattr(vd, "create", create)
+    monkeypatch.setattr(vd, "close", close)
     return d
 
 
@@ -322,9 +392,51 @@ def test_a_switch_that_windows_did_not_do_is_a_failure(desk):
 
 
 @pytest.mark.parametrize("params", [{}, {"number": None}, {"number": "two"}, {"number": 1.5}, {"number": "nan"}, {"number": "inf"}])
-def test_switch_needs_a_whole_number(desk, params):
-    result = tools.desktop.handle_switch_desktop(params)
-    assert not result.success and "needs the number" in result.error and not desk.switched
+def test_switch_and_close_need_a_whole_number(desk, params):
+    for result in (tools.desktop.handle_switch_desktop(params), tools.desktop.handle_close_desktop(params, approved=True)):
+        assert not result.success and "needs the number" in result.error and not desk.switched and not desk.closed
+
+
+def test_create_reports_the_number_windows_counts(desk):
+    result = tools.desktop.handle_create_desktop({})
+    assert result.success and result.output == {"desktop": 4, "desktop_count": 4, "previous_count": 3, "verified": True,
+                                                "message": "Added a virtual desktop. Desktops now: 4. Desktop 4 is shown."}
+
+
+def test_an_empty_desktop_is_closed_without_a_question(desk):
+    result = tools.desktop.handle_close_desktop({"number": "2"})
+    assert result.success and desk.closed == [2]
+    assert result.output["desktop_count"] == 2 and result.output["verified"] is True and result.output["message"].startswith("Closed desktop 2.")
+
+
+@pytest.mark.parametrize("number, windows", [(1, 3), (3, 2)])  # minimized ones count
+def test_a_desktop_with_windows_asks_first(desk, number, windows):
+    result = tools.desktop.handle_close_desktop({"number": number})
+    assert result.requires_permission and not result.success and not desk.closed
+    assert f"desktop {number} (open windows on it: {windows}; they move" in result.permission_message
+    assert "SECRET-TITLE" not in result.permission_message and "Report" not in result.permission_message
+    assert tools.desktop.handle_close_desktop({"number": number}, approved=True).success and desk.closed == [number]
+
+
+@pytest.mark.parametrize("number, count, error", [(0, 3, "no desktop 0"), (4, 3, "no desktop 4"), (1, 1, "only desktop")])
+def test_the_user_is_not_asked_about_a_desktop_that_cannot_be_closed(desk, number, count, error):
+    desk.count = count
+    result = tools.desktop.handle_close_desktop({"number": number})
+    assert not result.requires_permission and error in result.error and not desk.closed
+
+
+def test_nothing_is_closed_when_the_windows_cannot_be_counted(desk, monkeypatch):
+    def fail(_):
+        raise vd.DesktopError("Windows does not say which virtual desktop is shown.")
+    monkeypatch.setattr(vd, "locate", fail)
+    result = tools.desktop.handle_close_desktop({"number": 2})
+    assert not result.success and "does not say" in result.error and not desk.closed
+
+
+def test_a_count_that_stays_the_same_is_a_failure(desk):
+    desk.obeys = False
+    for result in (tools.desktop.handle_create_desktop({}), tools.desktop.handle_close_desktop({"number": 2})):
+        assert not result.success and result.output["verified"] is False and "was 3 and is 3 now" in result.error
 
 
 def test_the_screen_capture_names_only_windows_of_the_shown_desktop(desk, monkeypatch):
@@ -372,6 +484,9 @@ def test_tiers():
         assert name in gate.SAFE_TOOLS and name in executor_mod.TAINT_EXEMPT_TOOLS
     assert "workspace_status" in executor_mod.AUDIT_TOOLS
     assert "switch_desktop" not in executor_mod.AUDIT_TOOLS  # a question about earlier work changes nothing
+    assert "create_desktop" in gate.SAFE_TOOLS and "close_desktop" in gate.CONDITIONAL_TOOLS - gate.SAFE_TOOLS
+    assert not {"create_desktop", "close_desktop"} & (executor_mod.TAINT_EXEMPT_TOOLS | executor_mod.AUDIT_TOOLS)
+    assert gate().refuses_blanket_allow("close_desktop")
 
 
 @pytest.mark.parametrize("tool, args, untrusted", [
@@ -422,9 +537,69 @@ def test_a_recipe_keeps_the_switch_and_not_the_reads(agent, desk):
     assert agent.ex._working_state.last_task() == [{"tool": "switch_desktop", "args": {"number": 3}}]
 
 
+def test_a_recipe_keeps_a_new_and_a_closed_desktop(agent, desk):
+    agent.script(_use(("create_desktop", {})), _use(("close_desktop", {"number": 2})), SAY)
+    agent.ex._process_sync("add a desktop and close the second one")
+    assert (desk.created, desk.closed) == (1, [2])
+    assert agent.ex._working_state.last_task() == [{"tool": "create_desktop", "args": {}}, {"tool": "close_desktop", "args": {"number": 2}}]
+
+
 def test_a_model_cannot_send_an_approval(agent, desk):
     result = agent.ex.registry.get("switch_desktop").run({"number": 2, "_approved": True})
     assert result.success and desk.switched == [2]
+    for forged in ({"_approved": True}, {"approved": True}):
+        assert agent.ex.registry.get("close_desktop").run({"number": 3, **forged}).requires_permission and not desk.closed
+
+
+@pytest.mark.parametrize("tool, args", [("create_desktop", {}), ("close_desktop", {"number": 2})])  # 2 is empty
+def test_after_reading_titles_adding_or_closing_a_desktop_asks(agent, desk, tool, args):
+    manager = ApprovalManager()
+    agent.ex.attach_approvals(manager)
+    agent.script(_use(("workspace_status", {})), _use((tool, args)), SAY)
+    assert agent.ex._process_sync("tidy my desktops").error == "awaiting approval"
+    assert [card["tool"] for card in manager.list_pending()] == [tool] and not desk.created and not desk.closed
+
+
+@pytest.mark.parametrize("said, warning", [("close desktop 3", "open windows on it: 2"), ("أغلق سطح المكتب 3", "وتنتقل النوافذ المفتوحة عليه")])
+def test_closing_waits_for_the_users_approval(agent, desk, caplog, said, warning):
+    manager = ApprovalManager(dispatch=lambda job: job(), pin_hash=lambda: "")
+    agent.ex.attach_approvals(manager)
+    agent.script(_use(("close_desktop", {"number": 3})), SAY)
+    with caplog.at_level(logging.DEBUG):
+        reply = agent.ex._process_sync(said).content
+        assert warning in reply and not desk.closed
+        [card] = manager.list_pending()
+        assert "windows open on it move" in card["summary"]
+        manager.resolve(card["id"], True, via="hud", expected_hash=card["args_hash"])
+    assert desk.closed == [3] and "SECRET-TITLE" not in caplog.text and "Report" not in caplog.text
+
+
+def test_the_card_warns_and_shows_a_short_number():
+    for text in (describe_action("close_desktop", {"number": 3}), describe_action_ar("close_desktop", {"number": 3})):
+        assert "3" in text and ("move to the desktop next to it" in text or "المجاور" in text)
+    assert len(describe_action("close_desktop", {"number": "9" * 500})) < 120
+
+
+def test_an_unanswered_change_asks_before_it_is_done_again():
+    recovery = Recovery(executor_mod.TAINT_EXEMPT_TOOLS)
+    late = ToolResult(False, None, "Windows did not answer the question about its virtual desktops (timed out).")
+    for tool, args in (("create_desktop", {}), ("close_desktop", {"number": 2})):
+        assert recovery.record(tool, args, late) == "unclear" and recovery.may_repeat_action(tool, args)
+    assert recovery.record("switch_desktop", {"number": 2}, late) == ""
+
+
+def test_the_keyboard_switch_covers_both(desk, monkeypatch):
+    monkeypatch.setattr(capabilities, "is_enabled", lambda c: c != "keyboard")
+    monkeypatch.setattr(capabilities, "settings_error", lambda: "")
+    registry = tools.create_default_registry()
+    for tool, args in (("create_desktop", {}), ("close_desktop", {"number": 2})):
+        assert "turned OFF" in registry.get(tool).run(args, approved=True).error
+    assert not desk.created and not desk.closed
+
+
+def test_the_shortcut_that_closes_a_desktop_cannot_skip_the_question():
+    assert needs_approval_gui_hotkey(["ctrl", "win", "f4"], "Notes", "notepad")
+    assert not needs_approval_gui_hotkey(["ctrl", "f4"], "Notes", "notepad") and not needs_approval_gui_hotkey(["alt", "f4"], "Notes", "notepad")
 
 
 def test_titles_are_in_no_log_and_no_saved_file(agent, caplog):
@@ -495,7 +670,8 @@ def test_the_prompts_name_the_tools():
     persona = Path("prompts/system_prompt.txt").read_text(encoding="utf-8")
     assert len(persona) < 6900
     for text in (persona, AgentExecutor.SYSTEM_PROMPT):
-        assert "`workspace_status`" in text and "`switch_desktop`" in text
+        for name in ("workspace_status", "switch_desktop", "create_desktop", "close_desktop"):
+            assert f"`{name}`" in text
 
 
 def test_no_titles_are_put_into_the_context(agent):

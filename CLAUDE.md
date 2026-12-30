@@ -85,11 +85,16 @@ recorded speech (STT only) to Groq Whisper.
   because that is what a click hits (an open menu is its own window); only when nothing was found there and the window is partly covered does it read
   `vision.grab_window()`, to say "behind another window". Main monitor only. The prompt sends the model to the cloud look only after it; in code, a request gets at
   most `MAX_LOOKS` (5) pictures of the screen.
-- `src/agent/virtual_desktops.py` (SAFE, taint-exempt tools `workspace_status` and `switch_desktop`, handlers in `tools/desktop.py`): the documented
+- `src/agent/virtual_desktops.py` (SAFE, taint-exempt tools `workspace_status` and `switch_desktop`, SAFE `create_desktop`, CONDITIONAL `close_desktop`; handlers in `tools/desktop.py`): the documented
   `IVirtualDesktopManager` says which desktop a window is on; the order of the desktops and the one that is shown are only in Explorer's registry key
   (`VirtualDesktopIDs`, `CurrentVirtualDesktop`), and if that cannot be read the tools say so, never a guess. No `pyvda`: the internal interfaces change with
   Windows builds. Windows shows the desktop of the window that gets the focus, so `switch()` moves a small off-screen window of its own there and focuses it.
   Windows refuses that while another app has the focus, hence one mouse move by 0 pixels and a second try. The answer is the number read back.
+  `create()` and `close()` press Windows' own Ctrl+Win+D / Ctrl+Win+F4 while that window has the focus (a key Windows does not take goes there, not to the user's
+  program) and count the desktops again. Ctrl+Win+F4 closes whichever desktop is shown: `_close()` presses it only after reading back that the right one is. Never the last one.
+  After a new desktop Explorer ignores every switch for about 0.35 s (measured), hence `NEW_SETTLE`. `close_desktop` asks when `locate()` finds windows there (their
+  number is on the chat prompt, never a title) and closes an empty desktop directly; `gui_hotkey` asks for Ctrl+Win+F4, so it is no way around that. Both tools are under
+  the Keyboard toggle and not taint-exempt: a change that timed out asks before a repeat, and recipes keep them without naming them in `is_action()`.
   On demand only, on one worker thread, 5 s at most; never put the windows into the context (every turn would become untrusted).
   `_open_windows()` is every desktop, `_visible_windows()` only the one that is shown (list/focus/close/move/find and the screen capture use it).
   Suspended apps are cloaked and on no desktop: left out. `_hidden_apps()` (tray) is a guess from the window's style and size, by program name only.
@@ -103,7 +108,7 @@ recorded speech (STT only) to Groq Whisper.
   A name that is in use is refused, never overwritten: the old recipe is deleted first.
   Never replay them in code, and never allow `recipe` in a rule or schedule (`_UNSCHEDULABLE`): it would report success and do nothing.
 - `src/agent/tools/` (was `tools.py`): `base.py` (`Tool`, `ToolResult`, `ToolCategory`, `ToolParameter`,
-  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 114 tools,
+  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 116 tools,
   `create_default_registry()`: every tool, schema and tier), and domain modules: `files.py` (file tools,
   terminal, `code_edit`), `apps.py` (app open/close, Claude Code, Steam), `system.py` (system info, battery,
   power, network/Wi-Fi, `remember`), `desktop.py` (windows, GUI automation, clipboard; every window move, resize, snap and
@@ -251,11 +256,11 @@ The rolling conversation summary is written by Claude, so `main.summarizer_for()
 queued) while any other provider is active. Call it again after every `router.configure()`.
 
 ## Prompt constraint
-`prompts/system_prompt.txt` must stay under **6900 characters** (a test enforces it; the cap covers that file only, the embedded `AgentExecutor.SYSTEM_PROMPT` is ~10,180 chars). Trim wording
+`prompts/system_prompt.txt` must stay under **6900 characters** (a test enforces it; the cap covers that file only, the embedded `AgentExecutor.SYSTEM_PROMPT` is ~10,225 chars). Trim wording
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **3691 passed, 7 skipped** (full suite in a checkout without a build, run 2026-12-30; five of the skips are the built-output checks) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **3719 passed, 7 skipped** (full suite in a checkout without a build, run 2026-12-30; five of the skips are the built-output checks) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`
@@ -265,7 +270,7 @@ before adding rules, and keep the password and compound-request rules intact (te
   not `capsys`.
 - CI (`.github/workflows/ci.yml`, Windows, Python 3.13) runs `ruff check --isolated --select E9,F63,F7,F82 .`, then
   `python -W error -m pytest -p no:cacheprovider -q`. A clean checkout has no built `.exe`, so the five built-output checks skip too:
-  3588 passed, 11 skipped on `main` (run 2026-12-30).
+  3686 passed, 12 skipped on `main` at 623a062 (run 2026-12-30).
 
 ## Codebase Knowledge Graph (Graphify)
 This project maintains a codebase knowledge graph in `graphify-out/` (`GRAPH_REPORT.md`, `graph.json`).

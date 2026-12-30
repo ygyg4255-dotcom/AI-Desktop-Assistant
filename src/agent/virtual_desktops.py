@@ -1,13 +1,14 @@
-"""Windows' virtual desktops: which one is shown, which window is on which, and going to another one.
+"""Windows' virtual desktops: which one is shown, which window is on which, going to another one, adding and closing one.
 
 Only the documented IVirtualDesktopManager, plus the two registry values where Explorer keeps the order of the desktops and
-the one it shows. On demand only: nothing runs between two questions. This module handles window handles and desktop
-numbers, never titles, so its log lines cannot contain one (S6).
+the one it shows, and Windows' own shortcuts to add and close one. On demand only: nothing runs between two questions.
+This module handles window handles and desktop numbers, never titles, so its log lines cannot contain one (S6).
 """
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from functools import lru_cache
-from typing import Any, Callable, Dict, List, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Sequence, Tuple
 
 from src.agent.screen_find import _join_mta
 from src.config.log import get_logger
@@ -16,8 +17,9 @@ logger = get_logger(__name__)
 
 _KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops"
 LIMIT = 5.0  # seconds for one question: Explorer answers in milliseconds unless it hangs
-SWITCH_LIMIT = 1.5  # seconds Windows gets to show the other desktop; it needs about 0.1
+SWITCH_LIMIT = 1.5  # seconds Windows gets to show, add or close a desktop; it needs about 0.1
 SETTLE = 0.1  # seconds after our window is gone, before the desktop is read for the answer
+NEW_SETTLE = 0.6  # the same after adding one: for about 0.35 Explorer ignores every request to go to another desktop
 
 
 class DesktopError(Exception):
@@ -78,35 +80,101 @@ def _locate(windows: Sequence[int]) -> Tuple[int, int, Dict[int, int]]:
     return shown, len(order), where
 
 
-def _switch(number: int) -> Tuple[int, int, int]:
+def _check_exists(number: int, count: int) -> None:
+    if not 1 <= number <= count:
+        raise DesktopError(f"There is no desktop {number}: Windows has {count}.")
+
+
+def check_close(number: int, count: int) -> None:
+    """Raises DesktopError. Asked before the user is, and again right before the desktop is closed."""
+    _check_exists(number, count)
+    if count == 1:
+        raise DesktopError("Refusing to close the only desktop.")
+
+
+def _wait(done: Callable[[], bool]) -> bool:
+    """Give Windows up to SWITCH_LIMIT seconds. What a call returned is no proof: ``done`` reads the desktops."""
+    import win32gui
+    end = time.monotonic() + SWITCH_LIMIT
+    while time.monotonic() < end:
+        with suppress(DesktopError):  # Explorer writes its two values one after the other: a read in between fails
+            if done():
+                return True
+        win32gui.PumpWaitingMessages()
+        time.sleep(0.01)
+    return False
+
+
+def _shows(desktop: bytes) -> bool:
+    order, shown = _read()
+    return order[shown - 1] == desktop
+
+
+@contextmanager
+def _focus_on(desktop: bytes) -> Iterator[None]:
     """Windows shows the desktop of the window that gets the focus, so a small one of our own goes there and takes it."""
     import ctypes
     import win32con
     import win32gui
     from comtypes import GUID
-    order, before = _read()
-    if not 1 <= number <= len(order):
-        raise DesktopError(f"There is no desktop {number}: Windows has {len(order)}.")
-    if number == before:
-        return before, before, len(order)
     user32 = ctypes.windll.user32
     left, top = user32.GetSystemMetrics(win32con.SM_XVIRTUALSCREEN), user32.GetSystemMetrics(win32con.SM_YVIRTUALSCREEN)
     hwnd = win32gui.CreateWindowEx(0, "Static", "Ultron", win32con.WS_OVERLAPPEDWINDOW, left - 400, top - 400, 200, 100, 0, 0, 0, None)
     try:
         win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)  # Windows moves only windows that are shown
-        _manager().MoveWindowToDesktop(hwnd, ctypes.byref(GUID.from_buffer_copy(order[number - 1])))
+        _manager().MoveWindowToDesktop(hwnd, ctypes.byref(GUID.from_buffer_copy(desktop)))
         if not user32.SetForegroundWindow(hwnd):  # refused while another program has the focus, unless the last input was ours:
             user32.mouse_event(win32con.MOUSEEVENTF_MOVE, 0, 0, 0, 0)  # so send one that moves the mouse by 0 pixels
             user32.SetForegroundWindow(hwnd)
-        # What it returned is no proof: the desktop itself is read.
-        end = time.monotonic() + SWITCH_LIMIT
-        while _read()[1] != number and time.monotonic() < end:
-            win32gui.PumpWaitingMessages()
-            time.sleep(0.01)
+        yield
     finally:
-        win32gui.DestroyWindow(hwnd)  # the focus goes to the window in front on that desktop
+        win32gui.DestroyWindow(hwnd)  # the focus goes to the window in front on the desktop that is shown
+
+
+def _press_ctrl_win(key: int) -> None:
+    import ctypes
+    import win32con
+    keys = (win32con.VK_LWIN, win32con.VK_CONTROL, key)
+    for code in keys:
+        ctypes.windll.user32.keybd_event(code, 0, 0, 0)
+    for code in reversed(keys):
+        ctypes.windll.user32.keybd_event(code, 0, win32con.KEYEVENTF_KEYUP, 0)
+
+
+def _switch(number: int) -> Tuple[int, int, int]:
+    order, before = _read()
+    _check_exists(number, len(order))
+    if number == before:
+        return before, before, len(order)
+    with _focus_on(order[number - 1]):
+        _wait(lambda: _shows(order[number - 1]))
     time.sleep(SETTLE)
     return before, _read()[1], len(order)
+
+
+def _create() -> Tuple[int, int, int]:
+    order, shown = _read()
+    with _focus_on(order[shown - 1]):  # a key Windows does not take goes to our own window, not to the user's program
+        _press_ctrl_win(ord("D"))
+        _wait(lambda: len(_read()[0]) > len(order))
+    time.sleep(NEW_SETTLE)
+    now, shown = _read()
+    return len(order), len(now), shown
+
+
+def _close(number: int) -> Tuple[int, int, int]:
+    import win32con
+    order, _ = _read()
+    check_close(number, len(order))
+    desktop = order[number - 1]
+    with _focus_on(desktop):
+        if not _wait(lambda: _shows(desktop)):  # the keys close the desktop that is shown, whichever it is
+            raise DesktopError(f"Not closed: Windows did not switch to desktop {number}.")
+        _press_ctrl_win(win32con.VK_F4)
+        _wait(lambda: desktop not in _read()[0])
+    time.sleep(SETTLE)
+    now, shown = _read()
+    return len(order), len(now), shown
 
 
 # --- for the tools --------------------------------------------------------------------------------------------
@@ -120,7 +188,8 @@ def _ask(job: Callable, *args: Any) -> Any:
     except Exception as err:  # COM, or no answer in time
         task.cancel()
         logger.warning("Virtual desktops: %s failed (%s)", job.__name__.strip("_"), type(err).__name__)
-        raise DesktopError("Windows did not answer the question about its virtual desktops.") from err
+        late = " (timed out)" if isinstance(err, TimeoutError) else ""  # it may still happen: recovery.py asks before a repeat
+        raise DesktopError(f"Windows did not answer the question about its virtual desktops{late}.") from err
 
 
 def locate(windows: Sequence[int]) -> Tuple[int, int, Dict[int, int]]:
@@ -136,3 +205,17 @@ def switch(number: int) -> Tuple[int, int, int]:
     before, now, count = _ask(_switch, number)
     logger.info("Virtual desktops: asked for %d, was %d, now %d", number, before, now)
     return before, now, count
+
+
+def create() -> Tuple[int, int, int]:
+    """(number of desktops before, number now as read back from Windows, desktop that is shown now)."""
+    before, count, shown = _ask(_create)
+    logger.info("Virtual desktops: one more asked for, %d before, %d now", before, count)
+    return before, count, shown
+
+
+def close(number: int) -> Tuple[int, int, int]:
+    """Same answer as ``create``. Windows moves the windows of a closed desktop to the one next to it."""
+    before, count, shown = _ask(_close, number)
+    logger.info("Virtual desktops: closing %d asked for, %d before, %d now", number, before, count)
+    return before, count, shown

@@ -42,6 +42,7 @@ class PermissionGate:
         "window_control",
         "workspace_status",  # a read, like screen_find
         "switch_desktop",  # takes a number only, and going back is the same call
+        "create_desktop",  # takes nothing and touches no window; not taint-exempt, because twice is not the same as once
         "web_fetch",  # SSRF rules are enforced unconditionally inside the handler
         "system_control",
         "youtube_play",
@@ -146,6 +147,7 @@ class PermissionGate:
         "start_watch",  # only notifies; watching a sensitive file asks
         "lockdown_mode",  # only disarm asks (needs_approval_lockdown); arm/status run
         "phone_control",  # only status/battery/connect/media run (needs_approval_phone); transfers and power ask
+        "close_desktop",  # asks when windows are open on it; an empty desktop is closed directly
         "power_control",  # shutdown/restart ask (needs_approval_power_control); lock/sleep/cancel run
         # PIN policy: only power, file move/delete and uninstall always ask. These run directly
         # unless the call is destructive (overwrite, sensitive/launchable target, or a terminal
@@ -526,10 +528,10 @@ def foreground_is_shell(window_title: str = "", process_name: str = None) -> boo
 
 
 def needs_approval_gui_hotkey(keys, window_title: str = "", process_name: str = None) -> bool:
-    """Win+R (Run) and Win+X (admin menu) are a command line in two keystrokes; Enter or Ctrl+V into a shell
-    submits what an earlier gui_type left there."""
+    """Win+R (Run) and Win+X (admin menu) are a command line in two keystrokes; Ctrl+Win+F4 closes a virtual desktop
+    without the question close_desktop asks; Enter or Ctrl+V into a shell submits what an earlier gui_type left there."""
     ks = {str(k).strip().lower() for k in keys or []}
-    if ks & _WIN_KEYS and ks & {"r", "x"}:
+    if ks & _WIN_KEYS and ks & {"r", "x", "f4"}:
         return True
     submits = bool(ks & {"enter", "return"}) or {"ctrl", "v"} <= ks
     return submits and foreground_is_shell(window_title, process_name)
