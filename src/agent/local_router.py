@@ -773,6 +773,11 @@ def _match_copy_text(prompt: str) -> Optional[Dict[str, Any]]:
             "confirmation": done, "render": lambda _o: done}
 
 
+# "mute the volume when chrome closes": the action is for later, so doing it now would be wrong. The LLM makes a rule.
+_LATER_RE = re.compile(r"\b(?:when(?:ever)?|once|as soon as|after|if)\b"
+                       r"|\b[وف]?(?:عندما|حينما|حين|لما|بمجرد|اول ما|اذا|بعد (?:ما|ان|انتهاء|اكتمال))\b")
+
+
 def match_local_intent(prompt: str) -> Optional[Dict[str, Any]]:
     """Legacy rule chain first, then the ROUTES table. Returns {tool_name, tool_input, confirmation[, render]}.
 
@@ -783,6 +788,8 @@ def match_local_intent(prompt: str) -> Optional[Dict[str, Any]]:
     intent = _match_copy_text(prompt)
     if intent:
         return intent
+    if _LATER_RE.search(_norm(prompt)):
+        return None
     intent = _match_legacy_intent(prompt)
     if intent:
         return intent

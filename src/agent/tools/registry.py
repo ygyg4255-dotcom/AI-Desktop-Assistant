@@ -11,6 +11,7 @@ from src.agent.tools.web import handle_browser_close_tab, handle_browser_list_ta
 from src.agent.tools.media import handle_camera_send_to_telegram, handle_camera_start, handle_camera_stop, handle_capture_and_inspect_screen, handle_capture_camera, handle_media_control, handle_play_music, handle_youtube_play, handle_youtube_play_and_summarize
 from src.agent.tools.comms import handle_create_and_send_pdf, handle_gmail_archive, handle_gmail_list_messages, handle_gmail_mark_read, handle_gmail_read_message, handle_gmail_star, handle_gmail_trash, handle_gmail_send_email, handle_send_to_telegram, handle_telegram_send_file, handle_whatsapp_read, handle_whatsapp_send, whatsapp_read
 from src.agent.tools.productivity import handle_cancel_reminder, handle_cancel_scheduled_task, handle_list_reminders, handle_list_scheduled_tasks, handle_note_list, handle_note_read, handle_note_save, handle_schedule_task, handle_set_reminder, handle_todo_add, handle_todo_complete, handle_todo_delete, handle_todo_list
+from src.agent.tools.automation import handle_create_rule, handle_delete_rule, handle_list_rules, handle_start_watch, handle_toggle_rule
 from src.agent.tools.artcraft import handle_deckcraft_create, handle_deckcraft_edit, handle_deckcraft_read, handle_gridcraft_create, handle_gridcraft_edit, handle_gridcraft_read, handle_pdfcraft_merge, handle_pdfcraft_read, handle_pdfcraft_split, handle_wordcraft_create, handle_wordcraft_edit, handle_wordcraft_read
 
 
@@ -705,6 +706,84 @@ def create_default_registry() -> ToolRegistry:
         category=ToolCategory.UTILITY,
         parameters=[ToolParameter("task_id_or_query", "string", "Task id or keyword from its title")],
         handler=handle_cancel_scheduled_task,
+        requires_permission=False,
+    ))
+
+    # Watch rules: "when X happens, do Y" (src/agent/watcher.py).
+    registry.register(Tool(
+        name="create_rule",
+        description=(
+            "Watch something in the background and run actions once it happens ('when X, do Y', 'whenever', 'عندما ... قم بـ'). "
+            "Never do the action yourself now. The user is always told on Telegram and the HUD when it fires, so add send_to_telegram "
+            "only for extra text. Call it directly, without looking at the screen first; it asks for approval itself when a step "
+            "needs it (always for shutdown, restart and sleep, which also count down 60 s and can be cancelled). Rules live until "
+            "Ultron restarts. For a plain battery alert use set_battery_alert, for a fixed time set_reminder or schedule_task."),
+        category=ToolCategory.UTILITY,
+        parameters=[
+            ToolParameter("name", "string", "Short name in the user's language"),
+            ToolParameter("trigger", "object", (
+                "{type, target, interval_sec (5 or more, default 15), idle_checks (default 3), timeout_min (default 60)}. "
+                "type: window (target = part of its title or its app), screen, process (target = program name or PID, running now), "
+                "file (target = path), battery, timer")),
+            ToolParameter("condition", "object", (
+                "{mode, value}. window/screen: visual_llm (value = what the picture must show, e.g. 'Claude Code finished and waits "
+                "for input'; use it for 'finished', 'done', 'an error appeared'), changed, or idle (stopped changing; it does not see "
+                "small spinners). window also: exited (closed). process: exited. file: match (value = keyword or regex in new "
+                "lines), changed, idle. battery: below (value = percent). timer: value = delay such as '20m'. "
+                "max_checks: pictures a visual_llm rule may send to the AI (default 10, at most 30)")),
+            ToolParameter("actions", "array", (
+                "Ordered list of {tool, args, delay_sec, require_confirm}: real tool names with their usual args, e.g. "
+                "capture_and_inspect_screen {} (screenshot to Telegram), terminal_execute {command}, window_control {action, title}, "
+                "app_open {app_name}, power_control {action} (must be last), create_rule {...} (starts another rule, at most 3 deep). "
+                "require_confirm=true asks for approval now even if the tool would not. Empty = only notify")),
+            ToolParameter("one_shot", "boolean", "true (default): fires once. false: fires every time, at most once a minute", required=False, default=True),
+        ],
+        handler=handle_create_rule,
+        requires_permission=True,  # CONDITIONAL: rule_action_gate decides per action
+    ))
+    registry.register(Tool(
+        name="start_watch",
+        description=(
+            "Watch something in the background and only notify the user, with a screenshot, when it happens: 'watch the session and "
+            "tell me when it finishes', 'راقب الجلسة وأعلمني عندما تنتهي', 'أخبرني عندما تنتهي عملية cargo'. To also do something "
+            "then, use create_rule. Call it directly, without looking at the screen first."),
+        category=ToolCategory.UTILITY,
+        parameters=[
+            ToolParameter("target_type", "string", "What to watch", enum=["window", "screen", "process", "file", "timer", "battery"]),
+            ToolParameter("condition", "string", (
+                "A mode word (changed, idle, exited), or: for window/screen what the picture must show ('Claude Code finished and "
+                "waits for input'; best for 'finished'), for file a keyword or regex, for battery the percent, for timer the delay")),
+            ToolParameter("target", "string", "Window title or app, program name or PID, or file path. Omit for the whole screen", required=False),
+            ToolParameter("interval_sec", "number", "Seconds between checks, 5 or more", required=False, default=15),
+            ToolParameter("timeout_min", "number", "Give up after this many minutes", required=False, default=60),
+            ToolParameter("idle_checks", "number", "Unchanged checks in a row before the picture counts as settled", required=False, default=3),
+            ToolParameter("send_screenshot", "boolean", "Send a screenshot with the notification", required=False, default=True),
+        ],
+        handler=handle_start_watch,
+        requires_permission=True,  # CONDITIONAL: only a sensitive file asks
+    ))
+    registry.register(Tool(
+        name="list_rules",
+        description="List the watch rules: what each waits for, how long it has run, its last check and the AI picture checks used. The only proof that one is active.",
+        category=ToolCategory.UTILITY,
+        parameters=[],
+        handler=handle_list_rules,
+        requires_permission=False,
+    ))
+    registry.register(Tool(
+        name="toggle_rule",
+        description="Switch a watch rule off (it is kept) or on again (it starts over).",
+        category=ToolCategory.UTILITY,
+        parameters=[ToolParameter("rule_id", "string", "Rule id, e.g. r1"), ToolParameter("enabled", "boolean", "true = on, false = off")],
+        handler=handle_toggle_rule,
+        requires_permission=False,
+    ))
+    registry.register(Tool(
+        name="delete_rule",
+        description="Stop and delete a watch rule, also during its shutdown countdown.",
+        category=ToolCategory.UTILITY,
+        parameters=[ToolParameter("rule_id", "string", "Rule id, e.g. r1, or 'all'")],
+        handler=handle_delete_rule,
         requires_permission=False,
     ))
 

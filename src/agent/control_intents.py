@@ -1,12 +1,13 @@
-"""Spoken/typed control commands: shut down, mute/resume the mic, forget memory.
+"""Spoken/typed control commands: shut down, mute/resume the mic, forget memory, cancel a watch rule.
 
 Matching is deliberately strict: the WHOLE utterance must be one of the known
 phrases (after dropping filler such as "please" and an "Ultron" address). A longer
 sentence that merely contains a phrase never triggers a control action, so noise
 transcripts and normal requests cannot shut Ultron down by accident.
 """
+import re
 import string
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 from src.config import capabilities
 from src.config.log import get_logger
@@ -20,6 +21,7 @@ CLEAR_MEMORY = "clear_memory"
 CAMERA_START = "camera_start"
 CAMERA_STOP = "camera_stop"
 REVOKE_TRUST = "revoke_trust"
+CANCEL_RULE = "cancel_rule"
 
 _LEADING_FILLER = {"hey", "ok", "okay", "please", "يا", "من", "فضلك"}
 _TRAILING_FILLER = {"please", "now", "فضلك"}
@@ -85,8 +87,18 @@ _LEADING = {" ".join(_normalize(f)) for f in _LEADING_FILLER}
 _TRAILING = {" ".join(_normalize(f)) for f in _TRAILING_FILLER}
 
 
-def match_control_intent(text: str) -> Optional[str]:
-    """Return SHUTDOWN / MUTE / UNMUTE / CLEAR_MEMORY / CAMERA_START / CAMERA_STOP, or None for anything else."""
+# "cancel r1": no model involved, so it also stops a shutdown countdown while the AI service is slow or offline.
+_CANCEL_RULE_RE = re.compile(r"(?:cancel|stop|الغ|الغي|الغاء|اوقف)(?: (?:the )?(?:rule|القاعده|قاعده))? r(\d{1,6})")
+
+
+def cancel_rule_id(text: str) -> Optional[str]:
+    """The rule id of a whole-utterance "cancel r1", else None."""
+    m = _CANCEL_RULE_RE.fullmatch(_phrase(text)[0])
+    return f"r{int(m[1])}" if m else None
+
+
+def _phrase(text: str) -> Tuple[str, bool]:
+    """(the utterance without filler and Ultron's name, whether it was addressed to Ultron)."""
     tokens = _normalize(text)
     while tokens and tokens[0] in _LEADING:
         tokens = tokens[1:]
@@ -97,9 +109,16 @@ def match_control_intent(text: str) -> Optional[str]:
         tokens = tokens[:-1]
     if tokens and tokens[-1] in _NAME_TOKENS:
         addressed, tokens = True, tokens[:-1]
-    phrase = " ".join(tokens)
+    return " ".join(tokens), addressed
+
+
+def match_control_intent(text: str) -> Optional[str]:
+    """Return SHUTDOWN / MUTE / UNMUTE / CLEAR_MEMORY / CAMERA_START / CAMERA_STOP / CANCEL_RULE, or None for anything else."""
+    phrase, addressed = _phrase(text)
     if not phrase:
         return None
+    if cancel_rule_id(text):
+        return CANCEL_RULE
     for action, phrases in _NORMALIZED.items():
         if phrase in phrases:
             return action
@@ -121,8 +140,11 @@ class ControlHandler:
                  pause_listening: Callable[[], None], resume_listening: Callable[[], None],
                  start_camera: Optional[Callable[[], bool]] = None,
                  stop_camera: Optional[Callable[[], None]] = None,
-                 revoke_trust: Optional[Callable[[], None]] = None):
+                 revoke_trust: Optional[Callable[[], None]] = None,
+                 cancel_rule: Optional[Callable[[str], Optional[str]]] = None):
+        """``cancel_rule``: EventWatcher.cancel (None: no such rule, "": cancelled, else the error)."""
         self._revoke_trust = revoke_trust
+        self._cancel_rule = cancel_rule
         self._start_camera = start_camera
         self._stop_camera = stop_camera
         self._clear_memory = clear_memory
@@ -150,6 +172,15 @@ class ControlHandler:
             self.muted = False
             self._resume()
             return "عدت للاستماع." if ar else "Listening again."
+        if action == CANCEL_RULE:
+            rule_id = cancel_rule_id(text)
+            error = self._cancel_rule(rule_id) if self._cancel_rule is not None else None
+            if error is None:
+                return f"لا توجد قاعدة نشطة باسم {rule_id}." if ar else f"There is no active rule {rule_id}."
+            if error:
+                return (f"لم أتمكن من إلغاء إيقاف التشغيل: {error}. أعد المحاولة، أو نفّذ shutdown /a على الجهاز." if ar else
+                        f"I could not cancel the shutdown: {error}. Try again, or run shutdown /a on the PC.")
+            return f"تم إلغاء {rule_id}." if ar else f"Cancelled {rule_id}."
         if action == REVOKE_TRUST:
             if self._revoke_trust is not None:
                 self._revoke_trust()
