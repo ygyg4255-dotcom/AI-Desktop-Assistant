@@ -73,10 +73,12 @@ from src.services.telegram_service import (
     owner_config_error,
     sweep_ephemeral_messages,
     TypingIndicator,
+    send_telegram_message,
     send_telegram_message_async,
 )
 from src.services.camera_service import get_camera_service
-from src.agent.tools import run_scheduled_action
+from src.agent.tools import run_rule_action, run_scheduled_action
+from src.agent.watcher import get_watcher
 from src.services.reminder_service import format_reminder_speech, get_reminder_service
 from src.services.scheduler import get_scheduler
 from src.services.alarm_chime import play_alarm_chime
@@ -259,6 +261,14 @@ def make_reminder_handler(tts, notify_telegram=send_telegram_message_async,
     return _fire
 
 
+def notify_rule(text: str, private: str = "") -> None:
+    """A watch rule's notice. Telegram is sent before this returns, so a shutdown warning goes out before its countdown starts.
+
+    ``private`` (what the AI saw on the screen) goes to the owner's chat only: the HUD feed is stored in status.json."""
+    push_hud_toast(f"👁 {text}")
+    send_telegram_message(f"👁 {text}\n{private}".strip())
+
+
 def main() -> None:
     """Coordinate and supervise all Ultron subsystems concurrently."""
     log_path = setup_logging()
@@ -335,6 +345,11 @@ def main() -> None:
     battery_monitor.notify = lambda text: (push_hud_toast(text), send_telegram_message_async(text))
     battery_monitor.start()  # resumes the alerts saved before a restart
 
+    watcher = get_watcher()  # starts no thread until a rule is created
+    watcher.notify = notify_rule
+    watcher.run_action = lambda name, args, approved: run_rule_action(executor.registry, name, args, approved)
+    watcher.ask_model = router.make_tool_request
+
     lockdown = get_lockdown_service()
     lockdown.speak = tts_manager.speak
 
@@ -371,6 +386,7 @@ def main() -> None:
         start_camera=camera_service.start,
         stop_camera=camera_service.stop,
         revoke_trust=lambda: executor.approvals and executor.approvals.revoke_trust(),
+        cancel_rule=watcher.cancel,
     )
 
     if settings.camera_autostart:
@@ -685,6 +701,7 @@ def main() -> None:
     except Exception as err:
         logger.warning("Executor/approvals did not stop cleanly: %s", err)
     battery_monitor.stop()
+    watcher.stop()
     lockdown.disarm()
     try:
         scheduler.stop()

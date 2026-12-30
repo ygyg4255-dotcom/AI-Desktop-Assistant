@@ -14,6 +14,19 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
   "forget the last session" keep the profile and habits, as before.
 - It no longer says "Done" when the saved memories could not be cleared.
 
+### Added (2026-12-28: watch rules)
+- "When X happens, do Y": Ultron can watch a window, the screen, a program, a file, the battery or a timer in the background and then notify
+  you, or run a list of actions. New tools: `create_rule`, `start_watch` (only notifies), `list_rules`, `toggle_rule`, `delete_rule`.
+  "راقب الجلسة وأعلمني عندما تنتهي", "watch VS Code and shut down the PC when Claude Code finishes".
+- Checks are local and free. The AI looks at one picture only when the condition is a sentence and the screen has changed and settled again: at
+  most once a minute and 10 times per rule. Pictures stay in memory. A window is also seen while others cover it, not while it is minimized.
+- Anything that needs approval is approved when the rule is created, on one card that lists every step, and cannot change afterwards.
+  Shutdown, restart and sleep always ask, warn on Telegram first and then count down 60 seconds. "cancel r1" stops them without the AI service.
+- At most 5 active rules. They are kept in memory only: a restart forgets them. Reaching the time limit never runs an action.
+
+### Fixed (2026-12-28: "when ..." requests)
+- "Mute the volume when chrome closes" muted it at once, and "minimize chrome when ..." minimized it. Such requests now go to the model.
+
 ### Added (2026-12-27: window control)
 - `window_control` can read a window's position and size, move or resize it to exact pixels, and put it back where it was before Ultron
   changed it. "صغرها قليلا" had no tool before, so Ultron offered to drag the window with the mouse.

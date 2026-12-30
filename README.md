@@ -43,7 +43,7 @@ The HUD, the tools, the saved memory and the wake-word speech recognition run on
 | Web | SSRF-safe fetch, `web_search`, `research` (a short summary with its sources), browser tab control, YouTube |
 | Communication | Telegram, Gmail (read, archive, star, send with approval), WhatsApp |
 | System | system info, battery alerts, AI usage and cost summary, Wi-Fi vault, shutdown/restart (always asks) |
-| Productivity | reminders, scheduler, to-dos, notes, PDF creation |
+| Productivity | reminders, scheduler, watch rules ("when X happens, do Y"), to-dos, notes, PDF creation |
 | Integrations | Artcraft apps (DeckCraft, WordCraft, GridCraft, PdfCraft), Steam (never checks out) |
 
 ---

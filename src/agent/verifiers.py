@@ -234,7 +234,8 @@ _NO_CLAIM = re.compile(  # denied, cancelled, or only offered
     r"|تريد|ترغب|اذا (?:اردت|رغبت|احببت)|اخبرني|يمكنني|\bاستطيع")
 _PERCENT = re.compile(r"(\d{1,3})\s*(?:%|٪|percent|بالم)", re.IGNORECASE)
 # These also promise a notice: after one of them only a sentence that names a battery alert is checked.
-_OTHER_NOTICES = {"set_reminder", "list_reminders", "schedule_task", "list_scheduled_tasks", "lockdown_mode"}
+_OTHER_NOTICES = {"set_reminder", "list_reminders", "schedule_task", "list_scheduled_tasks", "lockdown_mode",
+                  "create_rule", "start_watch", "list_rules"}
 
 
 def check_battery_alert_claim(reply: str, user_message: str, earlier: str, tools_used: Iterable[str]) -> Tuple[str, str]:

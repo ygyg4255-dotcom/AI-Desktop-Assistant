@@ -20,8 +20,8 @@ def wrap_untrusted(text: str) -> str:
 
 
 def tool_result_prompt(tool_name: str, result_repr: str, success: bool, failures: int = 0,
-                       untrusted: bool = False) -> str:
-    """User-side message handing a tool's real result back to the model."""
+                       untrusted: bool = False, kind: str = "") -> str:
+    """User-side message handing a tool's real result back to the model. ``kind``: see ``Recovery.record``."""
     if untrusted:
         result_repr = wrap_untrusted(result_repr)
     head = f"Tool '{tool_name}' execution result:{NL}{result_repr}{NL}{NL}"
@@ -33,7 +33,14 @@ def tool_result_prompt(tool_name: str, result_repr: str, success: bool, failures
             "do not claim any action that is not in it. "
             "Never output raw JSON, '[Tool Result]' or 'Using tool:' blocks."
         )
-    if failures < MAX_TOOL_FAILURES:
+    if kind == "unclear":
+        return head + (
+            "This tool call FAILED, but the action may already have happened. Check it with a read-only tool if one can tell; "
+            "otherwise tell the user briefly, in their language, that it is not confirmed. Calling the tool again asks the user first. "
+            "Do NOT say or imply the action was completed. "
+            "Never output raw JSON, '[Tool Result]' or 'Using tool:' blocks."
+        )
+    if failures < MAX_TOOL_FAILURES and kind != "refused":
         return head + (
             "This tool call FAILED. If a clearly different approach could work (other arguments or another tool), "
             "try ONE now; otherwise tell the user briefly, in their language, that it did not work and why. "
@@ -41,7 +48,8 @@ def tool_result_prompt(tool_name: str, result_repr: str, success: bool, failures
             "Never output raw JSON, '[Tool Result]' or 'Using tool:' blocks."
         )
     return head + (
-        "This tool call FAILED. Tell the user briefly, in their language, that it did not work and why. "
+        "This tool call FAILED. Do not try it again or look for a way around it. If other steps of the request are left, go on "
+        "with them; then tell the user briefly, in their language, that it did not work and why. "
         "Do NOT say or imply the action was completed. "
         "Never output raw JSON, '[Tool Result]' or 'Using tool:' blocks."
     )

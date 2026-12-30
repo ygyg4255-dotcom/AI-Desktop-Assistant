@@ -115,6 +115,7 @@ from src.agent.tools.desktop import (  # noqa: F401
     handle_gui_scroll,
     handle_gui_type,
     handle_move_application_window,
+    handle_screen_find,
     handle_window_close,
     handle_window_control,
 )
@@ -203,6 +204,16 @@ from src.agent.tools.productivity import (  # noqa: F401
     handle_todo_delete,
     handle_todo_list,
     run_scheduled_action,
+)
+from src.agent.tools.automation import (  # noqa: F401
+    build_rule,
+    handle_create_rule,
+    handle_delete_rule,
+    handle_list_rules,
+    handle_start_watch,
+    handle_toggle_rule,
+    rule_action_gate,
+    run_rule_action,
 )
 from src.agent.tools.artcraft import (  # noqa: F401
     _artcraft_call,

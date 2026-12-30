@@ -604,8 +604,9 @@ class TelegramApprovalBridge:
     @staticmethod
     def request_text(req) -> str:
         # Plain-language summary only: raw args / code stay in the HUD's technical details.
-        from src.agent.approvals import describe_action_ar  # lazy: agent imports this module
-        action = redact_secrets(describe_action_ar(req.tool_name, req.args, req.summary))[:300]
+        from src.agent.approvals import CARD_LIMIT, describe_action_ar  # lazy: agent imports this module
+        action = redact_secrets(describe_action_ar(req.tool_name, req.args, req.summary))[
+            :CARD_LIMIT if req.tool_name == "create_rule" else 300]
         secs = int(req.expires_at - req.created_at)
         return f"مطلوب موافقتك\nالإجراء: {action}\nصالح لمدة {secs} ثانية."
 
@@ -683,6 +684,9 @@ class TelegramApprovalBridge:
                 self._say("لا يوجد طلب موافقة قيد الانتظار.")
                 return True
         if not pending or not self._manager.pin_required:
+            return False
+        from src.agent.control_intents import cancel_rule_id  # lazy: agent imports this module
+        if cancel_rule_id(text):  # "cancel r1" during a shutdown countdown is not a wrong PIN for another request
             return False
         rid = pending[-1]
         if msg_id is not None:

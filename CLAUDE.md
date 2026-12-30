@@ -63,8 +63,18 @@ recorded speech (STT only) to Groq Whisper.
   all file tools; `system.py` has `power_control` (shutdown/restart gated via `needs_approval_power_control`).
   `executor.py` runs compound requests to completion (local-intent bypass disabled for them) and
   resumes the remaining steps after an approval (always after `terminal_execute`: its output goes back to the model; resume-completion callback wired in `main.py`).
+- `src/agent/watcher.py`: watch rules ("when X, do Y"), RAM only, one daemon thread per active rule and none otherwise. `step()` is one tick: a local check
+  (window/screen as a 160x90 gray thumbnail against the last *different* one, `CHANGED_RATIO`; process, file tail, battery, timer), and for `visual_llm` one
+  picture to the active model (`router.make_tool_request`) after a change has settled for `idle_checks` ticks, then a 60 s cooldown, at most `max_checks`.
+  An unreadable or one-color picture is neither a change nor quiet. `vision.grab_window()` uses `PrintWindow(…, 2)`: `ImageGrab.grab(window=)` returns black for
+  VS Code and browsers. `_Stopped` ends a rule and runs nothing, as does the time limit. The model's reason and a failed action's error text go to `notify(text, private)` as `private`: Telegram only,
+  never the log, the HUD or `list_rules`. Screenshots go out from memory (`_send_picture`), not through the tool, which writes a temporary file and
+  changes the click scaling of a running turn. `tools/automation.py` holds `build_rule()` (validation, frozen args, chain and step limits), `rule_action_gate()`
+  (on top of `_schedule_gate`), the runner and the handlers; `approvals.describe_rule()` is the card and must name every step (`CARD_LIMIT`).
+  Shutdown/restart use Windows' `/t`, sleep waits in the rule's thread; `EventWatcher.cancel` is also `cancel r1` in `control_intents.py` (no model) and is not taken
+  for a PIN. `local_router._LATER_RE` keeps "when/if/after ..." requests away from the instant shortcuts.
 - `src/agent/tools/` (was `tools.py`): `base.py` (`Tool`, `ToolResult`, `ToolCategory`, `ToolParameter`,
-  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 105 tools,
+  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 110 tools,
   `create_default_registry()`: every tool, schema and tier), and domain modules: `files.py` (file tools,
   terminal, `code_edit`), `apps.py` (app open/close, Claude Code, Steam), `system.py` (system info, battery,
   power, network/Wi-Fi, `remember`), `desktop.py` (windows, GUI automation, clipboard; every window move, resize, snap and
@@ -76,7 +86,7 @@ recorded speech (STT only) to Groq Whisper.
   actually fetched, raw page text never leaves the tool, a bad or missing reply returns the sources only, and the
   result taints the turn like `web_search`. **It always calls Anthropic** (`AIClient`, `AI_FAST_MODEL`, the
   Anthropic key), even when `ModelRouter` has switched chat to another provider), `media.py` (YouTube, media keys, screen capture, camera), `comms.py`
-  (Telegram, Gmail, WhatsApp; Gmail inbox tools `gmail_archive`/`gmail_mark_read`/`gmail_star` are SAFE but not taint-exempt, `gmail_trash` is DANGEROUS, no permanent delete and no mute: the API has none; OAuth scope `gmail.modify`), `productivity.py` (reminders, scheduler, to-dos, notes), `artcraft.py`.
+  (Telegram, Gmail, WhatsApp; Gmail inbox tools `gmail_archive`/`gmail_mark_read`/`gmail_star` are SAFE but not taint-exempt, `gmail_trash` is DANGEROUS, no permanent delete and no mute: the API has none; OAuth scope `gmail.modify`), `productivity.py` (reminders, scheduler, to-dos, notes), `automation.py` (watch rules), `artcraft.py`.
   `__init__.py` re-exports every name, so `from src.agent.tools import X` still works, but it refuses
   assignment: **tests must patch the submodule that uses a name** (`monkeypatch.setattr(tools.system,
   "_run_system_command", ...)`). A patch on the package would silently miss and run the real command.
@@ -216,7 +226,7 @@ queued) while any other provider is active. Call it again after every `router.co
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **3233 passed, 7 skipped** (full suite in a checkout without a build, run 2026-12-27; five of the skips are the built-output checks) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **3345 passed, 7 skipped** (full suite in a checkout without a build, run 2026-12-28; five of the skips are the built-output checks) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

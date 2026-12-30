@@ -25,6 +25,7 @@ PACKS: Dict[str, tuple] = {
                      "steam_open_store_page", "steam_add_to_cart", "play_music",
                      "youtube_play", "youtube_play_and_summarize"),
     "dev_coding": ("claude_code_run", "code_edit", "terminal_execute"),
+    "automation": ("create_rule", "start_watch", "list_rules", "toggle_rule", "delete_rule"),
 }
 
 _KEYWORDS = {
@@ -33,6 +34,9 @@ _KEYWORDS = {
     "office_docs": r"\b(word|excel|powerpoint|pdf|docx|xlsx|pptx|spreadsheet|slides?)\b|(?<![مت])ورد\b|اكسل|إكسل|بوربوينت",
     "gaming_media": r"\b(steam|spotify|youtube|game|games)\b|لعبة|ألعاب|العاب|ستيم|مكتبة(?!\s+\w)|سبوتيفاي|يوتيوب",
     "dev_coding": r"\b(code|coding|terminal|script|refactor|git)\b|كود|ترمنال|ترمينال|برمجة",
+    "automation": r"\b(watch(?!ing)(?!.*\b(?:video|movie|film|episode|youtube)s?\b)|monitor|keep an eye|whenever|rules?|automat\w+|r\d{1,3}"
+                  r"|(?:when|once|as soon as|after)\b.{0,80}\b(?:finish|end|exit|clos|stop|complet|done|drop|reach|below|appear|chang|crash|fail"
+                  r"|quit)\w*)\b|راقب|مراقبة|عندما|حينما|بمجرد|[أا]ول ما|قاعدة|قواعد",
 }
 _KEYWORD_RES = {k: re.compile(v, re.IGNORECASE) for k, v in _KEYWORDS.items()}
 

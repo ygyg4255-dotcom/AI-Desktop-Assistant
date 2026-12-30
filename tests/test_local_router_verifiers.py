@@ -214,7 +214,7 @@ def test_verifier_failure_flips_result_and_counts(tmp_path, monkeypatch):
                               handler=lambda p: ToolResult(True, {"path": p["path"]}), requires_permission=False))
     res = ex._execute_tool("file_write", {"path": str(tmp_path / "ghost.txt")})
     assert not res.success and "Verification failed" in res.error
-    assert ex._tool_failures == {"file_write": 1}
+    assert ex._turn_outcomes == [("file_write", False)]
 
 
 def test_transient_error_retried_once_for_read_only_tool(tmp_path, monkeypatch):
