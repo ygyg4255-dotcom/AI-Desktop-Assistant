@@ -437,13 +437,18 @@ def handle_workspace_status(params: Dict[str, Any]) -> ToolResult:
     })
 
 
-def handle_switch_desktop(params: Dict[str, Any]) -> ToolResult:
-    """Show another virtual desktop; the answer is the number read back from Windows, never the one asked for."""
+def _desktop_number(params: Dict[str, Any]) -> Optional[int]:
     try:
         number = int(float(params.get("number")))
-        if number != float(params["number"]):
-            raise ValueError
+        return number if number == float(params["number"]) else None
     except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def handle_switch_desktop(params: Dict[str, Any]) -> ToolResult:
+    """Show another virtual desktop; the answer is the number read back from Windows, never the one asked for."""
+    number = _desktop_number(params)
+    if number is None:
         return ToolResult(success=False, output=None, error="switch_desktop needs the number of the desktop, for example 2.")
     try:
         before, now, count = virtual_desktops.switch(number)
@@ -454,6 +459,42 @@ def handle_switch_desktop(params: Dict[str, Any]) -> ToolResult:
         return ToolResult(success=False, output=out, error=f"Not done: Windows did not switch, desktop {now} of {count} is still shown.")
     out["message"] = f"Desktop {now} of {count} is shown now (it was {before})." if now != before else f"Desktop {now} is already shown."
     return ToolResult(success=True, output=out)
+
+
+def _desktops_changed(before: int, count: int, shown: int, done: bool, message: str) -> ToolResult:
+    out = {"desktop": shown, "desktop_count": count, "previous_count": before, "verified": done}
+    if not done:
+        return ToolResult(success=False, output=out, error=f"Not done: the number of desktops was {before} and is {count} now.")
+    out["message"] = f"{message} Desktops now: {count}. Desktop {shown} is shown."
+    return ToolResult(success=True, output=out)
+
+
+def handle_create_desktop(params: Dict[str, Any]) -> ToolResult:
+    """Add a virtual desktop. Done only when Windows counts one more."""
+    try:
+        before, count, shown = virtual_desktops.create()
+    except virtual_desktops.DesktopError as err:
+        return ToolResult(success=False, output=None, error=str(err))
+    return _desktops_changed(before, count, shown, count > before, "Added a virtual desktop.")
+
+
+def handle_close_desktop(params: Dict[str, Any], approved: bool = False) -> ToolResult:
+    """Close a virtual desktop; asks first when windows are open on it. Done only when Windows counts one less."""
+    number = _desktop_number(params)
+    if number is None:
+        return ToolResult(success=False, output=None, error="close_desktop needs the number of the desktop, for example 2.")
+    try:
+        if not approved:
+            _, count, where = virtual_desktops.locate([hwnd for hwnd, _ in _open_windows()])
+            virtual_desktops.check_close(number, count)  # never ask about a desktop that cannot be closed
+            windows = list(where.values()).count(number)
+            if windows:
+                return ToolResult(success=False, output=None, requires_permission=True, permission_message=(
+                    f"Close virtual desktop {number} (open windows on it: {windows}; they move to the desktop next to it)"))
+        before, count, shown = virtual_desktops.close(number)
+    except virtual_desktops.DesktopError as err:
+        return ToolResult(success=False, output=None, error=str(err))
+    return _desktops_changed(before, count, shown, count < before, f"Closed desktop {number}.")
 
 
 def _window_pid(hwnd: int) -> int:
@@ -910,7 +951,7 @@ def handle_gui_hotkey(params: Dict[str, Any], approved: bool = False) -> ToolRes
 
     if not approved and needs_approval_gui_hotkey(keys, _foreground_window_title()):
         return ToolResult(success=False, output=None, requires_permission=True, is_dangerous=True,
-                          permission_message=f"Press {'+'.join(keys)} (opens the Run box or admin menu, or submits a shell line)")
+                          permission_message=f"Press {'+'.join(keys)} (opens the Run box or admin menu, closes a virtual desktop, or submits a shell line)")
 
     def _do(pg):
         pg.hotkey(*keys)

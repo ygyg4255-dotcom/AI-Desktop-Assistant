@@ -19,6 +19,7 @@ TOOL_CAPABILITY: Dict[str, Tuple[str, ...]] = {
                      *(f"{k}craft_{v}" for k in ("deck", "grid", "word") for v in ("create", "edit", "read")),
                      "pdfcraft_merge", "pdfcraft_read", "pdfcraft_split"), ("files",)),
     **dict.fromkeys(("gui_click", "gui_type", "gui_hotkey", "gui_scroll", "clipboard_manager",
+                     "create_desktop", "close_desktop",  # they press a Windows shortcut
                      "whatsapp_send"), ("keyboard",)),
 }
 _LABEL = {"camera": "Camera", "microphone": "Microphone", "files": "Files", "keyboard": "Keyboard & Input"}

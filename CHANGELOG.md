@@ -4,6 +4,15 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Added (2026-12-30: add and close virtual desktops)
+- New tool `create_desktop`: adds a virtual desktop with Windows' own shortcut and reports the number of desktops Windows counts afterwards.
+- New tool `close_desktop`: closes a desktop by its number. It asks first when windows are open on it (they stay open and move to the desktop next to it),
+  and refuses the last desktop and a number that does not exist. Nothing is closed unless Windows really shows that desktop.
+- Both are off when Keyboard access is off in the settings.
+
+### Changed (2026-12-30: add and close virtual desktops)
+- `gui_hotkey` asks before Ctrl+Win+F4, because it closes the desktop that is shown.
+
 ### Added (2026-12-30: virtual desktops)
 - New tool `workspace_status`: the current virtual desktop and how many there are, the active window, the open and minimized windows of every desktop, and
   apps hidden in the tray. It is read from Windows only when asked, without a picture. Titles are redacted, never logged, and count as untrusted.
