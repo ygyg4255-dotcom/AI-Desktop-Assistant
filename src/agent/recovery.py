@@ -70,7 +70,7 @@ class Recovery:
 
     def is_action(self, tool: str, args: Dict[str, Any]) -> bool:
         """It changed something, so it belongs in a recipe: not a read, and not the use of a recipe."""
-        return tool in ("app_close", "window_close") or not (tool in _LOOKUPS or self._is_harmless(tool, args))
+        return tool in ("app_close", "window_close", "switch_desktop") or not (tool in _LOOKUPS or self._is_harmless(tool, args))
 
     def _is_harmless(self, tool: str, args: Dict[str, Any]) -> bool:
         args = args or {}

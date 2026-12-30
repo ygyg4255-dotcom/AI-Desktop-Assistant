@@ -4,9 +4,24 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Added (2026-12-30: virtual desktops)
+- New tool `workspace_status`: the current virtual desktop and how many there are, the active window, the open and minimized windows of every desktop, and
+  apps hidden in the tray. It is read from Windows only when asked, without a picture. Titles are redacted, never logged, and count as untrusted.
+- New tool `switch_desktop`: goes to a desktop by its number and reports the one Windows really shows afterwards. "Switch to desktop 2" /
+  "انتقل الى سطح المكتب 2" works at once, without the AI. A recipe keeps this step.
+
+### Changed (2026-12-30: window titles)
+- The window list of `window_control` counts as untrusted, because a web page chooses its own title: an action after it in the same request asks first.
+  Naming a window directly ("minimize Notepad") does not.
+
+### Fixed (2026-12-30: screen capture)
+- `capture_and_inspect_screen` listed windows of other virtual desktops and suspended apps as open on the screen.
+- After an approved screenshot, the title of the window in front was kept in the saved conversation history.
+
 ### Added (2026-12-30: recipes)
 - "Save that as X" / "احفظ ذلك باسم X" keeps the exact steps that worked in the last task (`recipes.json`), and "run my recipe X" does them again. Saving
-  always asks, with every step on the card. A card too long for Telegram, or with a command in it, can only be approved in the HUD.
+  always asks, with every step on the card. A card too long for Telegram, or with a command in it, can only be approved in the HUD. A name that is in use is refused:
+  delete the old recipe first.
 - Running a recipe never bypasses a permission: Ultron makes every call again and each one passes the usual checks. Steps with a secret and mouse clicks
   or scrolling are refused. A recipe cannot be the action of a watch rule or a scheduled task.
 - The Memories window has a Recipes tab: see the steps, delete a recipe. "Forget everything" keeps recipes and routines.

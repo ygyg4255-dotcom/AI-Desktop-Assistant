@@ -40,6 +40,8 @@ class PermissionGate:
         "app_close",
         "window_close",
         "window_control",
+        "workspace_status",  # a read, like screen_find
+        "switch_desktop",  # takes a number only, and going back is the same call
         "web_fetch",  # SSRF rules are enforced unconditionally inside the handler
         "system_control",
         "youtube_play",

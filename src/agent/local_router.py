@@ -606,6 +606,15 @@ def _is_known_app(name: str) -> bool:
     return n in _KNOWN_APPS or n in APP_NAME_ALIASES or n in APP_URI_MAP or bool(shutil.which(n))
 
 
+def _r_desktop(m, ar):
+    def render(o):
+        n = o["desktop"]
+        if ar:
+            return f"✅ انتقلت إلى سطح المكتب {n}." if o["changed"] else f"أنت على سطح المكتب {n} بالفعل."
+        return f"✅ Switched to desktop {n}." if o["changed"] else f"You are already on desktop {n}."
+    return {"tool_name": "switch_desktop", "tool_input": {"number": int(_g(m, "n"))}, "confirmation": "", "render": render}
+
+
 def _r_app(tool: str, ok_en: str, ok_ar: str):
     def build(m, ar):
         app = _app_name(_g(m, "app") or "")
@@ -739,6 +748,9 @@ ROUTES = [
     (rf"^{_LEAD}(?:my |the |all )?(?:pending |upcoming )?reminders$|^{_AR_LEAD}(?:تذكيراتي|التذكيرات)$", _r_listing("list_reminders", "reminders", "No pending reminders.", "لا توجد تذكيرات.", lambda i: f"- {i.get('message', '')} ({i.get('due', '')})")),
     (rf"^(?:find|search for|search|look for|locate) (?:my |the |a )?files? (?:named |called |with )?(?P<q>[^\s].*?)(?: (?:in|on|under) (?:my |the )?(?P<d>{_DIR_RE}))?$|^(?:ابحث عن|دور على|جد) (?:ال)?ملف(?:ات)? (?P<q2>[^\s].*?)(?: (?:في|على) (?P<d2>{_DIR_RE}))?$", _r_file_search),
     (rf"^(?:(?:list|show|ls|open) (?:me )?(?:the )?(?:files |folders |contents |items )?(?:in |on |of )?|what(?:'s| is| are) (?:the )?(?:files )?(?:in|on) )(?:my |the )?(?P<d>{_DIR_RE})(?: folder| directory)?$|^(?:(?:اعرض|اظهر|وريني|اسرد) (?:لي )?(?:ملفات |محتويات |محتوي )|(?:ماذا|شو|ايش) (?:يوجد )?(?:في|على) )(?P<d2>{_DIR_RE})$", _r_file_list),
+    # Not "move to desktop 2" / "انقل الى ...": that may be about a window or a file.
+    (r"^(?:(?:switch|go|change|jump) (?:me )?(?:over )?to|switch|show|open) (?:the )?(?:virtual )?desktop (?:number |no\.? ?|#)?(?P<n>\d{1,2})$"
+     r"|^(?:انتقل|انقلني|اذهب|روح|حول|بدل|غير|افتح) (?:(?:الي|علي) )?ل?سطح المكتب (?:الافتراضي )?(?:رقم )?(?P<n2>\d{1,2})$", _r_desktop),
     (r"^what do you (?:remember|know) about (?P<q>.+)$|^ماذا تتذكر عن (?P<q2>.+)$", _r_recall),
     (r"^forget (?:about |that )?(?P<q>.+)$|^(?:انس|انسي) (?:ما يخص |عن )?(?P<q2>.+)$", _r_forget_topic),
     (_CLOSE_EN + r"|^(?:اغلق|سكر|اقفل) (?:تطبيق |برنامج )?(?P<app2>.+)$", _r_app("app_close", "Closing {app}.", "جاري إغلاق {app}.")),

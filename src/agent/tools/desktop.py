@@ -7,6 +7,7 @@ import re
 from src.config.log import get_logger, redact_secrets
 import src.agent.screen_geometry as geo
 import src.agent.screen_find as screen_find
+import src.agent.virtual_desktops as virtual_desktops
 from src.agent.permissions import foreground_is_password_prompt, foreground_is_shell, needs_approval_gui_hotkey, needs_approval_gui_type, protected_process_reason
 from src.agent.local_router import parse_move_command
 from src.agent.vision import MAX_WIDTH
@@ -17,6 +18,7 @@ logger = get_logger(__name__)
 
 WINDOW_ACTIONS = ("list", "focus", "minimize", "maximize", "get_rect", "move", "resize", "restore")
 _RECT_TOLERANCE = 2  # pixels: Windows rounds on scaled displays
+MAX_TITLE = 150  # characters of a window title in workspace_status
 _placed: Dict[tuple, tuple] = {}  # (hwnd, pid) -> (state before Ultron's first change, state Ultron left it in)
 
 
@@ -169,10 +171,7 @@ def handle_window_control(params: Dict[str, Any]) -> ToolResult:
         user32 = ctypes.windll.user32
 
         if action == "list":
-            windows = [{"hwnd": h, "title": t} for h, t in _visible_windows()]
-
-            if target_title:
-                windows = [w for w in windows if target_title in w["title"].lower()]
+            windows = [{"hwnd": h, "title": redact_secrets(t)} for h, t in _visible_windows() if target_title in t.lower()]
 
             return ToolResult(
                 success=True,
@@ -338,10 +337,10 @@ def _is_background_tool_window(hwnd: int) -> bool:
         return False
 
 
-def _visible_windows() -> List[tuple]:
-    """(hwnd, title) of real, visible, uncloaked, titled top-level user windows in z-order.
+def _open_windows() -> List[tuple]:
+    """(hwnd, title) of the titled top-level user windows in z-order, minimized ones too, on every virtual desktop.
 
-    The ONE enumerator behind window list/focus/close/move/find, so they never disagree.
+    Suspended apps are in it as well: they are cloaked, like the windows of other desktops, but are on no desktop.
     """
     import win32gui
     out: List[tuple] = []
@@ -350,12 +349,111 @@ def _visible_windows() -> List[tuple]:
         if not win32gui.IsWindowVisible(hwnd):
             return True
         title = win32gui.GetWindowText(hwnd).strip()
-        if title and title not in _IGNORED_TITLES and not _is_cloaked(hwnd) and not _is_background_tool_window(hwnd):
+        if title and title not in _IGNORED_TITLES and not _is_background_tool_window(hwnd):
             out.append((hwnd, title))
         return True
 
     win32gui.EnumWindows(cb, None)
     return out
+
+
+def _visible_windows() -> List[tuple]:
+    """(hwnd, title) of the open windows on the virtual desktop that is shown, in z-order.
+
+    The ONE enumerator behind window list/focus/close/move/find, so they never disagree.
+    """
+    return [w for w in _open_windows() if not _is_cloaked(w[0])]
+
+
+def _app_name(hwnd: int) -> str:
+    import psutil
+    try:
+        return psutil.Process(_window_pid(hwnd)).name()
+    except (psutil.Error, ValueError) as err:  # closed meanwhile
+        logger.debug("window's program unknown: %s", type(err).__name__)
+        return ""
+
+
+def _hidden_apps() -> List[str]:
+    """Programs that keep a full window hidden, as when they are closed to the tray. Windows knows no desktop for these.
+
+    shortcut: told by the style and size of the window, because Windows has no mark for it; tighten it when a program that
+    never shows a window turns up in the list.
+    """
+    import psutil
+    import win32con
+    import win32gui
+    windows_dir = os.environ.get("SystemRoot", r"C:\Windows").lower() + "\\"
+    names = set()
+
+    def cb(hwnd, _):
+        try:
+            if (win32gui.IsWindowVisible(hwnd) or not win32gui.GetWindowText(hwnd).strip() or win32gui.GetWindow(hwnd, win32con.GW_OWNER)
+                    or win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE) & win32con.WS_CAPTION != win32con.WS_CAPTION
+                    or _is_background_tool_window(hwnd)):
+                return True
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            if right - left < 200 or bottom - top < 150:
+                return True
+            owner = psutil.Process(_window_pid(hwnd))
+            if not owner.exe().lower().startswith(windows_dir) and not protected_process_reason(owner.name()):
+                names.add(owner.name())
+        except (win32gui.error, psutil.Error, OSError, ValueError) as err:  # closed meanwhile, or not ours to read
+            logger.debug("hidden window skipped: %s", type(err).__name__)
+        return True
+
+    win32gui.EnumWindows(cb, None)
+    return sorted(names, key=str.lower)
+
+
+def handle_workspace_status(params: Dict[str, Any]) -> ToolResult:
+    """What is open on every virtual desktop, read from Windows. No picture is taken and nothing changes."""
+    import win32gui
+    windows = _open_windows()
+    try:
+        shown, count, where = virtual_desktops.locate([hwnd for hwnd, _ in windows])
+    except virtual_desktops.DesktopError as err:
+        return ToolResult(success=False, output=None, error=str(err))
+    front, active = win32gui.GetForegroundWindow(), None
+    desktops: Dict[int, List[Dict[str, Any]]] = {n: [] for n in range(1, count + 1)}
+    for hwnd, title in windows:
+        # On no single desktop: pinned to all of them when it can be seen, otherwise a suspended app or a part of Windows.
+        number = where.get(hwnd) or (0 if _is_cloaked(hwnd) else shown)
+        if not number:
+            continue
+        window = {"hwnd": hwnd, "title": redact_secrets(title)[:MAX_TITLE], "app": _app_name(hwnd), "minimized": bool(win32gui.IsIconic(hwnd))}
+        desktops[number].append(window)
+        if hwnd == front:
+            active = window
+    open_apps = {w["app"] for found in desktops.values() for w in found}
+    return ToolResult(success=True, output={
+        "current_desktop": shown,
+        "desktop_count": count,
+        "active_window": active,
+        "desktops": [{"number": n, "current": n == shown, "windows": found} for n, found in desktops.items()],
+        "hidden_apps": [name for name in _hidden_apps() if name not in open_apps],
+        "note": ("Windows are listed front to back. active_window is null when the desktop itself or one of Ultron's own windows has "
+                 "the focus. hidden_apps run without an open window (for example in the tray): their desktop is not known."),
+    })
+
+
+def handle_switch_desktop(params: Dict[str, Any]) -> ToolResult:
+    """Show another virtual desktop; the answer is the number read back from Windows, never the one asked for."""
+    try:
+        number = int(float(params.get("number")))
+        if number != float(params["number"]):
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        return ToolResult(success=False, output=None, error="switch_desktop needs the number of the desktop, for example 2.")
+    try:
+        before, now, count = virtual_desktops.switch(number)
+    except virtual_desktops.DesktopError as err:
+        return ToolResult(success=False, output=None, error=str(err))
+    out = {"desktop": now, "previous_desktop": before, "desktop_count": count, "changed": now != before, "verified": now == number}
+    if now != number:
+        return ToolResult(success=False, output=out, error=f"Not done: Windows did not switch, desktop {now} of {count} is still shown.")
+    out["message"] = f"Desktop {now} of {count} is shown now (it was {before})." if now != before else f"Desktop {now} is already shown."
+    return ToolResult(success=True, output=out)
 
 
 def _window_pid(hwnd: int) -> int:

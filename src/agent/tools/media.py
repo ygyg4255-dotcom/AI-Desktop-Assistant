@@ -9,7 +9,7 @@ import urllib.parse
 from pathlib import Path
 import html
 from src.services.telegram_service import send_photo, send_telegram_photo
-from src.config.log import get_logger
+from src.config.log import get_logger, redact_secrets
 import src.agent.screen_geometry as geo
 from src.agent.vision import CameraError, capture_camera_jpeg, compress_image, grab_screen, image_block, jpeg_dimensions
 from src.services import media_service
@@ -17,6 +17,7 @@ from src.services.camera_service import CameraServiceError, get_camera_service
 from src.agent.tools.base import ToolResult, _as_bool, _has_control_chars, _tool_error
 from src.agent.tools.web import _open_url_cdp_first
 from src.agent.tools.comms import _telegram_credentials
+from src.agent.tools.desktop import _visible_windows
 
 logger = get_logger(__name__)
 
@@ -313,14 +314,8 @@ def handle_capture_and_inspect_screen(params: Dict[str, Any]) -> ToolResult:
         hwnd = win32gui.GetForegroundWindow()
         if hwnd:
             active_window = win32gui.GetWindowText(hwnd).strip() or "Desktop"
-
-        def _enum_win_cb(h, window_list):
-            if win32gui.IsWindowVisible(h):
-                txt = win32gui.GetWindowText(h).strip()
-                if txt and txt not in ("Default IME", "MSCTFIME UI", "Program Manager") and txt not in window_list:
-                    window_list.append(txt)
-
-        win32gui.EnumWindows(_enum_win_cb, visible_windows)
+        # Only this virtual desktop: a window of another one is not in the picture.
+        visible_windows = list(dict.fromkeys(redact_secrets(title) for _, title in _visible_windows()))
     except Exception:
         # Fallback via ctypes
         try:
@@ -335,6 +330,7 @@ def handle_capture_and_inspect_screen(params: Dict[str, Any]) -> ToolResult:
                     active_window = buff.value.strip() or "Desktop"
         except Exception:
             active_window = "Desktop"
+    active_window = redact_secrets(active_window)
 
     # 2. Capture the desktop in memory: a look must leave no file behind
     try:
