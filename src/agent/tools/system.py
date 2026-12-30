@@ -486,7 +486,7 @@ def handle_remember(params: Dict[str, Any], approved: bool = False) -> ToolResul
     if not approved and memory_store.looks_secret(text):
         return ToolResult(success=False, output=None, requires_permission=True, is_dangerous=True,
                           permission_message="Save a memory that looks like a secret")
-    if memory_store.get_store().add(kind, text) is None:
+    if memory_store.get_store().add(kind, text, "chat") is None:
         return _tool_error("Nothing memorable in that text.")
     return ToolResult(success=True, output={"message": "Saved to memory."})
 

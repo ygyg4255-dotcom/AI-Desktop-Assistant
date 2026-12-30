@@ -970,53 +970,108 @@
     }
   }, 1500);
 
-  // 10. Memories modal (view / add / delete); text is always set via textContent.
-  const memoriesModalEl = document.getElementById('memories-modal');
-  const memoriesListEl = document.getElementById('memories-list');
-  async function memApi(path, method, body) {
-    const headers = { 'X-HUD-Token': HUD_TOKEN };
-    if (body) headers['Content-Type'] = 'application/json';
-    const resp = await fetch(path, { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined });
-    return resp.json();
+  // 10. Memories modal: what Ultron has saved, one tab per store. Text is always set via textContent.
+  const memListEl = byId('memories-list');
+  const MEM_EMPTY = { memories: 'No saved facts or preferences.', profile: 'The profile is empty.', habits: 'No habits recorded.',
+    routines: 'No saved routines. Ask Ultron to save one.' };
+  const STEP_LABEL = { open_app: 'App', open_folder: 'Folder', open_url: 'Link' };
+  let memTab = 'memories';
+  let memData = {};
+
+  function memNote(text) { byId('memory-note').hidden = !text; setText('memory-note', text); }
+  async function memSend(path, body) {
+    let status = 0;
+    let error = 'Ultron did not answer. Try again.';
+    try {
+      const resp = await api(path, 'POST', body);
+      status = resp.status;
+      error = resp.ok ? '' : (await resp.json()).error;
+    } catch (err) { /* offline: the message above */ }
+    if (status === 200 || status === 404) await loadMemories();  // after any other error the typed text stays
+    memNote(error);
+    return !error;
+  }
+  function memButton(label, title, onClick) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'header-btn';
+    button.textContent = label; button.title = title; button.setAttribute('aria-label', title);
+    button.addEventListener('click', onClick);
+    return button;
+  }
+  // item: what the server needs to find it. max: length limit when it can be edited, 0 when not.
+  function memRow(item, text, meta, max, canDelete) {
+    const row = document.createElement('div');
+    row.className = 'memory-row' + (item.store === 'step' ? ' step' : '');
+    const main = document.createElement('div');
+    const label = document.createElement('div');
+    label.className = 'memory-text'; label.dir = 'auto'; label.textContent = text;
+    const info = document.createElement('div');
+    info.className = 'memory-meta'; info.textContent = meta;
+    main.append(label, info);
+    row.append(main);
+    const send = async (change) => {
+      row.inert = true;  // one request at a time
+      const saved = await memSend('/memories/change', { ...item, old: text, ...change });
+      row.inert = false;
+      return saved;
+    };
+    if (max) row.append(memButton('✎', 'Edit', () => {
+      const input = document.createElement('input');
+      input.type = 'text'; input.className = 'form-control'; input.dir = 'auto'; input.maxLength = max; input.value = text;
+      input.setAttribute('aria-label', 'New text');
+      const save = async () => { if (!(await send({ action: 'edit', text: input.value }))) input.focus(); };
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing) save();
+        if (e.key === 'Escape') { e.stopPropagation(); renderMemories(); }  // the popup itself closes on Escape
+      });
+      row.replaceChildren(input, memButton('Save', 'Save', save), memButton('Cancel', 'Cancel', renderMemories));
+      input.focus();
+    }));
+    if (canDelete) {
+      let armed = 0;
+      const del = memButton('✕', 'Delete', (e) => {
+        if (armed) { if (e.detail < 2) { clearTimeout(armed); send({ action: 'delete' }); } return; }  // a double-click is not two decisions
+        const show = (face, name) => { del.textContent = face; del.setAttribute('aria-label', name); };
+        show('Delete?', 'Click again to delete');
+        armed = setTimeout(() => { armed = 0; show('✕', 'Delete'); }, 4000);
+      });
+      row.append(del);
+    }
+    return row;
+  }
+  const MEM_ROWS = {
+    memories: (list) => [...list].sort((a, b) => (a.kind === 'outcome') - (b.kind === 'outcome')).map((m) => memRow(
+      { store: 'memory', id: m.id }, m.text,
+      `${m.kind === 'outcome' ? 'task log' : m.kind} · ${m.source} · ${new Date(m.created * 1000).toLocaleString('sv').slice(0, 16)}`,
+      m.kind === 'outcome' ? 0 : 500, true)),
+    profile: (list) => list.map((line) => memRow({ store: 'profile' }, line, '', 1500, true)),
+    habits: (list) => list.map((h) => memRow({ store: 'habit' }, h.habit, `${h.kind} · ${h.count}× · last ${h.last}`, 200, true)),
+    routines: (list) => list.flatMap((r) => [
+      memRow({ store: 'routine' }, r.name, `${r.steps.length} step(s)`, 40, true),
+      ...r.steps.map((s, i) => memRow({ store: 'step', routine: r.name, id: i }, s.value, STEP_LABEL[s.type], 500, false))]),
+  };
+  function renderMemories() {
+    const data = memData[memTab];
+    const rows = data ? MEM_ROWS[memTab](data) : [];
+    memListEl.replaceChildren(...(rows.length ? rows : [miniRow(data ? MEM_EMPTY[memTab] : 'This list could not be read. Try again in a moment.', null, 'empty')]));
+    byId('memory-add').hidden = memTab !== 'memories';
+    document.querySelectorAll('#memory-tabs button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tab === memTab)));
+    memNote('');
   }
   async function loadMemories() {
-    if (!memoriesListEl) return;
     try {
-      const data = await memApi('/memories?t=' + Date.now(), 'GET');
-      memoriesListEl.textContent = '';
-      (data.memories || []).forEach(function (m) {
-        const row = document.createElement('div');
-        row.className = 'memory-row';
-        row.textContent = '[' + m.kind + '] ' + m.text + ' ';
-        const del = document.createElement('button');
-        del.type = 'button';
-        del.className = 'header-btn';
-        del.textContent = '✕';
-        del.addEventListener('click', async function () {
-          await memApi('/memories/' + m.id, 'DELETE');
-          loadMemories();
-        });
-        row.appendChild(del);
-        memoriesListEl.appendChild(row);
-      });
-      if (!memoriesListEl.children.length) memoriesListEl.textContent = 'No saved memories.';
-    } catch (err) {
-      console.error('Load memories error:', err);
-    }
+      const resp = await api('/memories');
+      memData = resp.ok ? await resp.json() : {};
+    } catch (err) { memData = {}; }
+    renderMemories();
   }
-  const btnMemoriesEl = document.getElementById('btn-memories');
-  if (btnMemoriesEl && memoriesModalEl) {
-    btnMemoriesEl.addEventListener('click', function () { memoriesModalEl.style.display = 'flex'; loadMemories(); });
-    document.getElementById('btn-close-memories').addEventListener('click', function () { memoriesModalEl.style.display = 'none'; });
-    document.getElementById('btn-memory-add').addEventListener('click', async function () {
-      const textEl = document.getElementById('memory-text');
-      const text = textEl.value.trim();
-      if (!text) return;
-      await memApi('/memories', 'POST', { kind: document.getElementById('memory-kind').value, text: text });
-      textEl.value = '';
-      loadMemories();
-    });
-  }
+  byId('btn-memories').addEventListener('click', () => { byId('memories-modal').style.display = 'flex'; loadMemories(); });
+  byId('btn-close-memories').addEventListener('click', () => { byId('memories-modal').style.display = 'none'; });
+  byId('memory-tabs').addEventListener('click', (e) => { if (e.target.dataset.tab) { memTab = e.target.dataset.tab; loadMemories(); } });
+  byId('btn-memory-add').addEventListener('click', async () => {
+    const textEl = byId('memory-text');
+    if (textEl.value.trim() && await memSend('/memories', { kind: byId('memory-kind').value, text: textEl.value.trim() })) textEl.value = '';
+  });
 
   // Phone Remote (QR): the QR is an inline SVG data URI built locally (works offline on the LAN).
   const remoteModalEl = document.getElementById('remote-modal');

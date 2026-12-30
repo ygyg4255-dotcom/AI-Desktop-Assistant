@@ -318,10 +318,19 @@
         <button type="button" id="btn-close-memories" class="modal-close-btn" title="Close">✕</button>
       </div>
       <div class="modal-body">
-        <div id="memories-list"></div>
-        <select id="memory-kind" class="form-control"><option value="fact">fact</option><option value="pref">pref</option></select>
-        <input type="text" id="memory-text" class="form-control" placeholder="Add a memory · أضف ذكرى" maxlength="500" autocomplete="off" />
-        <button type="button" id="btn-memory-add" class="btn-primary">ADD · إضافة</button>
+        <div class="pills" id="memory-tabs" role="group" aria-label="Which saved items to show">
+          <button type="button" data-tab="memories" aria-pressed="true">Facts &amp; preferences</button>
+          <button type="button" data-tab="profile" aria-pressed="false" title="Sent to the AI with every request">Profile</button>
+          <button type="button" data-tab="habits" aria-pressed="false">Habits</button>
+          <button type="button" data-tab="routines" aria-pressed="false">Routines</button>
+        </div>
+        <div id="memory-note" class="test-status error" role="alert" hidden></div>
+        <div id="memories-list" class="memory-list"></div>
+        <div id="memory-add" class="memory-row">
+          <select id="memory-kind" class="form-control" aria-label="Kind"><option value="fact">fact</option><option value="pref">pref</option></select>
+          <input type="text" id="memory-text" class="form-control" placeholder="Add a memory · أضف ذكرى" aria-label="New memory" dir="auto" maxlength="500" autocomplete="off" />
+          <button type="button" id="btn-memory-add" class="btn-primary">ADD · إضافة</button>
+        </div>
       </div>
     </div>
   </div>

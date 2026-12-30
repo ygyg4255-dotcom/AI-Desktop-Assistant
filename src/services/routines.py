@@ -97,6 +97,19 @@ def get_routine(name: Any) -> Optional[Tuple[str, List[Dict[str, Any]]]]:
     return None
 
 
+def rename_routine(old: str, new: Any) -> bool:
+    """False when there is no routine called ``old``; a name that is taken or not allowed raises RoutineError."""
+    new = clean_name(new)
+    with _lock:
+        routines = _load()
+        if old not in routines:
+            return False
+        if any(k != old and k.lower() == new.lower() for k in routines):
+            raise RoutineError("Another routine already has that name.")
+        _save({new if k == old else k: v for k, v in routines.items()})
+        return True
+
+
 def delete_routine(name: Any) -> bool:
     key = " ".join(str(name or "").split()).lower()
     with _lock:

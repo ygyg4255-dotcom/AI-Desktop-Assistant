@@ -4,6 +4,16 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Added (2026-12-29: memory manager)
+- The HUD's Memories window now shows facts and preferences, the profile, habits and routines, each with inline edit and a two-click delete.
+  Editing changes only that item, and an item that changed in the meantime is left alone. Text that looks like a secret is refused, also when adding.
+- Facts show when and where they came from (chat, HUD or automatic; "unknown" for older ones). `memory.db` gets a `source` column on first use.
+
+### Changed (2026-12-29: "forget everything")
+- "Forget everything" (now also "انس كل شيء") also deletes the profile and habits. Routines stay. "Clear memory", "clear history" and
+  "forget the last session" keep the profile and habits, as before.
+- It no longer says "Done" when the saved memories could not be cleared.
+
 ### Added (2026-12-27: window control)
 - `window_control` can read a window's position and size, move or resize it to exact pixels, and put it back where it was before Ultron
   changed it. "صغرها قليلا" had no tool before, so Ultron offered to drag the window with the mouse.

@@ -11,7 +11,7 @@ import http.client
 import json
 from pathlib import Path
 from src.config.settings import get_config_value
-from src.config.log import get_logger
+from src.config.log import get_logger, redact_secrets
 import src.agent.screen_geometry as geo
 from src.agent.vision import compress_image_file, image_block, jpeg_dimensions
 from src.services import steam_service
@@ -532,6 +532,25 @@ def _routine_launchers() -> Dict[str, Any]:
         "open_folder": guarded(open_folder),
         "open_url": guarded(lambda s: result(handle_open_url({"url": s["url"]}))),
     }
+
+
+def edit_routine_step(name: str, index: int, old: str, value: str) -> bool:
+    """Change the app, folder or link of one step, with the checks a save from chat applies. False when it no longer shows ``old``."""
+    from src.services import routines
+    found = routines.get_routine(name)
+    steps = routines.clean_steps(found[1]) if found else []
+    if index >= len(steps):
+        return False
+    field = routines.STEP_TYPES[steps[index]["type"]]
+    if redact_secrets(steps[index][field]) != old:
+        return False
+    steps[index][field] = value
+    steps = routines.clean_steps(steps)
+    problem = _routine_step_problem(steps[index])
+    if problem:
+        raise routines.RoutineError(f"Not saved: {problem}")
+    routines.save_routine(found[0], steps)
+    return True
 
 
 def handle_workspace_routine(params: Dict[str, Any]) -> ToolResult:

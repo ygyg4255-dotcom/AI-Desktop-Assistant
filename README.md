@@ -32,7 +32,7 @@ The HUD, the tools, the saved memory and the wake-word speech recognition run on
 - **Always-on voice**: wake word, VAD, local faster-whisper speech-to-text (optional Groq Whisper), and text-to-speech with local Piper voices (edge-tts and Windows SAPI as fallbacks).
 - **Multi-provider models**: Anthropic Claude by default, switchable live to OpenAI, Gemini, Ollama or a custom OpenAI-compatible endpoint.
 - **Workspaces / Routines**: one command launches a saved setup of apps, folders and URLs.
-- **Persistent memory**: a user profile, a rolling conversation summary and long-term facts (SQLite + FTS5) that you can review and delete in the HUD.
+- **Persistent memory**: a user profile, a rolling conversation summary and long-term facts (SQLite + FTS5). The HUD's Memories window lists them with your habits and saved routines, and lets you edit or delete each one.
 - **Standalone Windows `.exe`**: `python build_exe.py` produces a self-contained build with no personal data inside.
 
 ### More tools

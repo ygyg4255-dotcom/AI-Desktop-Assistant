@@ -14,11 +14,12 @@ import json
 import logging
 import secrets
 import socket
+import sqlite3
 import threading
 import time
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Optional, Callable, Any, Dict
+from typing import Optional, Callable, Any, Dict, List
 
 from flask import Flask, send_from_directory, Response, request, jsonify
 
@@ -57,9 +58,10 @@ _REMOTE_PATHS = {"/remote", "/remote/status", "/remote/command", "/remote/approv
 _LOOPBACK = {"127.0.0.1", "::1"}
 
 _API_PATHS = {"/status", "/status.json", "/config", "/test_config", "/command", "/clear_logs",
-              "/approvals", "/approve", "/config/pin", "/memories", "/reveal", "/remote_qr",
+              "/approvals", "/approve", "/config/pin", "/memories", "/memories/change", "/reveal", "/remote_qr",
               "/history", "/level", "/listen"}
-_JSON_ONLY_PATHS = {"/command", "/config", "/test_config", "/approve", "/config/pin", "/memories", "/reveal", "/listen"}
+_JSON_ONLY_PATHS = {"/command", "/config", "/test_config", "/approve", "/config/pin", "/memories", "/memories/change",
+                    "/reveal", "/listen"}
 _CONFIG_FIELDS = {"api_key", "model", "language", "provider", "base_url"}
 
 # Registered callbacks
@@ -463,22 +465,105 @@ def reveal_route():
     return jsonify({"reveal": secret_reveal.take()})
 
 
+_SECRET_REFUSED = "That looks like a secret (a password, PIN, key or token), so it was not saved."
+
+
+def _routines_view() -> List[Dict[str, Any]]:
+    from src.services import routines
+    out = []
+    for name, saved in sorted(routines.list_routines().items()):
+        try:
+            steps = routines.clean_steps(saved)
+        except routines.RoutineError:  # damaged by hand: still listed, so it can be deleted
+            steps = []
+        out.append({"name": name, "steps": [
+            {"type": s["type"], "value": redact_secrets(s[routines.STEP_TYPES[s["type"]]])} for s in steps]})
+    return out
+
+
+def _saved_items() -> Dict[str, Any]:
+    """Everything the Memories window lists; None for a store that cannot be read now, so it does not hide the others."""
+    from src.agent import memory_store
+    from src.services import habit_tracker, user_profile
+    out: Dict[str, Any] = {}
+    for name, read in (("memories", lambda: memory_store.get_store().list(1000)), ("profile", user_profile.shown_lines),
+                       ("habits", lambda: habit_tracker.get_habits(habit_tracker.MAX_HABITS)), ("routines", _routines_view)):
+        try:
+            out[name] = read()
+        except Exception as err:
+            logger.warning("Could not read the saved %s: %s", name, type(err).__name__)
+            out[name] = None
+    return out
+
+
 @flask_app.route("/memories", methods=["GET", "POST"])
 def memories_route():
-    from src.agent import memory_store
-    store = memory_store.get_store()
     if request.method == "GET":
-        return jsonify({"memories": store.list()})
+        return jsonify(_saved_items())
+    from src.agent import memory_store
     data = _json_object()
     if data is None or set(data) - {"kind", "text"}:
         return _error(400, "body must be a JSON object with kind and text")
     kind, text = data.get("kind", "fact"), data.get("text")
     if kind not in ("pref", "fact") or not isinstance(text, str) or not text.strip():
         return _error(400, "kind must be 'pref' or 'fact'; text must be a non-empty string")
-    mem_id = store.add(kind, text)
+    if memory_store.looks_secret(text):
+        return _error(400, _SECRET_REFUSED)
+    mem_id = memory_store.get_store().add(kind, text, "hud")
     if mem_id is None:
         return _error(400, "nothing memorable in that text")
     return jsonify({"status": "ok", "id": mem_id})
+
+
+def _change_saved(store: str, old: str, text: str, item_id: Any, routine: Any) -> bool:
+    """Edit one saved item, or delete it when ``text`` is empty. False when it no longer is what the page showed."""
+    from src.agent import memory_store
+    from src.services import habit_tracker, routines, user_profile
+    if store == "memory":
+        memories = memory_store.get_store()
+        return memories.update(item_id, old, text, "hud") if text else memories.delete(item_id, old)
+    if store == "profile":
+        return user_profile.change_line(old, text)
+    if store == "habit":
+        return habit_tracker.change_habit(old, text)
+    if store == "routine":
+        return routines.rename_routine(old, text) if text else routines.delete_routine(old)
+    from src.agent.tools.apps import edit_routine_step
+    return edit_routine_step(routine, item_id, old, text)
+
+
+@flask_app.route("/memories/change", methods=["POST"])
+def memory_change_route():
+    """Edit or delete one item of the Memories window. ``old`` is its text as the page showed it. Texts are never logged or echoed."""
+    from src.agent import memory_store
+    data = _json_object()
+    if data is None or set(data) - {"store", "action", "id", "routine", "old", "text"}:
+        return _error(400, "invalid request")
+    store, action, old, item_id = data.get("store"), data.get("action"), data.get("old"), data.get("id")
+    if (store not in ("memory", "profile", "habit", "routine", "step") or not isinstance(old, str) or not old
+            or action not in (("edit",) if store == "step" else ("edit", "delete"))
+            or (store in ("memory", "step") and not (type(item_id) is int and 0 <= item_id < 2 ** 63))
+            or (store == "step" and not isinstance(data.get("routine"), str))):
+        return _error(400, "invalid request")
+    text = ""
+    if action == "edit":
+        text = data.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return _error(400, "The new text cannot be empty.")
+        text = text.strip() if store == "step" else " ".join(text.split())  # a path may hold two spaces
+        if memory_store.looks_secret(text):
+            return _error(400, _SECRET_REFUSED)
+    try:
+        done = _change_saved(store, old, text, item_id, data.get("routine"))
+    except (OSError, UnicodeError, sqlite3.Error) as err:
+        logger.warning("Memories window: %s of a %s failed: %s", action, store, type(err).__name__)
+        return _error(500, "Not saved: the file is in use or cannot be read. Try again in a moment.")
+    except ValueError as err:  # a rule of that store, in its own words
+        return _error(400, str(err))
+    if not done:
+        return _error(404, "Nothing was changed: this item was changed or removed in the meantime.")
+    logger.info("Memories window: %s of a %s", action, store)
+    return jsonify({"status": "ok"})
 
 
 @flask_app.route("/memories/<int:mem_id>", methods=["DELETE"])

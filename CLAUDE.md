@@ -22,7 +22,8 @@ recorded speech (STT only) to Groq Whisper.
   `src/ui/` also holds `hud_popup.py` (embedded WebView2 HUD popup, `main.py --hud-popup`; hidden from taskbar/Alt+Tab, dismissed by outside click) and `island_panel.py` (island-side popup launcher/toggle). There is no external-browser HUD launcher; the legacy PySide6 capsule UI was removed.
 - `ui_server.py`: Flask HUD server on `127.0.0.1:5000` (falls back to 5001), serving `ui/`
   and the JSON API (`/status`, `/config`, `/test_config`, `/command`, `/clear_logs`,
-  `/approvals`, `/approve`, `/reveal`, `/history` (archive tabs), `/level` (mic loudness, a number only), `/listen` (mic button = Alt+R)). Flask is required: there is no `http.server` fallback.
+  `/approvals`, `/approve`, `/memories` (the Memories window: facts, profile, habits, routines) and `/memories/change` (edit/delete one item;
+  it needs the text the page showed, because SQLite reuses ids, and refuses secret-looking text), `/reveal`, `/history` (archive tabs), `/level` (mic loudness, a number only), `/listen` (mic button = Alt+R)). Flask is required: there is no `http.server` fallback.
 - `ui/`: `core.js` is the 3D core (sphere, emblem, 5 orbital rings, waveform): one scene, two renderers with the same primitives, WebGL and a
   2D canvas used when WebGL is missing, software-only or lost. 30 FPS idle, up to 60 active, still with reduced motion, 0 while hidden.
   WebView2 keeps `document.hidden` false while its window is hidden, so `hud_popup.tell_page()` sets `window.ultronHidden`: keep that call on every
@@ -97,7 +98,7 @@ recorded speech (STT only) to Groq Whisper.
 - `src/config/`: `version.py` (`__version__ = "1.0.0"`, the only place the release version is set; read by settings, the startup log, `/status` and `build_exe.py`), `health.py` (bilingual en/ar startup diagnostics, `check_config`; never returns secrets), `settings.py` (configuration), `paths.py` (runtime dir, `get_known_folder()`: the one OneDrive-aware resolver for Desktop/Documents/Downloads/Pictures/Music/Videos, used by every file tool via `tools.resolve_user_path`), `log.py`
   (logging).
 - `src/storage/`: `state_files.py` (safe JSON state reads, see S8), `sqlite_util.py` (connections that commit and close), `db.py` (`assistant.db`).
-- Other `src/agent/` modules: `memory_store.py` (long-term facts, SQLite + FTS5 in `memory.db`), `tool_router.py` (sticky tool packs,
+- Other `src/agent/` modules: `memory_store.py` (long-term facts, SQLite + FTS5 in `memory.db`; `source` = chat, hud or automatic, NULL shown as unknown; `add` merges similar facts, `update` never does), `tool_router.py` (sticky tool packs,
   `ALTRON_DYNAMIC_TOOLS`), `tool_prompts.py` (tool-result feedback), `vision.py` and `screen_geometry.py` (screenshots, DPI and coordinates).
 - Other `src/services/` modules: `scheduler.py` (reminders and deferred actions in `scheduler.db`), `remote_access.py` (LAN phone remote, QR),
   `lockdown_service.py`, `routines.py`, `adb_service.py` (fixed allowlist, never raw `adb shell`), `wake_gate.py`, `memory_service.py` (conversation archive).
@@ -181,6 +182,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   `src/storage/state_files.read_json_state` (corrupt: kept as `<name>.corrupt-<epoch>`; locked: raises, never overwritten).
   "Forget" (`AgentExecutor.clear_history`) also deletes the kept `conversation_history.json.corrupt-*` copies and `conversations_archive.jsonl`
   with its older copy `.jsonl.1` (rotated at 5 MB); it does not touch `ultron.log` or chat rows in `assistant.db`.
+  Only "forget everything" / "انس كل شيء" (`FORGET_ALL`, `everything=True`) also deletes `profile.md` and `habits.json`; `routines.json` always stays.
 
 ## Auto model routing
 `ALTRON_AUTO_ROUTE` (default `false`) enables Haiku/Sonnet routing per turn for the Anthropic provider (L2 -> fast model, L3 -> primary);

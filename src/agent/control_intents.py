@@ -17,6 +17,7 @@ SHUTDOWN = "shutdown"
 MUTE = "mute"
 UNMUTE = "unmute"
 CLEAR_MEMORY = "clear_memory"
+FORGET_ALL = "forget_all"  # also the profile and habits, so only for words that say "everything"
 CAMERA_START = "camera_start"
 CAMERA_STOP = "camera_stop"
 REVOKE_TRUST = "revoke_trust"
@@ -44,9 +45,10 @@ _PHRASES = {
     CLEAR_MEMORY: {
         "clear memory", "clear your memory", "clear conversation history", "clear history",
         "forget previous session", "forget the previous session", "forget last session",
-        "forget the last session", "forget everything", "forget our previous conversation",
+        "forget the last session", "forget our previous conversation",
         "امسح الذاكرة", "انس الجلسة السابقة",
     },
+    FORGET_ALL: {"forget everything", "انس كل شيء", "انسَ كل شيء", "انسى كل شيء"},
     REVOKE_TRUST: {
         "lock", "lock ultron", "revoke trust", "revoke approval", "revoke approvals", "end trust",
         "قفل", "اقفل", "الغ الثقة", "الغاء الثقة", "الغ الموافقات",
@@ -117,7 +119,7 @@ def _is_arabic(text: str) -> bool:
 class ControlHandler:
     """Runs control actions through injected callables, so main.py wires real subsystems."""
 
-    def __init__(self, clear_memory: Callable[[], None], request_shutdown: Callable[[], None],
+    def __init__(self, clear_memory: Callable[..., Optional[bool]], request_shutdown: Callable[[], None],
                  pause_listening: Callable[[], None], resume_listening: Callable[[], None],
                  start_camera: Optional[Callable[[], bool]] = None,
                  stop_camera: Optional[Callable[[], None]] = None,
@@ -165,8 +167,11 @@ class ControlHandler:
             if self._stop_camera is not None:
                 self._stop_camera()
             return "تم إيقاف الكاميرا." if ar else "Camera off."
-        if self._clear_memory() is False:
-            return ("مسحت ذاكرة المحادثة، لكن تعذر حذف أرشيف المحادثات لأن برنامجا آخر يستخدمه. أعد المحاولة بعد قليل." if ar else
-                    "I cleared the conversation memory, but couldn't delete the conversation archive because another program is using it. "
+        if (self._clear_memory(everything=True) if action == FORGET_ALL else self._clear_memory()) is False:
+            return ("مسحت ذاكرة المحادثة، لكن تعذر حذف بعض الملفات المحفوظة لأن برنامجا آخر يستخدمها. أعد المحاولة بعد قليل." if ar else
+                    "I cleared the conversation memory, but couldn't delete some saved files because another program is using them. "
                     "Try again in a moment.")
+        if action == FORGET_ALL:
+            return ("تم. مسحت المحادثات والذكريات المحفوظة وملفك الشخصي وعاداتك. بقيت الروتينات المحفوظة." if ar else
+                    "Done. I've cleared our conversations, saved memories, your profile and your habits. Saved routines are kept.")
         return "تم مسح ذاكرة الجلسة السابقة." if ar else "Done. I've cleared the saved conversation memory."
