@@ -101,6 +101,7 @@ from src.agent.tools.desktop import (  # noqa: F401
     _load_pyautogui,
     _move_application_window,
     _open_clipboard,
+    _open_windows,
     _record_clipboard_history,
     _run_gui,
     _set_clipboard_unicode,
@@ -117,8 +118,10 @@ from src.agent.tools.desktop import (  # noqa: F401
     handle_gui_type,
     handle_move_application_window,
     handle_screen_find,
+    handle_switch_desktop,
     handle_window_close,
     handle_window_control,
+    handle_workspace_status,
 )
 from src.agent.tools.web import (  # noqa: F401
     handle_research,

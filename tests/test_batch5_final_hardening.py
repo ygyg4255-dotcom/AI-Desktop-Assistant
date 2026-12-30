@@ -117,12 +117,12 @@ def test_n4_more_tools_mark_the_turn_untrusted(tool):
     assert executor_mod._reads_untrusted(tool, {})
 
 
-@pytest.mark.parametrize("tool", ["file_search", "file_list", "window_control"])
-def test_search_then_open_does_not_taint_the_turn(tmp_path, tool):
-    assert not executor_mod._reads_untrusted(tool, {})
+@pytest.mark.parametrize("tool, args", [("file_search", {}), ("file_list", {}), ("window_control", {"action": "focus", "title": "x"})])
+def test_search_then_open_does_not_taint_the_turn(tmp_path, tool, args):
+    assert not executor_mod._reads_untrusted(tool, args)
     ex = _executor(tmp_path, [tool])
-    ex._execute_tool_with_permission(tool, {})
-    ex._append_tool_feedback(tool, "{}", ToolResult(success=True, output={}))
+    ex._execute_tool_with_permission(tool, args)
+    ex._append_tool_feedback(tool, "{}", ToolResult(success=True, output={}), args)
     assert not ex._execute_tool_with_permission("app_open", {"name": "notepad"}).requires_permission
 
 

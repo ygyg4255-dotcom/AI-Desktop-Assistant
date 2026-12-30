@@ -77,21 +77,33 @@ recorded speech (STT only) to Groq Whisper.
 - `src/agent/recovery.py`: bounded self-correction, one `Recovery` per turn (it goes on after an approval). A tool that failed in 3 model replies without a
   success in between, or 5 replies of the turn with any failure, ends the turn. A refusal is never "corrected". A send that timed out may have worked: the
   next call of that tool asks first, and the chat, the HUD and the Telegram card (`create_request(repeat=)`) say so (`MAY_HAVE_WORKED`). It never runs or
-  approves anything. `is_action()` says which calls belong in a recipe.
+  approves anything. `is_action()` says which calls belong in a recipe: a tool that is taint-exempt but does something (`app_close`, `window_close`,
+  `switch_desktop`) has to be named there, or recipes leave it out.
 - `src/agent/screen_find.py` (SAFE tool `screen_find`): where a text or control is in the active window, without the cloud: UI Automation, then Windows OCR
   (`winrt`) on an in-memory picture, both on one worker thread in the multi-threaded COM apartment, 8 s in all. The result is untrusted and private; the log
   gets the layer, the number of matches and the time. Password fields and places behind another app's window are never returned. OCR reads the screen,
   because that is what a click hits (an open menu is its own window); only when nothing was found there and the window is partly covered does it read
   `vision.grab_window()`, to say "behind another window". Main monitor only. The prompt sends the model to the cloud look only after it; in code, a request gets at
   most `MAX_LOOKS` (5) pictures of the screen.
+- `src/agent/virtual_desktops.py` (SAFE, taint-exempt tools `workspace_status` and `switch_desktop`, handlers in `tools/desktop.py`): the documented
+  `IVirtualDesktopManager` says which desktop a window is on; the order of the desktops and the one that is shown are only in Explorer's registry key
+  (`VirtualDesktopIDs`, `CurrentVirtualDesktop`), and if that cannot be read the tools say so, never a guess. No `pyvda`: the internal interfaces change with
+  Windows builds. Windows shows the desktop of the window that gets the focus, so `switch()` moves a small off-screen window of its own there and focuses it.
+  Windows refuses that while another app has the focus, hence one mouse move by 0 pixels and a second try. The answer is the number read back.
+  On demand only, on one worker thread, 5 s at most; never put the windows into the context (every turn would become untrusted).
+  `_open_windows()` is every desktop, `_visible_windows()` only the one that is shown (list/focus/close/move/find and the screen capture use it).
+  Suspended apps are cloaked and on no desktop: left out. `_hidden_apps()` (tray) is a guess from the window's style and size, by program name only.
+  Window titles are untrusted and private: redacted, never logged. `window_control` `list` (also its default action) counts as reading them (`_lists_windows()`); its
+  other actions name only the window that was asked for and do not. "switch to desktop 2" / "انتقل الى سطح المكتب 2" is a local shortcut; "move to desktop 2" is not.
 - Recipes (`src/services/recipes.py`, `recipes.json`; the CONDITIONAL tool `recipe` in `tools/apps.py`): `WorkingState` keeps the actions that worked per user
   message (`add_step`, the last few, RAM only; `approved()` puts a step and what follows it back into the task that asked). For `save` the executor puts
   `last_task()` into the call before any gate, so the model cannot choose the steps, and `check_steps()` refuses secrets, `gui_click` / `gui_scroll`, more than 10
   steps or 6000 characters. Saving always asks, with every step on the card; `approvals.hud_only()`: a card over `TELEGRAM_CARD` (300) or with a command in it
   is approved in the HUD, and Telegram gets a notice without buttons or PIN. `run` only returns the steps: each one is a normal model call through every gate.
+  A name that is in use is refused, never overwritten: the old recipe is deleted first.
   Never replay them in code, and never allow `recipe` in a rule or schedule (`_UNSCHEDULABLE`): it would report success and do nothing.
 - `src/agent/tools/` (was `tools.py`): `base.py` (`Tool`, `ToolResult`, `ToolCategory`, `ToolParameter`,
-  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 112 tools,
+  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 114 tools,
   `create_default_registry()`: every tool, schema and tier), and domain modules: `files.py` (file tools,
   terminal, `code_edit`), `apps.py` (app open/close, Claude Code, Steam), `system.py` (system info, battery,
   power, network/Wi-Fi, `remember`), `desktop.py` (windows, GUI automation, clipboard; every window move, resize, snap and
@@ -182,7 +194,7 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   (PIN when set). `gui_type`, `gui_hotkey`, `gui_click`, `system_info`, file read/create and app launch/close run directly.
   `terminal_execute` / `file_write` / `file_copy` are CONDITIONAL: `needs_approval_terminal_command` asks for power, move/delete,
   uninstall and unclassifiable (encoded / `iex`) commands; overwriting asks. `code_edit`, `gmail_send_email`, `whatsapp_send` stay
-  DANGEROUS. After email/web/screen text is read, non-exempt tools still ask (taint gate); a look without `send_to_telegram` is a read and does not. Approving one such step covers the rest of that
+  DANGEROUS. After email/web/screen text or a list of window titles is read, non-exempt tools still ask (taint gate); a look without `send_to_telegram` is a read and does not. Approving one such step covers the rest of that
   resumed turn until it reads new untrusted content; `TAINT_ALWAYS_ASK_TOOLS` (run code or open a URL) always ask again.
 - **User permission toggles:** HUD `/settings*` routes (Telegram setup with live reload, microphone device, Camera/Microphone/Files/Keyboard toggles, Start with Windows via `src/services/startup.py`). Toggles live in `src/config/capabilities.py` (`ALTRON_ALLOW_*`) and are enforced in `Tool.run` (even for approved calls), `CameraService.start` and the voice listener's pause check. The Telegram token is never returned by any GET.
 - **S5 unreadable `.env`:** `pin.configured_hash()` returns `pin.UNREADABLE`, so every approval and PIN-gated setting is refused
@@ -239,11 +251,11 @@ The rolling conversation summary is written by Claude, so `main.summarizer_for()
 queued) while any other provider is active. Call it again after every `router.configure()`.
 
 ## Prompt constraint
-`prompts/system_prompt.txt` must stay under **6900 characters** (a test enforces it; the cap covers that file only, the embedded `AgentExecutor.SYSTEM_PROMPT` is ~9,930 chars). Trim wording
+`prompts/system_prompt.txt` must stay under **6900 characters** (a test enforces it; the cap covers that file only, the embedded `AgentExecutor.SYSTEM_PROMPT` is ~10,180 chars). Trim wording
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **3592 passed, 7 skipped** (full suite in a checkout without a build, run 2026-12-30; five of the skips are the built-output checks) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **3691 passed, 7 skipped** (full suite in a checkout without a build, run 2026-12-30; five of the skips are the built-output checks) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`
@@ -253,7 +265,7 @@ before adding rules, and keep the password and compound-request rules intact (te
   not `capsys`.
 - CI (`.github/workflows/ci.yml`, Windows, Python 3.13) runs `ruff check --isolated --select E9,F63,F7,F82 .`, then
   `python -W error -m pytest -p no:cacheprovider -q`. A clean checkout has no built `.exe`, so the five built-output checks skip too:
-  3500 passed, 11 skipped on `main` (run 2026-12-30).
+  3588 passed, 11 skipped on `main` (run 2026-12-30).
 
 ## Codebase Knowledge Graph (Graphify)
 This project maintains a codebase knowledge graph in `graphify-out/` (`GRAPH_REPORT.md`, `graph.json`).

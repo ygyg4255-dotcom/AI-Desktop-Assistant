@@ -267,11 +267,11 @@ class PermissionRequest:
 # rest of the turn (prompt-injection guard), and the result reaches the model wrapped as untrusted data.
 _UNTRUSTED_SOURCE_RE = re.compile(r"^(?:gmail_(?:list|read)|browser_(?:read_page|list_tabs)|web_fetch|web_search|research|whatsapp_read"
                                   r"|youtube_play_and_summarize"  # transcript/description is third-party text
-                                  r"|file_read|note_read|clipboard_manager|capture_and_inspect_screen|screen_find|capture_camera"
+                                  r"|file_read|note_read|clipboard_manager|capture_and_inspect_screen|screen_find|workspace_status|capture_camera"
                                   r"|(?:word|deck|grid|pdf)craft_read|steam_search_store"
                                   r"|claude_code_run|browser_video_control)")
 # Sources that return the user's private data: after one, a web_fetch URL could carry it out.
-_PRIVATE_SOURCE_RE = re.compile(r"^(?:file_read|gmail_|note_read|clipboard_manager|capture_and_inspect_screen|screen_find|capture_camera"
+_PRIVATE_SOURCE_RE = re.compile(r"^(?:file_read|gmail_|note_read|clipboard_manager|capture_and_inspect_screen|screen_find|workspace_status|capture_camera"
                                 r"|(?:pdf|word|deck|grid)craft_read)")
 _URL_RE = re.compile(r"https?://[^\s\"'<>\,)\]}]+")
 _RESUME_CTX_TTL = 600.0  # seconds; far above the approval TTL (120 s default)
@@ -288,10 +288,10 @@ TAINT_EXEMPT_TOOLS = frozenset({
     "web_fetch", "web_search", "research", "gmail_list_messages", "gmail_read_message", "browser_list_tabs", "browser_read_page",
     "todo_list", "note_list", "note_read", "list_reminders", "list_scheduled_tasks", "list_battery_alerts", "list_rules", "steam_list_installed",
     "steam_library", "steam_search_store", "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read",
-    "screen_find", "app_close", "window_close",
+    "screen_find", "workspace_status", "switch_desktop", "app_close", "window_close",
 })
 # All that may run while answering a question about earlier work: reads and a look at the screen.
-AUDIT_TOOLS = (TAINT_EXEMPT_TOOLS - {"app_close", "window_close"}) | {"capture_and_inspect_screen"}
+AUDIT_TOOLS = (TAINT_EXEMPT_TOOLS - {"app_close", "window_close", "switch_desktop"}) | {"capture_and_inspect_screen"}
 # These run code or can carry data out in a URL: an earlier approval in the turn never covers them.
 TAINT_ALWAYS_ASK_TOOLS = frozenset({
     "terminal_execute", "claude_code_run", "schedule_task", "create_rule", "workspace_routine", "open_url", "browser_open", "browser_open_url",
@@ -361,6 +361,11 @@ def _validated_response(data: Any) -> Dict[str, Any]:
     return {**data, "content": content}
 
 
+def _lists_windows(tool_name: str, tool_input: Optional[Dict[str, Any]]) -> bool:
+    """window_control 'list' (also its default) returns the title of every window; its other actions name only the one asked for."""
+    return tool_name == "window_control" and str((tool_input or {}).get("action") or "list").strip().lower() == "list"
+
+
 def _reads_untrusted(tool_name: str, tool_input: Optional[Dict[str, Any]]) -> bool:
     """True when this call hands attacker-controllable text to the model."""
     inp = tool_input or {}
@@ -369,7 +374,7 @@ def _reads_untrusted(tool_name: str, tool_input: Optional[Dict[str, Any]]) -> bo
         return not _LOCAL_QUERY_RE.match(str(inp.get("command") or ""))
     if tool_name == "clipboard_manager":
         return str(inp.get("action") or "get").strip().lower() not in _CLIPBOARD_WRITE_ACTIONS
-    return bool(_UNTRUSTED_SOURCE_RE.search(tool_name))
+    return bool(_UNTRUSTED_SOURCE_RE.search(tool_name)) or _lists_windows(tool_name, tool_input)
 
 
 def _url_host_named(host: str, text: str) -> bool:
@@ -815,7 +820,7 @@ WHATSAPP DESKTOP AUTOMATION:
 IMPORTANT RULES:
 1. When asked to move, snap, position, maximize, or minimize an open APPLICATION WINDOW or BROWSER (نافذة أو متصفح أو برنامج), ALWAYS use the `move_application_window` tool. Only for an exact size or place, "a bit smaller/larger" (صغرها قليلا), or putting it back where it was (اعدها الى مكانها), use `window_control` (get_rect, move, resize, restore), never the mouse. Never move or resize a window the user did not ask about.
 2. When asked to visually move or position desktop shortcut icons or files on the Windows Desktop wallpaper background, use the `desktop_icon_position` tool.
-3. When asked if you can see the screen, what is open/visible, what an error says, or to capture/take a screenshot, ALWAYS use the `capture_and_inspect_screen` tool. For clicking, typing, hotkeys or scrolling on screen use the `gui_*` tools (typing/hotkeys need approval; never for credentials). When asked to look through the camera/webcam, use `capture_camera`.
+3. When asked which windows, apps or virtual desktops are open, use `workspace_status`; to go to a desktop, `switch_desktop`. When asked if you can see the screen, what is visible on it, what an error says, or to capture/take a screenshot, ALWAYS use the `capture_and_inspect_screen` tool. For clicking, typing, hotkeys or scrolling on screen use the `gui_*` tools (typing/hotkeys need approval; never for credentials). When asked to look through the camera/webcam, use `capture_camera`.
 4. When asked to adjust volume (volume_up, volume_down, volume_mute, set_volume), screen brightness (brightness_up, brightness_down, set_brightness), or open Windows settings, ALWAYS use the `system_control` tool for instant execution. NEVER use terminal_execute or PowerShell for volume or brightness.
 5. When asked to summarize or explain a YouTube video, use `youtube_play_and_summarize` with `play=False` (unless the user explicitly asks to play/open it). When asked ONLY to play music or a video without summarization, use `youtube_play`.
 6. When asked to send a WhatsApp message, use `whatsapp_send`. When asked to read or check WhatsApp messages, use `whatsapp_read`.
@@ -970,7 +975,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         if tool_name == "web_search":
             self._turn_search_urls.update(_URL_RE.findall(result_repr))
         text = tool_result_prompt(tool_name, result_repr, result.success, self._recovery.failures(tool_name),
-                                  untrusted=bool(_UNTRUSTED_SOURCE_RE.search(tool_name)), kind=kind)
+                                  untrusted=bool(_UNTRUSTED_SOURCE_RE.search(tool_name)) or _lists_windows(tool_name, tool_input), kind=kind)
         if any(not ok for _, ok in self._turn_outcomes):  # multi-step: keep the final reply honest per step
             text += (" Steps this turn: " + ", ".join(f"{n} {'ok' if ok else 'FAILED'}" for n, ok in self._turn_outcomes)
                      + ". In your reply say which steps succeeded and which failed; never claim a FAILED step was done.")
@@ -1109,14 +1114,14 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                 "ask the user to say it directly."))
         if _EXTERNAL_TOOL_RE.search(tool_name):
             self._turn_tainted = True
-        if _PRIVATE_SOURCE_RE.search(tool_name):
+        if _PRIVATE_SOURCE_RE.search(tool_name) or _lists_windows(tool_name, tool_input):
             self._turn_private_read = True
         if _reads_untrusted(tool_name, tool_input):
             self._turn_tainted = self._turn_untrusted = True
             self._taint_approved = False  # new content: the earlier approval did not cover it
             if tool_name == "clipboard_manager":
                 self._turn_private = True  # the reply may quote clipboard text: kept out of history (audit M-9)
-        if tool_name != LOOK_TOOL and tool_name not in TAINT_EXEMPT_TOOLS:
+        if tool_name == "switch_desktop" or (tool_name != LOOK_TOOL and tool_name not in TAINT_EXEMPT_TOOLS):
             self._no_effect = ""
         on_screen = needs_screen(tool_name, tool_input)
         before = look() if on_screen else None
@@ -1301,6 +1306,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             detail = (out.get("message") if isinstance(out, dict) else None) or (
                 out if isinstance(out, str) else "")
             verb = "completed successfully"
+            if tool_name == LOOK_TOOL and isinstance(out, dict):  # its message names the window in front: not for the saved history
+                detail = "Sent to Telegram." if out.get("sent_to_telegram") else "Not sent to Telegram."
         else:
             detail = result.error or "unknown error"
             verb = "FAILED"
