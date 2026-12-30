@@ -6,8 +6,10 @@ import platform
 import re
 from src.config.log import get_logger, redact_secrets
 import src.agent.screen_geometry as geo
+import src.agent.screen_find as screen_find
 from src.agent.permissions import foreground_is_password_prompt, foreground_is_shell, needs_approval_gui_hotkey, needs_approval_gui_type, protected_process_reason
 from src.agent.local_router import parse_move_command
+from src.agent.vision import MAX_WIDTH
 from src.agent.tools.base import ToolResult
 
 logger = get_logger(__name__)
@@ -729,6 +731,36 @@ def handle_gui_click(params: Dict[str, Any]) -> ToolResult:
         return ToolResult(success=True, output={"message": f"Clicked {button} x{clicks} at {where}."})
 
     return _run_gui(_do)
+
+
+def handle_screen_find(params: Dict[str, Any]) -> ToolResult:
+    """Where a text or control is in the active window, read on this PC. Never clicks; the picture OCR needs stays in memory."""
+    text = str(params.get("text") or "").strip()
+    if not text or len(text) > 100:
+        return ToolResult(success=False, output=None, error="screen_find needs the visible text to look for (max 100 characters).")
+    if foreground_is_password_prompt():
+        return ToolResult(success=False, output=None, error=_PASSWORD_PROMPT_ERROR)
+    import win32gui
+    screen = geo.screen_size()
+    windows = [w for w in _visible_windows() if not win32gui.IsIconic(w[0])]  # front to back, without Ultron's own popups
+    if not screen or not windows:
+        return ToolResult(success=False, output=None, error="There is no open window to search.")
+    front = win32gui.GetForegroundWindow()
+    hwnd, title = next((w for w in windows if w[0] == front), windows[0])
+    layer, matches, covered = screen_find.find(text, hwnd, screen)
+    out: Dict[str, Any] = {"found": bool(matches), "layer": layer, "window": redact_secrets(title), "matches": []}
+    if not matches:
+        hidden = ("It is behind another window: bring this window to the front, then search again. " if covered else "")
+        out["message"] = f"Not found in this window. {hidden}Otherwise look at it with capture_and_inspect_screen."
+        return ToolResult(success=True, output=out)
+    if not geo.last_screenshot_size():  # count in the pixels of a look from the start: a look before the click changes nothing then
+        geo.record_screenshot(screen if screen[0] <= MAX_WIDTH else (MAX_WIDTH, round(screen[1] * MAX_WIDTH / screen[0])))
+    for m in matches:
+        x, y = geo.map_from_screen(*m.point, screen)
+        box = [*geo.map_from_screen(*m.box[:2], screen), *geo.map_from_screen(*m.box[2:], screen)]
+        out["matches"].append({"label": redact_secrets(m.label), "type": m.kind, "x": x, "y": y, "box": box})
+    out["message"] = "Pass the x and y of the right match to gui_click as they are."
+    return ToolResult(success=True, output=out)
 
 
 def handle_gui_type(params: Dict[str, Any], approved: bool = False) -> ToolResult:

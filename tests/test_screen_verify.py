@@ -252,6 +252,43 @@ def test_a_screen_that_cannot_be_captured_is_never_called_a_success(ultron, desk
     assert "can't confirm" in reply and desk.clicks == 1
 
 
+# ------------------------------------------------------- at most 5 pictures per turn
+
+def _pictures(ex):
+    """Pictures the model really got, over all its calls (only the newest one stays in the messages)."""
+    return sum(any(b.get("type") == "image" for b in sent[-1]["content"]) for sent in ex.sent if isinstance(sent[-1]["content"], list))
+
+
+def test_the_sixth_look_of_a_turn_is_refused_and_a_new_turn_may_look_again(ultron):
+    ultron.script(*[_tu(LOOK)] * 7, _text("I could not find it."), _tu(LOOK), _text("Here it is."))
+    ultron._process_sync("find the red icon")
+    assert _pictures(ultron) == 5
+    ultron._process_sync("find the blue icon")
+    assert _pictures(ultron) == 6
+
+
+def test_a_click_that_could_not_be_checked_is_never_called_a_success(ultron, desk):
+    """No pictures left: the click still runs, and the reply says that it was not confirmed."""
+    desk.changes_after = 0
+    ultron.script(_tu("gui_click", **CLICK), *[_tu(LOOK)] * 5, _tu("gui_click", x=5, y=5), _text("Done!"), _text("Done!"))
+    ultron._process_sync("click both")
+    _approve(ultron)
+    assert desk.clicks == 2 and _pictures(ultron) == 5
+    assert "can't confirm" in ultron._messages[-1].content
+
+
+def test_approvals_do_not_give_a_turn_more_pictures(ultron, desk):
+    """A click after each look waits for approval: the resumed turn goes on counting."""
+    desk.changes_after = 0
+    clicks = [_tu("gui_click", x=i, y=i) for i in range(4)]
+    ultron.script(_tu(LOOK), clicks[0], _tu(LOOK), clicks[1], _tu(LOOK), clicks[2], _tu(LOOK), clicks[3], _tu(LOOK),
+                  _tu(LOOK), _text("I could not find it."))
+    ultron._process_sync("click all four")
+    for _ in clicks:
+        _approve(ultron)
+    assert desk.clicks == 4 and _pictures(ultron) == 5
+
+
 @pytest.mark.parametrize("changes_after, verified", [(0, True), (None, False)])
 def test_an_app_without_a_process_check_is_checked_on_the_screen(ultron, desk, monkeypatch, changes_after, verified):
     desk.changes_after = changes_after

@@ -70,6 +70,7 @@ RETRYABLE_TOOLS = frozenset({"file_search", "file_list", "system_info", "process
 # Usually called once per item: after an approval the turn resumes when a folder was listed, so the other items still run.
 FILE_BATCH_TOOLS = frozenset({"file_move", "file_copy", "file_delete"})
 LOOK_TOOL = "capture_and_inspect_screen"
+MAX_LOOKS = 5  # pictures sent to the model per turn, the checks after an action included; approvals do not restart the count
 # Shortcuts that only move the focus: often no visible effect, and harmless to press again.
 _NAVIGATION_KEYS = frozenset({"tab", "shift", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"})
 _SCREEN_NOTES = {  # what is known -> (English, Arabic); added to a reply that hides it
@@ -263,11 +264,11 @@ class PermissionRequest:
 # rest of the turn (prompt-injection guard), and the result reaches the model wrapped as untrusted data.
 _UNTRUSTED_SOURCE_RE = re.compile(r"^(?:gmail_(?:list|read)|browser_(?:read_page|list_tabs)|web_fetch|web_search|research|whatsapp_read"
                                   r"|youtube_play_and_summarize"  # transcript/description is third-party text
-                                  r"|file_read|note_read|clipboard_manager|capture_and_inspect_screen|capture_camera"
+                                  r"|file_read|note_read|clipboard_manager|capture_and_inspect_screen|screen_find|capture_camera"
                                   r"|(?:word|deck|grid|pdf)craft_read|steam_search_store"
                                   r"|claude_code_run|browser_video_control)")
 # Sources that return the user's private data: after one, a web_fetch URL could carry it out.
-_PRIVATE_SOURCE_RE = re.compile(r"^(?:file_read|gmail_|note_read|clipboard_manager|capture_and_inspect_screen|capture_camera"
+_PRIVATE_SOURCE_RE = re.compile(r"^(?:file_read|gmail_|note_read|clipboard_manager|capture_and_inspect_screen|screen_find|capture_camera"
                                 r"|(?:pdf|word|deck|grid)craft_read)")
 _URL_RE = re.compile(r"https?://[^\s\"'<>\,)\]}]+")
 _RESUME_CTX_TTL = 600.0  # seconds; far above the approval TTL (120 s default)
@@ -284,7 +285,7 @@ TAINT_EXEMPT_TOOLS = frozenset({
     "web_fetch", "web_search", "research", "gmail_list_messages", "gmail_read_message", "browser_list_tabs", "browser_read_page",
     "todo_list", "note_list", "note_read", "list_reminders", "list_scheduled_tasks", "list_battery_alerts", "steam_list_installed",
     "steam_library", "steam_search_store", "deckcraft_read", "wordcraft_read", "gridcraft_read", "pdfcraft_read",
-    "app_close", "window_close",
+    "screen_find", "app_close", "window_close",
 })
 # All that may run while answering a question about earlier work: reads and a look at the screen.
 AUDIT_TOOLS = (TAINT_EXEMPT_TOOLS - {"app_close", "window_close"}) | {"capture_and_inspect_screen"}
@@ -780,15 +781,15 @@ WINDOW MANAGEMENT vs DESKTOP ICONS (CRITICAL DISTINCTION):
 SCREEN VISION & CAPABILITIES:
 - You CAN see the user's PC screen: `capture_and_inspect_screen` captures the desktop and attaches the screenshot as an image you can actually look at (text, errors, buttons, UI elements).
 - When asked if you can see the screen, what is on the screen, to read an error, or to inspect the user's workspace, NEVER say "No" or claim that you lack vision or eyes. ALWAYS use `capture_and_inspect_screen`, then describe what you really see in the image. Never invent screen content you have not captured.
-- Looking is silent: use it on your own whenever you need to find a button, dialog or field, or to check that an action worked. Do not mention it or describe the screen unless the user asks what is visible. Set send_to_telegram=true only when the user asks to receive the screenshot.
+- Looking is silent: use it on your own when `screen_find` cannot find a button, dialog or field, or to check that an action worked. Do not mention it or describe the screen unless the user asks what is visible. Set send_to_telegram=true only when the user asks to receive the screenshot.
 
 WEBCAM VISION:
 - You CAN see through the user's webcam: `capture_camera` takes one photo and attaches it as an image (instant when the background camera is on). When the user asks you to look through the camera, see them, or identify/describe something they are holding or showing, ALWAYS call it, then answer ONLY the question asked (e.g. "what am I holding?" -> just name the item; no background, room or location unless asked). For "what did I move?" / "what changed?" call it with `compare_seconds_ago` (e.g. 5) to get an earlier frame and the current one, and compare them. `camera_start` / `camera_stop` turn the background camera on/off when asked. Never claim you have no camera access, and only look when the user asks: camera frames are never sent to you otherwise.
 
 GUI AUTOMATION:
 - You CAN operate the mouse and keyboard. `gui_click` and `gui_scroll` run immediately when the user asks. `gui_type` and `gui_hotkey` are shown to the user for approval first: call them directly (never ask permission in text; the gate sends the approval card). To open/toggle the VS Code terminal send `ctrl+j`, never ctrl+backtick (fails on non-US layouts). After focusing a window, call `gui_hotkey` in the same turn; never stop to ask. To swap/reverse a split-screen layout, reposition BOTH windows (left<->right) in the same turn. If declined or pending, say so and do NOT claim it happened.
-- Look first: capture the screen, then pass `gui_click` the x/y pixel position on the screenshot you were shown. Do NOT scale coordinates yourself: the tool maps them to the real screen using the capture's `screenshot_size` and `screen_size`. Act, then capture again to verify the result: confirm it in one short sentence, or say what did not change. If it is still loading, look once more; never send the same click, text or Enter twice to make sure.
-- When the user explicitly asks to click a visible UI element (e.g. "click System"), capture the screen if you do not have a current view, then call `gui_click` in the same turn. Do NOT ask "Should I click it?" for click or scroll requests.
+- Find the target first: call `screen_find` with its text and pass the x/y of the right match to `gui_click` as they are. Only when it finds nothing (an icon without a name, a picture), capture the screen and pass the x/y pixel position on the screenshot you were shown. Do NOT scale coordinates yourself: the tool maps them to the real screen using the capture's `screenshot_size` and `screen_size`. Act, then capture again to verify the result: confirm it in one short sentence, or say what did not change. If it is still loading, look once more; never send the same click, text or Enter twice to make sure.
+- When the user explicitly asks to click a visible UI element (e.g. "click System"), call `screen_find`, then `gui_click` in the same turn. Do NOT ask "Should I click it?" for click or scroll requests.
 - NEVER type into password, PIN, passcode or other credential fields, never type secrets, API keys or tokens, and never handle credentials: if a sign-in or password prompt appears, stop and ask the user to enter it themselves.
 - Prefer dedicated tools (app_open, whatsapp_send, ...) over GUI automation when one exists.
 
@@ -1457,6 +1458,11 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             return ToolResult(success=False, output=None, error=(
                 "Not sent again: this exact input was just sent and nothing on the screen changed. Sending it twice could do it twice. "
                 "Look at the screen, then use another target or tell the user what did not happen."))
+
+        if tool_name == LOOK_TOOL and self._turn_outcomes.count((LOOK_TOOL, True)) >= MAX_LOOKS:
+            return ToolResult(success=False, output=None, error=(  # an unchecked action stays "not seen": _screen_note() says so
+                f"Not looked: {MAX_LOOKS} pictures of the screen are the limit for one request. Do not look again. Use screen_find, "
+                "or tell the user what you could not confirm."))
 
         # Looking is a read like file_read; sending the picture to a phone is not, so that still asks.
         silent_look = tool_name == LOOK_TOOL and not _as_bool((tool_input or {}).get("send_to_telegram"))
