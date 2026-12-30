@@ -22,6 +22,8 @@ APP, OTHER, POPUP, HUD = 10, 20, 11, 30  # windows; POPUP is a menu of APP's own
 BUTTON, INPUT, TEXT, PANE = 50000, 50004, 50020, 50033  # UI Automation control types
 FILLER = [Element(TEXT, f"row {i}", (0, 0, 5, 5), False) for i in range(60)]  # a tree that is clearly loaded
 
+WINDOW_COLOR = (1, 2, 3)  # the window's own picture; the screen is white
+
 
 class Desk:
     """One screen with APP in front. ``reads``: what UI Automation returns, one entry per read (the last one repeats)."""
@@ -29,6 +31,7 @@ class Desk:
     def __init__(self):
         self.size, self.rect, self.front = (1920, 1080), (0, 0, 1920, 1080), APP
         self.reads, self.lines, self.top = [FILLER], [], lambda x, y: APP
+        self.behind = []  # what OCR reads in the window's own picture, which other windows do not cover
         self.read_count, self.pictures, self.arabic = 0, [], None
         self.pg = MagicMock()
         self.pg.size.side_effect = lambda: self.size
@@ -44,6 +47,8 @@ class Desk:
     def read_lines(self, image, arabic):
         self.pictures.append(image.size)
         self.arabic = arabic
+        if image.getpixel((0, 0)) == WINDOW_COLOR:
+            return self.behind
         if isinstance(self.lines, Exception):
             raise self.lines
         return self.lines
@@ -66,6 +71,14 @@ def desk(monkeypatch):
     monkeypatch.setattr(screen_find, "_window_at", lambda x, y: d.top(x, y))
     monkeypatch.setattr(screen_find, "_same_app", lambda a, b: {a, b} <= {APP, POPUP})
     monkeypatch.setattr(screen_find, "grab_screen", lambda: Image.new("RGB", d.size, "white"))
+
+    def window():
+        left, top, right, bottom = d.rect
+        image = Image.new("RGB", (right - left, bottom - top))
+        image.putpixel((max(0, -left), max(0, -top)), WINDOW_COLOR)  # only the part on the screen starts with this color
+        return image
+    d.window = window
+    monkeypatch.setattr(screen_find, "grab_window", lambda hwnd: d.window())
     return d
 
 
@@ -244,6 +257,28 @@ def test_something_behind_another_window_is_not_a_place_to_click(desk):
     desk.top = lambda x, y: OTHER
     result = _find("Save")
     assert not result.output["found"] and "behind another window" in result.output["message"]
+
+
+@pytest.mark.parametrize("rect, size", [((0, 0, 1920, 1080), (1920, 1080)), ((-8, -8, 1928, 1048), (1920, 1048))])
+def test_text_behind_another_window_is_reported_but_never_a_place_to_click(desk, rect, size):
+    desk.rect = rect  # a maximized window reaches past the screen's edges
+    desk.behind = [_line(("Save", (100, 100, 200, 130)))]
+    desk.top = lambda x, y: OTHER if x < 900 else APP
+    result = _find("Save")
+    assert not result.output["found"] and result.output["matches"] == []
+    assert "behind another window" in result.output["message"] and desk.pictures == [size, size]
+
+
+def test_a_window_nothing_covers_is_read_once(desk):
+    desk.behind = [_line(("Save", (100, 100, 200, 130)))]  # cannot happen: it would be on the screen too
+    assert "behind another window" not in _find("Save").output["message"] and len(desk.pictures) == 1
+
+
+def test_a_covered_window_that_cannot_be_captured_is_only_not_found(desk, caplog):
+    desk.top = lambda x, y: OTHER
+    desk.window = MagicMock(side_effect=OSError("SECRET-ERROR"))
+    result = _find("Save")
+    assert result.success and not result.output["found"] and "SECRET" not in caplog.text
 
 
 def test_text_in_an_open_menu_of_the_same_app_can_be_clicked(desk):

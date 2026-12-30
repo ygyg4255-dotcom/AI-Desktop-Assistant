@@ -48,7 +48,8 @@ def handle_cancel_reminder(params: Dict[str, Any]) -> ToolResult:
 # then, and the approval is stored with the task. Firing never speaks.
 # ---------------------------------------------------------------------------
 
-_UNSCHEDULABLE = frozenset({"gui_click", "gui_scroll", "window_control", "network_control", "clipboard_manager"})
+_UNSCHEDULABLE = frozenset({"gui_click", "gui_scroll", "window_control", "network_control", "clipboard_manager",
+                            "recipe"})  # a run only returns its steps: unattended it would report success and do nothing
 
 
 def _schedule_gate(name: str, args: Dict[str, Any]) -> tuple:

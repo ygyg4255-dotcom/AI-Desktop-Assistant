@@ -19,7 +19,7 @@ from src.agent.tools.base import ToolResult, _as_bool, strip_internal_keys
 from src.agent.tools.registry import ToolRegistry, create_default_registry
 from src.agent.working_state import OPEN_STATUSES, WorkingState, receipts_text
 from src.agent.tool_router import PARALLEL_SAFE, ToolRouter
-from src.agent.recovery import MAY_HAVE_WORKED, Recovery, crash_site, failure_reason, repeat_question
+from src.agent.recovery import MAY_HAVE_WORKED, Recovery, failure_reason, repeat_question
 from src.agent.complexity import classify_turn
 from src.services import usage_tracker
 from src.agent.permissions import PermissionGate, PermissionLevel
@@ -29,6 +29,8 @@ from src.agent.approvals import (
     describe_action_ar,
     describe_command,
     describe_icon_moves,
+    describe_recipe,
+    hud_only,
     pin_prompt_ar,
     POSITIONS_AR,
     CHANNEL_HUD,
@@ -41,7 +43,7 @@ from src.agent.history import HISTORY_FILENAME, PersistentHistory
 from src.agent.vision import CAMERA_PLACEHOLDER, SCREENSHOT_PLACEHOLDER, strip_image_data
 from src.agent.memory import ACTIVE_WINDOW, ConversationMemory
 import src.agent.memory_store as memory_store
-from src.services import habit_tracker, memory_service, scheduler, user_profile
+from src.services import habit_tracker, memory_service, recipes, scheduler, user_profile
 from src.services.user_profile import read_profile
 from src.agent.tools.system import register_model_client
 from src.agent.verifiers import GUI_TOOLS, VERIFIERS, check_battery_alert_claim, look, needs_screen, screen_changed, verify_result
@@ -51,7 +53,7 @@ from src.services.ai_client import AIClient, Message
 from src.services.hud_status import get_hud_status, update_hud_status
 from src.services.model_router import ModelRouter
 from src.services.sentence_chunker import SentenceChunker
-from src.config.log import get_logger, redact_secrets
+from src.config.log import crash_site, get_logger, redact_secrets
 from src.config.paths import get_desktop_dir
 from src.config.settings import get_config_value
 
@@ -1143,6 +1145,10 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._working_state.update(tool_name, tool_input, result.output)
             if tool_name == "load_tool_pack":
                 self._tool_router.activate(str(tool_input.get("pack_name") or "").strip())
+            if tool_name == "recipe" and "steps" in result.output:
+                self._tool_router.activate_for([s["tool"] for s in result.output["steps"]])
+            if self._recovery.is_action(tool_name, tool_input):
+                self._working_state.add_step(tool_name, strip_internal_keys(tool_input))
             if tool_name == "capture_and_inspect_screen" and isinstance(result.output, dict):
                 check = self._working_state.recheck_icons()
                 if check:  # the real positions, next to the picture
@@ -1219,6 +1225,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         """Run a tool the user approved out-of-band, with exactly the stored args."""
         with self._run_lock:  # L-12: never mutate turn/taint state while another turn runs
             self._screen_action = None  # another turn's; the paused turn's own one is in its resume context
+            self._working_state.approved(args_hash(tool_name, tool_input))
             return self._run_approved_locked(tool_name, tool_input)
 
     def _run_approved_locked(self, tool_name: str, tool_input: Dict[str, Any]) -> ToolResult:
@@ -1313,6 +1320,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         secs = int(DEFAULT_TTL)
         if tool_name == "terminal_execute":
             summary = describe_command(args or {}, arabic=False)
+        if origin == CHANNEL_TELEGRAM and hud_only(tool_name, args or {}):
+            origin = CHANNEL_HUD
         if pin and origin == CHANNEL_TELEGRAM:
             return pin_prompt_ar(tool_name, args or {}, summary) if arabic else f"PIN needed: {' '.join(summary.split())}"
         if pin:
@@ -1325,7 +1334,9 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         else:
             where_en, where_ar = "approve or deny it in the HUD approvals panel", "وافق أو ارفض من لوحة الموافقات في الواجهة"
         if arabic:
-            return f"بانتظار موافقتك: {describe_action_ar(tool_name, args or {}, summary)}. {where_ar} (تنتهي خلال {secs} ثانية)."
+            what = (describe_recipe(args or {}, arabic=True, steps=False) if tool_name == "recipe"  # spoken and kept: without its steps
+                    else describe_action_ar(tool_name, args or {}, summary))
+            return f"بانتظار موافقتك: {what}. {where_ar} (تنتهي خلال {secs} ثانية)."
         return f"Waiting for your approval: {summary}. To continue, {where_en} (expires in {secs}s)."
 
     def _request_approval(self, tool_name: str, tool_input: Dict[str, Any], result: ToolResult,
@@ -1347,15 +1358,17 @@ Available tools are provided in the tool definitions. Use them responsibly."""
                         describe_command(tool_input, arabic=False) if tool_name == "terminal_execute" else tool_input.get("action_name"))
         self._pending_permission = None
         self._working_state.record(tool_name, tool_input)  # pending until it really runs
+        self._working_state.wait_for_approval(args_hash(tool_name, strip_internal_keys(tool_input)))
         if self._approvals is None:
             return (f"يتطلب هذا الإجراء موافقة ولم يتم تنفيذه: {summary}" if arabic
                     else f"This action needs approval and was not run: {summary}")
         prompt = self.approval_wait_message(self._origin, tool_name, summary, arabic,
                                             pin=self._approvals.pin_required, args=strip_internal_keys(tool_input))
-        if self._recovery.may_repeat_action(tool_name, tool_input) and MAY_HAVE_WORKED[arabic] not in prompt:
+        repeat = self._recovery.may_repeat_action(tool_name, tool_input)
+        if repeat and MAY_HAVE_WORKED[arabic] not in prompt:
             prompt = f"{'انتبه: ' if arabic else 'Careful: '}{MAY_HAVE_WORKED[arabic]}. {prompt}"
         rid = self._approvals.create_request(
-            tool_name, strip_internal_keys(tool_input), channel=self._origin, summary=summary, prompt=prompt
+            tool_name, strip_internal_keys(tool_input), channel=self._origin, summary=summary, prompt=prompt, repeat=repeat
         )
         req = self._approvals.get(rid)
         if req is not None:
@@ -1382,7 +1395,8 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             self._working_state.record(u["name"], u["input"])
         # A command's output is for the model to read: answer from it, or go on with what the user asked (a move by size).
         # An on-screen action is looked at before the user hears that it worked.
-        more_steps = more_steps or tool_name == "terminal_execute" or tool_name in GUI_TOOLS or (
+        # A recipe's run only returned the steps: they come next.
+        more_steps = more_steps or tool_name == "terminal_execute" or (tool_name == "recipe" and tool_input.get("action") == "run") or tool_name in GUI_TOOLS or (
             tool_name in FILE_BATCH_TOOLS and self._working_state.listing() is not None)
         if more_steps and self._approvals is not None:
             now = time.monotonic()
@@ -1467,6 +1481,12 @@ Available tools are provided in the tool definitions. Use them responsibly."""
             return ToolResult(success=False, output=None, error=(
                 "Not run: the user only asked about earlier work. Answer from the item status in [Active Context] "
                 "or a read-only check, and offer to retry what is not done."))
+
+        if tool_name == "recipe" and str((tool_input or {}).get("action") or "").strip().lower() == "save":
+            try:  # before any gate asks: what really ran, never a list the model wrote
+                tool_input["steps"] = recipes.check_new(tool_input.get("name"), self._working_state.last_task())
+            except recipes.RecipeError as err:
+                return ToolResult(success=False, output=None, error=str(err))
 
         if tool_name == "desktop_icon_position":  # before the approval gate: never ask a PIN for an item the condition excludes
             outside = self._working_state.outside_size_filter(str((tool_input or {}).get("target") or ""), self._turn_seen[0])
@@ -2401,7 +2421,7 @@ Available tools are provided in the tool definitions. Use them responsibly."""
         self._state = AgentState.IDLE
 
     def clear_history(self, everything: bool = False) -> bool:
-        """Forget every conversation and saved memory; ``everything`` also deletes the profile and habits, never the routines.
+        """Forget every conversation and saved memory; ``everything`` also deletes the profile and habits, never the routines and recipes.
 
         False when something could not be deleted (in use by another program)."""
         self._messages = []

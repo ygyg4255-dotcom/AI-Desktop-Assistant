@@ -973,7 +973,7 @@
   // 10. Memories modal: what Ultron has saved, one tab per store. Text is always set via textContent.
   const memListEl = byId('memories-list');
   const MEM_EMPTY = { memories: 'No saved facts or preferences.', profile: 'The profile is empty.', habits: 'No habits recorded.',
-    routines: 'No saved routines. Ask Ultron to save one.' };
+    routines: 'No saved routines. Ask Ultron to save one.', recipes: 'No saved recipes. After a task, say "save that as" and a name.' };
   const STEP_LABEL = { open_app: 'App', open_folder: 'Folder', open_url: 'Link' };
   let memTab = 'memories';
   let memData = {};
@@ -1049,6 +1049,9 @@
     routines: (list) => list.flatMap((r) => [
       memRow({ store: 'routine' }, r.name, `${r.steps.length} step(s)`, 40, true),
       ...r.steps.map((s, i) => memRow({ store: 'step', routine: r.name, id: i }, s.value, STEP_LABEL[s.type], 500, false))]),
+    recipes: (list) => list.flatMap((r) => [  // the steps can only be read: they are what was approved
+      memRow({ store: 'recipe' }, r.name, `${r.steps.length} step(s)`, 0, true),
+      ...r.steps.map((s, i) => memRow({ store: 'step' }, s.value, `Step ${i + 1}`, 0, false))]),
   };
   function renderMemories() {
     const data = memData[memTab];

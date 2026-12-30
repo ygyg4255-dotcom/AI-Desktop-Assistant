@@ -343,6 +343,36 @@ def describe_rule(args: Dict[str, Any], arabic: bool) -> str:
     return f"Rule '{name}': when {when}, notify you" + (f", then: {'; '.join(steps)}" if steps else "")
 
 
+TELEGRAM_CARD = 300  # characters of an action on a Telegram card
+
+
+def recipe_step(step: Any) -> str:
+    """One step on one line, with its exact arguments (secrets redacted)."""
+    step = step if isinstance(step, dict) else {}
+    args = step.get("args") if isinstance(step.get("args"), dict) else {}
+    shown = ", ".join(f"{k}={v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=repr)}" for k, v in args.items())
+    return redact_secrets(_clean(f"{step.get('tool')}: {shown}"))
+
+
+def describe_recipe(args: Dict[str, Any], arabic: bool, steps: bool = True) -> str:
+    """A ``recipe`` call; a save with every step, one per line: this is what the owner approves."""
+    action, name = str(args.get("action") or "").strip().lower(), redact_secrets(_clean(args.get("name"), 40))
+    if action != "save":
+        verb = {"run": ("Run", "تشغيل"), "delete": ("Delete", "حذف")}.get(action, ("Open", "فتح"))[arabic]
+        return f"{verb} الوصفة «{name}»" if arabic else f"{verb} the recipe '{name}'"
+    saved = args.get("steps") if isinstance(args.get("steps"), list) else []
+    head = f"حفظ الوصفة «{name}» (الخطوات: {len(saved)})" if arabic else f"Save the recipe '{name}' ({len(saved)} steps)"
+    return "\n".join([head, *(f"{n}) {recipe_step(s)}" for n, s in enumerate(saved, 1))]) if steps else head
+
+
+def hud_only(tool_name: str, args: Dict[str, Any]) -> bool:
+    """A recipe is approved where all of it can be read: Telegram cuts a long card and never gets the text of a command."""
+    if tool_name != "recipe" or str((args or {}).get("action") or "").strip().lower() != "save":
+        return False
+    command = re.search("terminal_execute|claude_code_run", summarize_args(args))  # also inside a scheduled action or a watch rule
+    return bool(command) or len(describe_recipe(args, arabic=True)) > TELEGRAM_CARD
+
+
 def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") -> str:
     """Plain-language one-line description of a gated call (no raw args or code, secrets redacted)."""
     args = args or {}
@@ -388,6 +418,8 @@ def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") ->
         return f"Schedule for {a.get('run_at_or_delay', 'later')}: {inner}"
     if tool_name == "create_rule":
         return describe_rule(args, arabic=False)
+    if tool_name == "recipe":
+        return describe_recipe(args, arabic=False)
     if tool_name in ("terminal_execute", "claude_code_run"):
         return _command_card(tool_name, a, "Command" if tool_name == "terminal_execute" else "Coding task",
                              "Model's summary (unverified)")
@@ -423,6 +455,8 @@ def describe_action_ar(tool_name: str, args: Dict[str, Any], fallback: str = "")
         return f"جدولة ({_clean(a.get('run_at_or_delay') or 'لاحقا', 40)}): {inner}"
     if tool_name == "create_rule":
         return describe_rule(args, arabic=True)
+    if tool_name == "recipe":
+        return describe_recipe(args, arabic=True)
     if tool_name == "terminal_execute":
         said = _clean(a.get("summary"), 150)
         return describe_command(args, arabic=True) + (f"\nملخص النموذج (غير موثّق): {said}" if said else "")
@@ -588,8 +622,9 @@ class ApprovalManager:
 
     # -- lifecycle ------------------------------------------------------
     def create_request(self, tool_name: str, args: Dict[str, Any], channel: str, summary: str = "",
-                       prompt: str = "") -> str:
-        """``prompt`` is what the user is told in the chat; the island shows it for as long as the request is open."""
+                       prompt: str = "", repeat: bool = False) -> str:
+        """``prompt`` is what the user is told in the chat; the island shows it for as long as the request is open.
+        ``repeat``: an earlier try may already have worked, so the Telegram card has to say so."""
         frozen_args = copy.deepcopy(dict(args or {}))
         now = self._clock()
         req = ApprovalRequest(
@@ -601,8 +636,9 @@ class ApprovalManager:
             summary=describe_action(tool_name, frozen_args, summary),
             created_at=now,
             expires_at=now + self._ttl,
-            approver_channels=APPROVERS_BY_ORIGIN.get(channel, frozenset({CHANNEL_HUD})),
-            meta={"prompt": prompt},
+            approver_channels=(frozenset({CHANNEL_HUD}) if hud_only(tool_name, frozen_args)
+                               else APPROVERS_BY_ORIGIN.get(channel, frozenset({CHANNEL_HUD}))),
+            meta={"prompt": prompt, "repeat": repeat},
         )
         with self._lock:
             self._requests[req.id] = req

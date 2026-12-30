@@ -200,6 +200,7 @@ button { font-family: inherit; color: inherit; }
 .search::placeholder, .command-input::placeholder { color: #90909b; }
 .pills { display: flex; gap: 6px; margin-bottom: 8px; }
 .pills button { flex: 1; height: 24px; border: 1px solid rgba(255, 70, 85, 0.3); border-radius: 7px; background: rgba(0, 0, 0, 0.35); font-size: 11.5px; white-space: nowrap; cursor: pointer; }
+#memory-tabs button { flex: 1 1 auto; padding: 0 8px; }  /* five tabs: the long label needs more room than the others */
 .pills button:hover { border-color: #ff5a68; }
 .pills [aria-pressed="true"] { background: #c71528; border-color: #ff5a68; font-weight: 600; }
 

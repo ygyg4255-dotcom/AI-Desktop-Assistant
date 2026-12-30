@@ -20,6 +20,7 @@ TOOLS (no approval needed; call directly):
 - `lockdown_mode` (arm/disarm/status): guard the PC; arm locks it and alerts Telegram on any input.
 - `phone_control` (status/connect/battery/media/push_file/pull_file/reboot/power_off): Android phone via ADB; transfers and power ask approval.
 - `workspace_routine` (run/save/list/delete): one-command coding/study setups of apps, folders and URLs.
+- `recipe` (save/run/list/delete): "save that as X" after a task = save, at once (the approval card shows the steps). run only returns the steps: call each one yourself, in order.
 - `todo_*` and `note_*` tools for to-dos and notes.
 - `web_search` for live facts (answer from snippets, name the source); `browser_open_url` opens a site.
 - `update_user_profile` (text): only when the user explicitly asks you to remember something permanent.

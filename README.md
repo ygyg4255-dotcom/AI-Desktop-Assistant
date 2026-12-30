@@ -33,6 +33,7 @@ The HUD, the tools, the saved memory and the wake-word speech recognition run on
 - **Multi-provider models**: Anthropic Claude by default, switchable live to OpenAI, Gemini, Ollama or a custom OpenAI-compatible endpoint.
 - **Workspaces / Routines**: one command launches a saved setup of apps, folders and URLs.
 - **Persistent memory**: a user profile, a rolling conversation summary and long-term facts (SQLite + FTS5). The HUD's Memories window lists them with your habits and saved routines, and lets you edit or delete each one.
+- **Recipes**: after a task, say "save that as X" and Ultron keeps the exact steps that worked, once you have approved them. "Run my recipe X" does them again, and every step still passes the permission gate.
 - **Standalone Windows `.exe`**: `python build_exe.py` produces a self-contained build with no personal data inside.
 
 ### More tools

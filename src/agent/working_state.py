@@ -2,6 +2,7 @@
 
 Updated from successful tool results; rendered as a compact ``[Active Context]`` block.
 """
+import copy
 import json
 import re
 import time
@@ -14,6 +15,7 @@ from src.config.paths import get_desktop_dir
 logger = get_logger(__name__)
 
 _MAX_EMAILS = 5
+_MAX_TASKS = 5
 _LISTING_TTL = 900.0  # seconds; an older folder listing or item status is too stale to act on
 # tool -> (input key that names the item, its status once the tool succeeded)
 _ITEM_TOOLS = {"desktop_icon_position": ("target", "moved"), "file_move": ("source", "moved"), "file_copy": ("source", "copied"),
@@ -132,11 +134,31 @@ class WorkingState:
         self._screen_ts: Optional[float] = None  # last look or on-screen input; None once a WhatsApp chat was used after it
         self._items: Dict[str, Dict[str, Any]] = {}  # name -> {name, status, detail, turn, ts[, xy]}, last touched last
         self._turn = 0
+        self._tasks: List[Dict[str, Any]] = [{"steps": [], "waiting": ""}]  # one per user message, the current one last
 
     def begin_turn(self) -> None:
         """A new user message (a turn resumed after an approval is still the same one)."""
         self._turn += 1
+        self._tasks = [t for t in self._tasks if t["steps"] or t["waiting"]][-_MAX_TASKS:] + [{"steps": [], "waiting": ""}]
         self._items = {i["name"].lower(): i for i in self.items()}  # drop the expired ones
+
+    def add_step(self, tool_name: str, args: Dict[str, Any]) -> None:
+        """An action of the current task worked: a recipe can be made of these."""
+        self._tasks[-1]["steps"].append({"tool": tool_name, "args": copy.deepcopy(args)})
+
+    def wait_for_approval(self, call: str) -> None:
+        """The current task stops at this call (its args hash)."""
+        self._tasks[-1]["waiting"] = call
+
+    def approved(self, call: str) -> None:
+        """The call runs now: it and what follows belong to the task that asked, even if another message came in between."""
+        task = next((t for t in reversed(self._tasks) if t["waiting"] == call), {"steps": []})
+        self._tasks = [t for t in self._tasks if t is not task] + [task]
+        task["waiting"] = ""
+
+    def last_task(self) -> List[Dict[str, Any]]:
+        """The actions that worked in the latest task that had any."""
+        return next((t["steps"] for t in reversed(self._tasks) if t["steps"]), [])
 
     def record(self, tool_name: str, tool_input: Dict[str, Any], result: Any = None) -> None:
         """Keep the per-item receipt of a call: done, failed, unverified, or pending (``result`` None: not run yet)."""

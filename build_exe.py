@@ -57,6 +57,13 @@ HIDDEN_IMPORTS = [
     "win32process",
     "pyautogui",
     "PIL.ImageGrab",
+    # Windows OCR (screen_find); the two foundation modules are only loaded by its native code
+    "winrt.windows.foundation",
+    "winrt.windows.foundation.collections",
+    "winrt.windows.globalization",
+    "winrt.windows.graphics.imaging",
+    "winrt.windows.media.ocr",
+    "winrt.windows.storage.streams",
     # Voice
     "pyttsx3.drivers",
     "pyttsx3.drivers.sapi5",

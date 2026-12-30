@@ -19,6 +19,7 @@ import os
 import re
 import sys
 import threading
+import traceback
 from pathlib import Path
 from typing import Optional
 
@@ -106,6 +107,12 @@ def redact_command_output(text: str) -> str:
     if live:  # longest first; \s* because PowerShell wraps long values
         text = re.sub("|".join(r"\s*".join(map(re.escape, "".join(v.split()))) for v in sorted(live, key=len, reverse=True)), "<redacted>", text)
     return _ENV_DUMP_LINE_RE.sub(r"\1<redacted>", redact_secrets(text))
+
+
+def crash_site(err: BaseException) -> str:
+    """Type and code location of a crash: all a log may say (S6), because the message can quote mail, files or names."""
+    frames = [f"{os.path.basename(f.f_code.co_filename)}:{line}" for f, line in traceback.walk_tb(err.__traceback__)]
+    return f"{type(err).__name__} at {' > '.join(frames[-5:])}"
 
 
 class RedactingFormatter(logging.Formatter):

@@ -481,13 +481,21 @@ def _routines_view() -> List[Dict[str, Any]]:
     return out
 
 
+def _recipes_view() -> List[Dict[str, Any]]:
+    from src.agent.approvals import recipe_step
+    from src.services import recipes
+    return [{"name": name, "steps": [{"tool": str(s.get("tool")), "value": recipe_step(s)} for s in (steps if isinstance(steps, list) else [])
+                                     if isinstance(s, dict)]} for name, steps in sorted(recipes.list_recipes().items())]
+
+
 def _saved_items() -> Dict[str, Any]:
     """Everything the Memories window lists; None for a store that cannot be read now, so it does not hide the others."""
     from src.agent import memory_store
     from src.services import habit_tracker, user_profile
     out: Dict[str, Any] = {}
     for name, read in (("memories", lambda: memory_store.get_store().list(1000)), ("profile", user_profile.shown_lines),
-                       ("habits", lambda: habit_tracker.get_habits(habit_tracker.MAX_HABITS)), ("routines", _routines_view)):
+                       ("habits", lambda: habit_tracker.get_habits(habit_tracker.MAX_HABITS)), ("routines", _routines_view),
+                       ("recipes", _recipes_view)):
         try:
             out[name] = read()
         except Exception as err:
@@ -518,7 +526,9 @@ def memories_route():
 def _change_saved(store: str, old: str, text: str, item_id: Any, routine: Any) -> bool:
     """Edit one saved item, or delete it when ``text`` is empty. False when it no longer is what the page showed."""
     from src.agent import memory_store
-    from src.services import habit_tracker, routines, user_profile
+    from src.services import habit_tracker, recipes, routines, user_profile
+    if store == "recipe":
+        return recipes.delete(old)
     if store == "memory":
         memories = memory_store.get_store()
         return memories.update(item_id, old, text, "hud") if text else memories.delete(item_id, old)
@@ -540,8 +550,8 @@ def memory_change_route():
     if data is None or set(data) - {"store", "action", "id", "routine", "old", "text"}:
         return _error(400, "invalid request")
     store, action, old, item_id = data.get("store"), data.get("action"), data.get("old"), data.get("id")
-    if (store not in ("memory", "profile", "habit", "routine", "step") or not isinstance(old, str) or not old
-            or action not in (("edit",) if store == "step" else ("edit", "delete"))
+    if (store not in ("memory", "profile", "habit", "routine", "step", "recipe") or not isinstance(old, str) or not old
+            or action not in {"step": ("edit",), "recipe": ("delete",)}.get(store, ("edit", "delete"))
             or (store in ("memory", "step") and not (type(item_id) is int and 0 <= item_id < 2 ** 63))
             or (store == "step" and not isinstance(data.get("routine"), str))):
         return _error(400, "invalid request")

@@ -139,6 +139,7 @@ class PermissionGate:
         "telegram_send_file",  # sensitive paths (secrets, Wi-Fi vault, browser data) ask
         "remember",  # secret-looking text asks (memory_store.looks_secret)
         "schedule_task",  # kind=action that needs approval (shutdown, DANGEROUS tools) asks at scheduling time
+        "recipe",  # save always asks; a run only returns the steps, and each one is gated when the model calls it
         "create_rule",  # asks when any action would (rule_action_gate), always for shutdown/restart/sleep
         "start_watch",  # only notifies; watching a sensitive file asks
         "lockdown_mode",  # only disarm asks (needs_approval_lockdown); arm/status run

@@ -3,7 +3,6 @@
 It never runs or approves anything: every retry is a normal tool call and passes the same permission and taint gates.
 """
 import re
-import traceback
 from pathlib import Path
 from typing import Any, Container, Dict, Set
 
@@ -24,7 +23,9 @@ _REFUSED_RE = re.compile(
     r"|must run as administrator|\b(?:permission|access)(?: is)? denied|blocked by (?:session|database)|cannot be (?:closed|scheduled)"
     r"|prompt-injection guard|ask the user to\b|^not (?:run|sent again):", re.IGNORECASE)
 _UNCLEAR_RE = re.compile(r"timed? ?out|connection ?(?:reset|aborted)|closed connection|failed to (?:send|receive)", re.IGNORECASE)
-_READ_ACTIONS = frozenset({"status", "battery", "now_playing", "wifi_status", "wifi_networks", "get", "history"})
+_READ_ACTIONS = frozenset({"status", "battery", "now_playing", "wifi_status", "wifi_networks", "get", "history", "list", "get_rect",
+                           "bluetooth_status", "bluetooth_devices"})
+_LOOKUPS = frozenset({"whatsapp_read", "get_user_habits", "search_conversation_archive", "capture_camera", "recipe"})
 
 
 class Recovery:
@@ -67,6 +68,10 @@ class Recovery:
         """This call could do something a second time."""
         return tool in self._unclear and not self._is_harmless(tool, args)
 
+    def is_action(self, tool: str, args: Dict[str, Any]) -> bool:
+        """It changed something, so it belongs in a recipe: not a read, and not the use of a recipe."""
+        return tool in ("app_close", "window_close") or not (tool in _LOOKUPS or self._is_harmless(tool, args))
+
     def _is_harmless(self, tool: str, args: Dict[str, Any]) -> bool:
         args = args or {}
         if tool == "terminal_execute":
@@ -89,9 +94,3 @@ def failure_reason(result: ToolResult) -> str:
         text = f"{text[:MAX_REASON_CHARS // 2]} … {text[-MAX_REASON_CHARS // 2:]}"
     code = out.get("exit_code")
     return f"Error{'' if code is None else f' (exit code {code})'}: {text}"
-
-
-def crash_site(err: BaseException) -> str:
-    """Type and code location of a crash: all a log may say (S6), because the message can quote mail, files or names."""
-    frames = [f"{Path(f.f_code.co_filename).name}:{line}" for f, line in traceback.walk_tb(err.__traceback__)]
-    return f"{type(err).__name__} at {' > '.join(frames[-5:])}"
