@@ -21,7 +21,7 @@ import psutil
 
 import src.agent.vision as vision
 from src.config import capabilities
-from src.config.log import get_logger, redact_secrets
+from src.config.log import crash_site, get_logger, redact_secrets
 from src.services import telegram_service
 from src.services.battery_monitor import REARM_MARGIN, BatteryMonitor
 
@@ -215,8 +215,8 @@ class EventWatcher:
                     if not stop.is_set():  # else whoever stopped it decides (an unaborted shutdown stays cancellable)
                         self._remove(rule)
                     return
-        except Exception:
-            logger.exception("Rule %s ended on an unexpected error", rule.id)
+        except Exception as err:
+            logger.error("Rule %s ended on an unexpected error: %s", rule.id, crash_site(err))
             self._remove(rule)
             self._tell(rule, "stopped because of an internal error.", "توقفت بسبب خطأ داخلي.")
 
@@ -235,8 +235,8 @@ class EventWatcher:
             met = self._check(rule, now)
         except _Stopped as end:
             return self._end(rule, end)
-        except Exception:
-            logger.exception("Rule %s: check failed", rule.id)
+        except Exception as err:
+            logger.error("Rule %s: check failed: %s", rule.id, crash_site(err))
             rule.status = "the last check failed"
             return True
         if not met or stop.is_set():
@@ -500,7 +500,7 @@ class EventWatcher:
             res = self.run_action(tool, args, approved)
             return (verify_result(tool, args, res) or "") if res.success else redact_secrets(str(res.error or "it needs approval"))
         except Exception as err:
-            logger.exception("%s raised in a rule", tool)
+            logger.error("%s raised in a rule: %s", tool, crash_site(err))
             return type(err).__name__
 
     def _power(self, rule: Rule, stop: threading.Event, action: Action, power: str) -> str:

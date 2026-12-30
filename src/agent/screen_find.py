@@ -11,7 +11,7 @@ from functools import lru_cache
 from typing import List, NamedTuple, Optional, Sequence, Tuple
 
 from src.agent.local_router import _norm
-from src.agent.vision import grab_screen
+from src.agent.vision import grab_screen, grab_window
 from src.config.log import get_logger
 
 logger = get_logger(__name__)
@@ -135,6 +135,13 @@ def _same_app(a: int, b: int) -> bool:
     return a == b or win32process.GetWindowThreadProcessId(a)[1] == win32process.GetWindowThreadProcessId(b)[1]
 
 
+def _partly_covered(hwnd: int, area: Box) -> bool:
+    """Another app's window is in front of a part of this one, seen at 49 points."""
+    left, top, right, bottom = area
+    return any(not _same_app(hwnd, _window_at(left + (right - left) * x // 8, top + (bottom - top) * y // 8))
+               for x in range(1, 8) for y in range(1, 8))
+
+
 # --- matching ---------------------------------------------------------------------------------------------------
 
 def _squash(text: str) -> str:
@@ -208,7 +215,8 @@ def _best(matches: Sequence[Match]) -> List[Match]:
 
 def _search(query: str, hwnd: int, screen: Tuple[int, int]) -> Tuple[str, List[Match], int]:
     import win32gui
-    area = _overlap(win32gui.GetWindowRect(hwnd), (0, 0, *screen))
+    left, top, *_ = rect = win32gui.GetWindowRect(hwnd)
+    area = _overlap(rect, (0, 0, *screen))
     if not area:
         return "none", [], 0  # on another monitor: gui_click reaches the main one only
     elements: List[Element] = []
@@ -226,15 +234,21 @@ def _search(query: str, hwnd: int, screen: Tuple[int, int]) -> Tuple[str, List[M
     if shown:
         return "ui_automation", _best(shown), 0
     covered = len(matches)
-    try:
-        lines = _read_lines(grab_screen().crop(area), bool(_ARABIC.search(query)))
-        matches = _match_lines(query, lines, [e.box for e in elements if e.password], area)
-    except Exception as err:
-        logger.warning("screen_find: ocr unavailable (%s)", type(err).__name__)
-        matches = []
-    # Same app, not same window: an open menu is its own window, and the text read there is what a click would hit.
-    shown = [m for m in matches if _same_app(hwnd, _window_at(*m.point))]
-    return "ocr" if shown else "none", _best(shown), covered + len(matches) - len(shown)
+
+    def read(grab) -> List[Match]:
+        try:
+            lines = _read_lines(grab(), bool(_ARABIC.search(query)))
+            return _match_lines(query, lines, [e.box for e in elements if e.password], area)
+        except Exception as err:
+            logger.warning("screen_find: ocr unavailable (%s)", type(err).__name__)
+            return []
+
+    # The screen first, not the window's own picture: it is what a click would hit, also in an open menu, which is its own window.
+    shown = [m for m in read(lambda: grab_screen().crop(area)) if _same_app(hwnd, _window_at(*m.point))]
+    if not shown and not covered and _partly_covered(hwnd, area):
+        behind = read(lambda: grab_window(hwnd).crop((area[0] - left, area[1] - top, area[2] - left, area[3] - top)))
+        covered = sum(not _same_app(hwnd, _window_at(*m.point)) for m in behind)  # only counted: a click cannot reach them
+    return "ocr" if shown else "none", _best(shown), covered
 
 
 def find(query: str, hwnd: int, screen: Tuple[int, int]) -> Tuple[str, List[Match], int]:

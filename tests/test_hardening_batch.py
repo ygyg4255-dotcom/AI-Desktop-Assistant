@@ -17,7 +17,8 @@ def test_file_read_resolves_path_before_sensitivity_check(monkeypatch):
 
 def test_build_exe_lists_lazy_imports_and_hud_assets():
     src = (ROOT / "build_exe.py").read_text(encoding="utf-8")
-    for name in ("segno", "src.services.remote_access", "webview", "ddgs", "remote.html", "core.js"):
+    ocr = [f"winrt.windows.{m}" for m in ("foundation", "foundation.collections", "globalization", "graphics.imaging", "media.ocr", "storage.streams")]
+    for name in ("segno", "src.services.remote_access", "webview", "ddgs", "remote.html", "core.js", *ocr):
         assert f'"{name}"' in src
 
 

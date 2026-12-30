@@ -10,6 +10,7 @@ from src.agent.approvals import ApprovalManager
 from src.agent.executor import AgentExecutor
 from src.agent.memory import ConversationMemory
 from src.agent.tools import Tool, ToolCategory, ToolResult
+from src.services.telegram_service import TelegramApprovalBridge
 
 ASK = "please sort out my weekly thing"  # no local command matches it, so the model is asked
 OK = ToolResult(True, {"message": "fine"})
@@ -255,6 +256,39 @@ def test_a_tool_that_always_asks_keeps_its_own_question(ex):
     approve(ex)
     assert len(ran) == 1 and "may already have worked" in ex.resumed[-1].content
     assert ex.approvals.list_pending()[0]["summary"] == "Allow whatsapp_send"
+
+
+class FakeTelegram:
+    def __init__(self):
+        self.cards = []
+
+    def call(self, method, payload):
+        self.cards.append(payload["text"])
+        return {"result": {"message_id": 1}}
+
+
+@pytest.mark.parametrize("pin", [False, True])
+@pytest.mark.parametrize("name, args, names", [
+    ("gmail_send_email", {"to": "sara@example.com", "subject": "s", "body": "b"}, "sara@example.com"),
+    ("gmail_send_email", {"to": "x" * 400, "subject": "s", "body": "b"}, "xxx"),  # a long card is cut at its end, not here
+    ("whatsapp_send", {"recipient": "Sara", "message": "b"}, "Allow whatsapp_send"),
+    ("terminal_execute", {"command": "mytool --publish"}, "أمر غير مصنّف"),  # its card never shows the generic question
+])
+def test_the_telegram_card_of_a_repeat_says_it_may_have_worked(ex, name, args, names, pin):
+    api = FakeTelegram()
+    bridge = TelegramApprovalBridge(ex.approvals, api, "7", dispatch=lambda fn: fn())
+    ex.approvals.add_listener(lambda event, req: bridge.send_request(req) if event == "created" else None)
+    tool(ex, name, fail("timed out"), asks=True)
+    model(ex, [use(name, **args)])
+    ex._process_sync(ASK + " and then tell me")
+    approve(ex)
+    if pin:  # the second card is then a PIN prompt
+        ex.approvals.cancel(ex.approvals.list_pending()[0]["id"], "hud")
+        ex.approvals._pin_hash = lambda: "a hash"
+        ex._request_approval(name, args, ToolResult(False, None, requires_permission=True, permission_message=f"Allow {name}"))
+    first, again = api.cards[0], api.cards[-1]
+    assert "ربما نجحت المحاولة السابقة" in again and names in again and ("الرمز السري" in again) is pin
+    assert "ربما نجحت المحاولة السابقة" not in first and names in first
 
 
 def test_a_repeat_the_owner_approved_clears_the_doubt(ex):

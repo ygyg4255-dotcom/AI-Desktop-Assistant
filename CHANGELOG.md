@@ -4,6 +4,31 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Added (2026-12-30: recipes)
+- "Save that as X" / "احفظ ذلك باسم X" keeps the exact steps that worked in the last task (`recipes.json`), and "run my recipe X" does them again. Saving
+  always asks, with every step on the card. A card too long for Telegram, or with a command in it, can only be approved in the HUD.
+- Running a recipe never bypasses a permission: Ultron makes every call again and each one passes the usual checks. Steps with a secret and mouse clicks
+  or scrolling are refused. A recipe cannot be the action of a watch rule or a scheduled task.
+- The Memories window has a Recipes tab: see the steps, delete a recipe. "Forget everything" keeps recipes and routines.
+
+### Fixed (2026-12-30: follow-ups)
+- The Telegram card for repeating an email or WhatsApp message that timed out now says that the last try may already have worked. Only the chat said it.
+- A watch rule that crashed wrote the error's text to `ultron.log`, which can quote a file or a window title. Now the log gets the type and place only.
+- `screen_find` also notices text that another window covers when only OCR can read the app, and says to bring the window to the front.
+- `build_exe.py` lists the Windows OCR modules.
+
+### Added (2026-12-30: local screen search)
+- New tool `screen_find`: finds a button or text in the active window on this PC, free and usually in a fraction of a second, instead of sending a
+  picture to the AI. It asks Windows UI Automation first and reads the window with Windows OCR (English and Arabic) when that finds nothing.
+- Nothing is written to disk or logged, password fields are skipped, and what it reads counts as untrusted, so the click after it still asks.
+- At most 5 pictures of the screen go to the AI per request.
+
+### Changed (2026-12-30: self-correction)
+- A failed step may be corrected, but not repeated without end: the request stops when one tool failed in 3 replies without a success
+  in between, or after 5 replies with a failure.
+- A message or upload that timed out may have been sent. Repeating it now asks first and says so. A refused action is not tried in another way.
+- "Cancel" also stops the calls still waiting in the same reply. Crashes are logged with their type and place, never with their text.
+
 ### Added (2026-12-29: memory manager)
 - The HUD's Memories window now shows facts and preferences, the profile, habits and routines, each with inline edit and a two-click delete.
   Editing changes only that item, and an item that changed in the meantime is left alone. Text that looks like a secret is refused, also when adding.
@@ -26,6 +51,9 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ### Fixed (2026-12-28: "when ..." requests)
 - "Mute the volume when chrome closes" muted it at once, and "minimize chrome when ..." minimized it. Such requests now go to the model.
+
+### Changed (2026-12-28: island)
+- The island is wider and its text larger. A message you have read is hidden with the island and shown again with it, until a newer one replaces it.
 
 ### Added (2026-12-27: window control)
 - `window_control` can read a window's position and size, move or resize it to exact pixels, and put it back where it was before Ultron

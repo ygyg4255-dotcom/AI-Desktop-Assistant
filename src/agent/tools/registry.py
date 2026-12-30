@@ -4,7 +4,7 @@ import inspect
 from src.services import adb_service
 from src.agent.tools.base import Tool, ToolCategory, ToolParameter, ToolResult
 from src.agent.tools.files import handle_code_edit, handle_file_copy, handle_file_delete, handle_file_list, handle_file_move, handle_file_open, handle_file_read, handle_file_restore, handle_file_search, handle_file_write, handle_terminal_command
-from src.agent.tools.apps import handle_app_close, handle_app_open, handle_browser_open, handle_claude_code_run, handle_steam_add_to_cart, handle_steam_launch_game, handle_steam_library, handle_steam_list_installed, handle_steam_open_store_page, handle_steam_search_store, handle_workspace_routine
+from src.agent.tools.apps import handle_recipe, handle_app_close, handle_app_open, handle_browser_open, handle_claude_code_run, handle_steam_add_to_cart, handle_steam_launch_game, handle_steam_library, handle_steam_list_installed, handle_steam_open_store_page, handle_steam_search_store, handle_workspace_routine
 from src.agent.tools.system import POWER_ACTIONS, handle_cancel_battery_alert, handle_list_battery_alerts, handle_set_battery_alert, handle_lockdown_mode, handle_phone_control, handle_load_tool_pack, handle_network_control, handle_power_control, handle_process_list, handle_remember, handle_set_active_model, handle_update_user_profile, handle_search_conversation_archive, handle_log_habit, handle_get_user_habits, handle_system_control, handle_system_info, handle_usage_summary
 from src.agent.tools.desktop import _GUI_BUTTONS, WINDOW_ACTIONS, handle_clipboard_manager, handle_desktop_icon_position, handle_gui_click, handle_gui_hotkey, handle_gui_scroll, handle_gui_type, handle_move_application_window, handle_screen_find, handle_window_close, handle_window_control
 from src.agent.tools.web import handle_browser_close_tab, handle_browser_list_tabs, handle_browser_open_url, handle_browser_read_page, handle_browser_switch_tab, handle_browser_video_control, handle_open_url, handle_research, handle_web_fetch, handle_web_search
@@ -844,6 +844,17 @@ def create_default_registry() -> ToolRegistry:
             ToolParameter("steps", "array", "Steps for save", required=False, default=None),
         ],
         handler=handle_workspace_routine,
+        requires_permission=False,
+    ))
+    registry.register(Tool(
+        name="recipe",
+        description="The user's saved recipes: what Ultron did for one request, kept to be done again. action=save (name): keeps the actions that worked in the last task ('save that as X', 'احفظ ذلك باسم X'); Ultron adds the steps itself and the user approves them. run (name): returns the steps, then you call each one. list; delete (name).",
+        category=ToolCategory.SYSTEM,
+        parameters=[
+            ToolParameter("action", "string", "save, run, list or delete", enum=["save", "run", "list", "delete"]),
+            ToolParameter("name", "string", "Recipe name (save/run/delete)", required=False, default=""),
+        ],
+        handler=handle_recipe,
         requires_permission=False,
     ))
     registry.register(Tool(

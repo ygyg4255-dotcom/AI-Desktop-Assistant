@@ -48,6 +48,7 @@ from src.agent.tools.apps import (  # noqa: F401
     _steam_scroll_down,
     handle_app_close,
     handle_app_open,
+    handle_recipe,
     handle_workspace_routine,
     handle_browser_open,
     handle_claude_code_run,

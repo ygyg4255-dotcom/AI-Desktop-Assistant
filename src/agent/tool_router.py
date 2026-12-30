@@ -7,7 +7,7 @@ cache is not invalidated by flapping.
 """
 import re
 import threading
-from typing import Any, Dict, List
+from typing import Any, Collection, Dict, List
 
 from src.config.settings import get_config_value
 
@@ -72,6 +72,12 @@ class ToolRouter:
         with self._lock:
             self._active.add(pack)
         return True
+
+    def activate_for(self, tools: Collection[str]) -> None:
+        """Offer every tool in ``tools`` to the model."""
+        for pack, names in PACKS.items():
+            if not set(names).isdisjoint(tools):
+                self.activate(pack)
 
     @staticmethod
     def matched_packs(user_message: str) -> List[str]:

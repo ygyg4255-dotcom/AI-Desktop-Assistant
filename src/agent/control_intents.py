@@ -203,6 +203,6 @@ class ControlHandler:
                     "I cleared the conversation memory, but couldn't delete some saved files because another program is using them. "
                     "Try again in a moment.")
         if action == FORGET_ALL:
-            return ("تم. مسحت المحادثات والذكريات المحفوظة وملفك الشخصي وعاداتك. بقيت الروتينات المحفوظة." if ar else
-                    "Done. I've cleared our conversations, saved memories, your profile and your habits. Saved routines are kept.")
+            return ("تم. مسحت المحادثات والذكريات المحفوظة وملفك الشخصي وعاداتك. بقيت الروتينات والوصفات المحفوظة." if ar else
+                    "Done. I've cleared our conversations, saved memories, your profile and your habits. Saved routines and recipes are kept.")
         return "تم مسح ذاكرة الجلسة السابقة." if ar else "Done. I've cleared the saved conversation memory."

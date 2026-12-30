@@ -604,28 +604,36 @@ class TelegramApprovalBridge:
     @staticmethod
     def request_text(req) -> str:
         # Plain-language summary only: raw args / code stay in the HUD's technical details.
-        from src.agent.approvals import CARD_LIMIT, describe_action_ar  # lazy: agent imports this module
+        from src.agent.approvals import CARD_LIMIT, TELEGRAM_CARD, describe_action_ar  # lazy: agent imports this module
         action = redact_secrets(describe_action_ar(req.tool_name, req.args, req.summary))[
-            :CARD_LIMIT if req.tool_name == "create_rule" else 300]
+            :CARD_LIMIT if req.tool_name == "create_rule" else TELEGRAM_CARD]
         secs = int(req.expires_at - req.created_at)
         return f"مطلوب موافقتك\nالإجراء: {action}\nصالح لمدة {secs} ثانية."
 
     def send_request(self, req) -> None:
-        text = self.request_text(req)
+        text, markup = self.request_text(req), None
         h = req.args_hash[:16]
-        if self._manager.pin_required:
+        from src.agent.approvals import describe_recipe, hud_only  # lazy: agent imports this module
+        if hud_only(req.tool_name, req.args):  # only a notice: this card cannot be shown here in full
+            text = (f"مطلوب موافقتك في لوحة الموافقات على الجهاز، فالخطوات كاملة لا تظهر إلا هناك.\n"
+                    f"الإجراء: {describe_recipe(req.args, arabic=True, steps=False)}")
+            with self._lock:
+                self._last_pin_prompt = time.monotonic()  # a PIN sent here out of habit must not reach the AI
+        elif self._manager.pin_required:
             # PIN mode: no buttons. The owner's next message is the PIN (see handle_message).
             from src.agent.approvals import pin_prompt_ar  # lazy: agent imports this module
             text = pin_prompt_ar(req.tool_name, req.args, req.summary)
             with self._lock:
                 self._pin_pending.append(req.id)
                 self._last_pin_prompt = time.monotonic()
-            markup = None
         else:
             markup = {"inline_keyboard": [[
                 {"text": "موافقة", "callback_data": f"ap:a:{req.id}:{h}"},
                 {"text": "رفض", "callback_data": f"ap:d:{req.id}:{h}"},
             ]]}
+        if req.meta.get("repeat"):
+            from src.agent.recovery import MAY_HAVE_WORKED  # lazy: agent imports this module
+            text = f"انتبه: {MAY_HAVE_WORKED[1]}.\n{text}"  # first, where no length limit cuts it
 
         def _send():
             payload = {"chat_id": self._chat_id, "text": text}

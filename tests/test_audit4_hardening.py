@@ -23,7 +23,7 @@ from src.config import capabilities, health, settings
 from src.config.paths import runtime_file
 from src.security import pin as pin_mod
 from src.security.pin import configured_hash as real_configured_hash  # conftest patches the module attribute
-from src.services import habit_tracker, routines, scheduler as sch, telegram_service as tg, usage_tracker
+from src.services import habit_tracker, recipes, routines, scheduler as sch, telegram_service as tg, usage_tracker
 from src.services import network_service, notes_service
 from src.services.camera_service import CameraService
 from src.services.notes_service import NotesError, NotesService
@@ -421,6 +421,7 @@ USAGE = {"input_tokens": 10, "output_tokens": 5}
 STATE_FILES = {
     "habits.json": (lambda: habit_tracker.log_habit("tea"), habit_tracker.get_habits),
     "routines.json": (lambda: routines.save_routine("work", [{"type": "open_app", "app": "notepad"}]), routines.list_routines),
+    "recipes.json": (lambda: recipes.save("work", [{"tool": "todo_add", "args": {"task": "a"}}]), recipes.list_recipes),
     "usage_stats.json": (lambda: usage_tracker.record("claude-sonnet-5-5", USAGE), usage_tracker._load),
 }
 

@@ -399,6 +399,24 @@ def test_the_error_text_of_a_failed_action_goes_to_the_owners_chat_only(w, caplo
     assert "PRIVATE" not in "".join(w.texts) + caplog.text
 
 
+def test_a_crash_is_logged_with_its_type_and_place_only(w, monkeypatch, caplog):
+    """The message and the traceback can quote a file, a window title or a command's output (S6)."""
+    def crash(*_):
+        raise RuntimeError("PRIVATE file name")
+    w.fail = {"note_save": RuntimeError("PRIVATE note")}
+    w.tick(w.rule(**TIMER, actions=[{"tool": "note_save", "args": {}}]), seconds=601)  # an action
+    rule = w.rule(trigger=WINDOW, condition={"mode": "changed"})
+    with monkeypatch.context() as m:
+        m.setattr(w.watcher, "_check", crash)
+        assert w.tick(rule) is True  # a check
+    monkeypatch.setattr(w.watcher, "step", crash)
+    w.watcher._loop(rule, rule.stop)  # the rule's thread
+    assert "PRIVATE" not in caplog.text and "Traceback" not in caplog.text and "PRIVATE" not in "".join(w.texts)
+    crashes = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(crashes) == 3 and all("RuntimeError at" in c and "test_watcher.py:" in c for c in crashes)
+    assert "note_save" in crashes[0] and rule.id in crashes[1] and rule.id in crashes[2]
+
+
 def test_arguments_are_frozen_when_the_rule_is_created(w):
     params = {"message": "original"}
     seen = []

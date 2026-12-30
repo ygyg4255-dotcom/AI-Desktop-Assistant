@@ -14,15 +14,15 @@ recorded speech (STT only) to Groq Whisper.
   It must not import PySide6. `src/services/single_instance.py` (named mutex, taken right after `setup_logging()`) makes a second
   launch log a warning and exit before it touches any shared state.
   When `DYNAMIC_ISLAND_ENABLED` is true (default), it also spawns `main.py --island <pid>` (frozen: `Ultron.exe --island`):
-  `src/ui/dynamic_island.py`, a PySide6 top-center island, black (#0A0A0A) with light gray content in **every** state, never a status color: a slim 120x10 bar at rest (no eyes, hover does nothing); expanded it is 250 px wide with a waveform of 4 short bars on the left (the last 4 mic samples), a Settings gear on the right and, under them, the full text of the unread messages. Only the height follows the text (36 px without one, at most 90% of the screen; a longer text scrolls with the mouse wheel).
-  Rules: a click on the island expands it, or collapses it and counts its messages as seen; a click elsewhere collapses only what the user opened (`OutsideClickWatcher`, polled only then); a message (`notify()`) stays until the island is clicked or its approval is answered elsewhere. A new reply replaces the last reply, never an alert or an approval. Phases and Alt+R change nothing on the slim bar. **Only the Settings button opens the HUD popup**; the island is raised in front of it when a message arrives and when the popup opens.
+  `src/ui/dynamic_island.py`, a PySide6 top-center island, black (#0A0A0A) with light gray content in **every** state, never a status color: a slim 196x10 bar at rest (no eyes, hover does nothing); expanded it is 326 px wide with a waveform of 4 short bars on the left (the last 4 mic samples), a Settings gear on the right and, under them, the full text of the last messages, two points larger than the system font. Only the height follows the text (36 px without one, at most 90% of the screen; a longer text scrolls with the mouse wheel).
+  Rules: a click on the island expands it, or collapses it and counts its messages as seen (they are kept: the next click shows them again, until a newer one replaces them); a click elsewhere collapses only what the user opened (`OutsideClickWatcher`, polled only then); an unread message (`notify()`) keeps it open until the island is clicked or its approval is answered elsewhere. A new reply replaces the last reply, never an alert or an approval. Phases and Alt+R change nothing on the slim bar. **Only the Settings button opens the HUD popup**; the island is raised in front of it when a message arrives and when the popup opens.
   Texts come from `status.json`: `update_hud_status()` turns every `Ultron: ...` log entry into a `messages` item (id, uncut text, `alert=True` when it is not a reply) and `pending_approvals` lists the open questions (`create_request(prompt=...)`, the same text as the chat reply, so it is shown once). Both are redacted; clearing the chat empties `messages`. The file is reset at launch, so the island also shows what was raised before it started (config error, overdue reminder).
   The text is painted through a `Format_Grayscale8` image, because Windows draws emoji (most replies start with a green check mark) and ClearType edges in color. The offscreen test platform shows neither: `test_text_is_gray_in_real_windows_rendering` paints on the real one.
   The waveform is the real mic RMS from `GET /level` (launch token), sampled only while the user has the island open or is speaking; it is flat while the mic is muted or Ultron speaks. The translucent window is resized only before the island grows and after it has shrunk, never per frame; spring expand, 340 ms bezier collapse, `setMask` click-through. Timers stop when settled (0% idle CPU). It runs in its own process, polls `status.json`, exits when the parent pid dies and is terminated on shutdown.
   `src/ui/` also holds `hud_popup.py` (embedded WebView2 HUD popup, `main.py --hud-popup`; hidden from taskbar/Alt+Tab, dismissed by outside click) and `island_panel.py` (island-side popup launcher/toggle). There is no external-browser HUD launcher; the legacy PySide6 capsule UI was removed.
 - `ui_server.py`: Flask HUD server on `127.0.0.1:5000` (falls back to 5001), serving `ui/`
   and the JSON API (`/status`, `/config`, `/test_config`, `/command`, `/clear_logs`,
-  `/approvals`, `/approve`, `/memories` (the Memories window: facts, profile, habits, routines) and `/memories/change` (edit/delete one item;
+  `/approvals`, `/approve`, `/memories` (the Memories window: facts, profile, habits, routines, recipes) and `/memories/change` (edit/delete one item, recipes only delete;
   it needs the text the page showed, because SQLite reuses ids, and refuses secret-looking text), `/reveal`, `/history` (archive tabs), `/level` (mic loudness, a number only), `/listen` (mic button = Alt+R)). Flask is required: there is no `http.server` fallback.
 - `ui/`: `core.js` is the 3D core (sphere, emblem, 5 orbital rings, waveform): one scene, two renderers with the same primitives, WebGL and a
   2D canvas used when WebGL is missing, software-only or lost. 30 FPS idle, up to 60 active, still with reduced motion, 0 while hidden.
@@ -73,8 +73,25 @@ recorded speech (STT only) to Groq Whisper.
   (on top of `_schedule_gate`), the runner and the handlers; `approvals.describe_rule()` is the card and must name every step (`CARD_LIMIT`).
   Shutdown/restart use Windows' `/t`, sleep waits in the rule's thread; `EventWatcher.cancel` is also `cancel r1` in `control_intents.py` (no model) and is not taken
   for a PIN. `local_router._LATER_RE` keeps "when/if/after ..." requests away from the instant shortcuts.
+  Its log gets ids, tool names and `log.crash_site()` (error type and code location), never an error's text or a traceback.
+- `src/agent/recovery.py`: bounded self-correction, one `Recovery` per turn (it goes on after an approval). A tool that failed in 3 model replies without a
+  success in between, or 5 replies of the turn with any failure, ends the turn. A refusal is never "corrected". A send that timed out may have worked: the
+  next call of that tool asks first, and the chat, the HUD and the Telegram card (`create_request(repeat=)`) say so (`MAY_HAVE_WORKED`). It never runs or
+  approves anything. `is_action()` says which calls belong in a recipe.
+- `src/agent/screen_find.py` (SAFE tool `screen_find`): where a text or control is in the active window, without the cloud: UI Automation, then Windows OCR
+  (`winrt`) on an in-memory picture, both on one worker thread in the multi-threaded COM apartment, 8 s in all. The result is untrusted and private; the log
+  gets the layer, the number of matches and the time. Password fields and places behind another app's window are never returned. OCR reads the screen,
+  because that is what a click hits (an open menu is its own window); only when nothing was found there and the window is partly covered does it read
+  `vision.grab_window()`, to say "behind another window". Main monitor only. The prompt sends the model to the cloud look only after it; in code, a request gets at
+  most `MAX_LOOKS` (5) pictures of the screen.
+- Recipes (`src/services/recipes.py`, `recipes.json`; the CONDITIONAL tool `recipe` in `tools/apps.py`): `WorkingState` keeps the actions that worked per user
+  message (`add_step`, the last few, RAM only; `approved()` puts a step and what follows it back into the task that asked). For `save` the executor puts
+  `last_task()` into the call before any gate, so the model cannot choose the steps, and `check_steps()` refuses secrets, `gui_click` / `gui_scroll`, more than 10
+  steps or 6000 characters. Saving always asks, with every step on the card; `approvals.hud_only()`: a card over `TELEGRAM_CARD` (300) or with a command in it
+  is approved in the HUD, and Telegram gets a notice without buttons or PIN. `run` only returns the steps: each one is a normal model call through every gate.
+  Never replay them in code, and never allow `recipe` in a rule or schedule (`_UNSCHEDULABLE`): it would report success and do nothing.
 - `src/agent/tools/` (was `tools.py`): `base.py` (`Tool`, `ToolResult`, `ToolCategory`, `ToolParameter`,
-  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 110 tools,
+  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 112 tools,
   `create_default_registry()`: every tool, schema and tier), and domain modules: `files.py` (file tools,
   terminal, `code_edit`), `apps.py` (app open/close, Claude Code, Steam), `system.py` (system info, battery,
   power, network/Wi-Fi, `remember`), `desktop.py` (windows, GUI automation, clipboard; every window move, resize, snap and
@@ -111,7 +128,7 @@ recorded speech (STT only) to Groq Whisper.
 - Other `src/agent/` modules: `memory_store.py` (long-term facts, SQLite + FTS5 in `memory.db`; `source` = chat, hud or automatic, NULL shown as unknown; `add` merges similar facts, `update` never does), `tool_router.py` (sticky tool packs,
   `ALTRON_DYNAMIC_TOOLS`), `tool_prompts.py` (tool-result feedback), `vision.py` and `screen_geometry.py` (screenshots, DPI and coordinates).
 - Other `src/services/` modules: `scheduler.py` (reminders and deferred actions in `scheduler.db`), `remote_access.py` (LAN phone remote, QR),
-  `lockdown_service.py`, `routines.py`, `adb_service.py` (fixed allowlist, never raw `adb shell`), `wake_gate.py`, `memory_service.py` (conversation archive).
+  `lockdown_service.py`, `routines.py`, `recipes.py`, `adb_service.py` (fixed allowlist, never raw `adb shell`), `wake_gate.py`, `memory_service.py` (conversation archive).
 
 ## Configuration
 - Use `src.config.settings.get_config_value(*keys, default=...)` (or `Settings()`, which
@@ -185,14 +202,14 @@ the OneDrive-synced project folder. It holds `memory.json`, `status.json`,
   quoted on write. A failed `.env` write raises an error and is never swallowed.
 - **S7 command execution:** no `shell=True`. Resolve executables with `shutil.which` and
   pass argument lists.
-- **S6 step logs and Telegram:** `main._log_step` logs a tool result as name + ok/failed only, `main._log_reply` logs a reply as source + length, and a pending approval is logged as what it can do. Commands the user types or says are still logged. Uploaded file names are redacted (`_safe_name`). `send_telegram_message` redacts the
+- **S6 step logs and Telegram:** `main._log_step` logs a tool result as name + ok/failed only, `main._log_reply` logs a reply as source + length, and a pending approval is logged as what it can do. A crash is logged with `log.crash_site()`, because its message can quote private text. Commands the user types or says are still logged. Uploaded file names are redacted (`_safe_name`). `send_telegram_message` redacts the
   whole text before splitting it, and `_safe_caption` redacts photo/file captions before cutting them; `send_ephemeral_secret`
   (a Wi-Fi password the owner asked for) is the one deliberate exception.
 - **S8 runtime files:** everything mutable goes in `~/.ai-desktop-assistant/` (see above). Read JSON state through
   `src/storage/state_files.read_json_state` (corrupt: kept as `<name>.corrupt-<epoch>`; locked: raises, never overwritten).
   "Forget" (`AgentExecutor.clear_history`) also deletes the kept `conversation_history.json.corrupt-*` copies and `conversations_archive.jsonl`
   with its older copy `.jsonl.1` (rotated at 5 MB); it does not touch `ultron.log` or chat rows in `assistant.db`.
-  Only "forget everything" / "انس كل شيء" (`FORGET_ALL`, `everything=True`) also deletes `profile.md` and `habits.json`; `routines.json` always stays.
+  Only "forget everything" / "انس كل شيء" (`FORGET_ALL`, `everything=True`) also deletes `profile.md` and `habits.json`; `routines.json` and `recipes.json` always stay.
 
 ## Auto model routing
 `ALTRON_AUTO_ROUTE` (default `false`) enables Haiku/Sonnet routing per turn for the Anthropic provider (L2 -> fast model, L3 -> primary);
@@ -226,7 +243,7 @@ queued) while any other provider is active. Call it again after every `router.co
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **3345 passed, 7 skipped** (full suite in a checkout without a build, run 2026-12-28; five of the skips are the built-output checks) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **3592 passed, 7 skipped** (full suite in a checkout without a build, run 2026-12-30; five of the skips are the built-output checks) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`
@@ -236,7 +253,7 @@ before adding rules, and keep the password and compound-request rules intact (te
   not `capsys`.
 - CI (`.github/workflows/ci.yml`, Windows, Python 3.13) runs `ruff check --isolated --select E9,F63,F7,F82 .`, then
   `python -W error -m pytest -p no:cacheprovider -q`. A clean checkout has no built `.exe`, so the five built-output checks skip too:
-  3075 passed, 7 skipped on `main` (run 2026-12-28).
+  3500 passed, 11 skipped on `main` (run 2026-12-30).
 
 ## Codebase Knowledge Graph (Graphify)
 This project maintains a codebase knowledge graph in `graphify-out/` (`GRAPH_REPORT.md`, `graph.json`).
