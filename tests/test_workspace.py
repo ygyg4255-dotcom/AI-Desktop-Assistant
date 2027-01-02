@@ -1,4 +1,4 @@
-"""workspace_status, switch_desktop, create_desktop, close_desktop and the rule that window titles are untrusted and private."""
+"""workspace_status, switch_desktop, create_desktop, close_desktop, move_window_to_desktop and the rule that window titles are untrusted and private."""
 import json
 import logging
 import re
@@ -17,6 +17,7 @@ import comtypes
 from PIL import Image
 
 import src.agent.executor as executor_mod
+import src.agent.task_view as tv
 import src.agent.virtual_desktops as vd
 from src.agent import tools
 from src.agent.approvals import ApprovalManager, describe_action, describe_action_ar
@@ -670,7 +671,7 @@ def test_the_prompts_name_the_tools():
     persona = Path("prompts/system_prompt.txt").read_text(encoding="utf-8")
     assert len(persona) < 6900
     for text in (persona, AgentExecutor.SYSTEM_PROMPT):
-        for name in ("workspace_status", "switch_desktop", "create_desktop", "close_desktop"):
+        for name in ("workspace_status", "switch_desktop", "create_desktop", "close_desktop", "move_window_to_desktop"):
             assert f"`{name}`" in text
 
 
@@ -679,3 +680,262 @@ def test_no_titles_are_put_into_the_context(agent):
     agent.script(SAY)
     agent.ex._process_sync("tell me a joke")
     assert "SECRET-TITLE" not in json.dumps(agent.sent[0])
+
+
+# --- move_window_to_desktop: a fake Task View -----------------------------------------------------------------------
+
+WINDOW, OTHER = 50, 51
+CARD_TITLE = "SECRET-TITLE Notepad"
+
+
+class FakeTaskView:
+    """What UI Automation shows, step by step. ``after(step)``: something that happens once that step is done."""
+
+    def __init__(self, windows):
+        self.windows, self.open, self.last_input, self.rest = windows, False, 100, 9.0
+        self.cards, self.extra, self.opens, self.obeys, self.answers = [CARD_TITLE, "SECRET-TITLE Mail"], 0, True, True, True
+        self.level, self.keys, self.steps, self.chosen, self.events = "cards", [], [], [], {}
+
+    def after(self, step, event):
+        self.events[step] = event
+
+    def _done(self, step):
+        self.steps.append(step)
+        self.events.get(step, lambda: None)()
+
+    def press(self, *keys):
+        self.keys.append(keys)
+        if keys == (0x5B, 0x09):  # Windows and Tab
+            self.open = self.opens
+            self._done("open")
+        elif keys == (0x1B,):
+            assert self.open, "Esc went into the user's program"
+            self.open, self.level = self.level != "cards", "cards"  # a menu first
+
+    def items(self, names, opens=()):
+        return [tv.Item(name, (0, i, 9, i + 1), name in opens, name) for i, name in enumerate(names)]
+
+    def read_cards(self, _view):
+        return self.items(self.cards)
+
+    def read_menu(self, _view):
+        if self.level == "menu":
+            return self.items(["اليسار", "نقل إلى", "إغلاق"], opens=["نقل إلى"])  # no step may depend on the language
+        others = [str(n) for n in range(1, len(self.windows.ids) + 1) if n != self.windows.shown]
+        return self.items(others + ["new"] + ["?"] * self.extra)
+
+    def open_menu(self, item):
+        self.level, _ = "menu", self._done("menu")
+
+    def expand(self, item):
+        self.level, _ = "entries", self._done("expand")
+
+    def choose(self, item):
+        self.chosen.append(item.name)
+        self.level = "cards"
+        if self.obeys:
+            self.windows.where[WINDOW] = self.windows.ids[int(item.name) - 1]
+        self._done("choose")
+        if not self.answers:
+            raise _gone()
+
+
+@pytest.fixture
+def view(windows, monkeypatch):
+    import win32gui
+    v = FakeTaskView(windows)
+    windows.where = {WINDOW: IDS[0], OTHER: IDS[0]}
+    for name, fake in {"_view": lambda: 900 if v.open else 0, "_input_time": lambda: v.last_input, "_idle": lambda: v.rest, "_cards": v.read_cards,
+                       "_menu": v.read_menu, "_open_menu": v.open_menu, "_expand": v.expand, "_choose": v.choose,
+                       "IDLE_WAIT": 0.05, "STEP_LIMIT": 0.15, "POLL": 0.001}.items():
+        monkeypatch.setattr(tv, name, fake)
+    monkeypatch.setattr(vd, "_press", v.press)
+    titles = {WINDOW: CARD_TITLE, OTHER: "SECRET-TITLE Mail"}
+    monkeypatch.setattr(win32gui, "GetWindowText", lambda h: titles.get(h, ""))
+    monkeypatch.setattr(tools.desktop, "_open_windows", lambda: list(titles.items()))
+    monkeypatch.setattr(tools.desktop, "_is_cloaked", lambda h: windows.where.get(h) != windows.ids[windows.shown - 1])
+    v.titles = titles
+    return v
+
+
+def _move(**params):
+    return tools.desktop.handle_move_window_to_desktop({"title": "notepad", "number": 3, **params})
+
+
+@pytest.mark.parametrize("shown, number, entry", [(1, 2, "2"), (1, 3, "3"), (2, 1, "1"), (2, 3, "3"), (3, 2, "2")])
+def test_a_window_is_moved_and_windows_confirms_it(view, windows, shown, number, entry):
+    windows.shown, windows.where[WINDOW] = shown, IDS[shown - 1]  # the menu leaves out the desktop that is shown
+    result = _move(number=number)
+    assert result.success and view.chosen == [entry] and windows.where[WINDOW] == IDS[number - 1]
+    assert result.output["verified"] is True and f"on desktop {number} of 3 now. Desktop {shown} is shown" in result.output["message"]
+    assert not view.open and view.keys == [(0x5B, 0x09), (0x1B,)]
+
+
+def test_a_move_that_windows_does_not_confirm_is_a_failure_and_not_repeated(view):
+    view.obeys = False
+    result = _move()
+    assert not result.success and result.output["verified"] is False and result.error.startswith("Not confirmed:")
+    assert view.chosen == ["3"] and view.steps == ["open", "menu", "expand", "choose"] and not view.open
+    recovery = Recovery(executor_mod.TAINT_EXEMPT_TOOLS)
+    assert recovery.record("move_window_to_desktop", {"number": 3}, result) == "unclear"
+    assert recovery.may_repeat_action("move_window_to_desktop", {"number": 3})  # the user is asked before a second try
+
+
+@pytest.mark.parametrize("obeys", [True, False])
+def test_only_the_desktop_counts_when_the_choice_gives_an_error(view, obeys):
+    view.answers, view.obeys = False, obeys
+    assert _move().success is obeys
+
+
+def test_a_window_that_closes_during_the_move_is_not_confirmed(view, windows):
+    view.after("choose", lambda: windows.where.pop(WINDOW))
+    assert _move().error.startswith("Not confirmed:")
+
+
+@pytest.mark.parametrize("params, error", [
+    ({"number": 4}, "no desktop 4: Windows has 3"), ({"number": 0}, "no desktop 0"), ({"number": 1}, "already on desktop 1"),
+    ({"number": None}, "needs the number"), ({"title": ""}, "needs the title"), ({"title": "photoshop"}, "no open window matches"),
+    ({"title": "", "hwnd": 999}, "no open window matches"), ({"title": "secret-title"}, "more than one open window")])
+def test_what_cannot_be_moved_does_not_open_task_view(view, params, error):
+    result = _move(**params)
+    assert not result.success and error in result.error and not view.keys
+
+
+def test_a_window_of_another_desktop_says_where_to_go_first(view, windows):
+    windows.where[WINDOW] = IDS[1]
+    result = _move()
+    assert "is on desktop 2 and desktop 1 is shown" in result.error and "switch_desktop first" in result.error and not view.keys
+
+
+def test_a_window_on_all_desktops_is_refused(view, windows, monkeypatch):
+    windows.where[WINDOW] = PINNED
+    monkeypatch.setattr(tools.desktop, "_is_cloaked", lambda h: False)
+    assert "on no single desktop" in _move().error and not view.keys
+
+
+@pytest.mark.parametrize("params", [{"hwnd": WINDOW, "title": ""}, {"hwnd": float(WINDOW), "title": ""}, {"title": CARD_TITLE}])
+def test_the_same_title_twice_is_refused_even_by_handle(view, windows, params):
+    view.titles[52], windows.where[52] = CARD_TITLE, IDS[0]
+    result = _move(**params)
+    assert result.error.startswith("Refused:") and "same title" in result.error and not view.keys
+    del view.titles[52]
+    assert _move(**params).success
+
+
+def test_the_same_title_on_another_desktop_does_not_matter(view, windows):
+    view.titles[52], windows.where[52] = CARD_TITLE, IDS[1]
+    assert _move().success and windows.where[52] == IDS[1]
+
+
+@pytest.mark.parametrize("cards, error", [([CARD_TITLE] * 2, "more than one window with this exact title"), ([], "does not show this window"),
+                                          ([CARD_TITLE + "s"], "does not show this window")])
+def test_the_card_must_be_the_only_one_with_that_title(view, cards, error):
+    view.cards = cards
+    assert error in _move().error and view.steps == ["open"] and not view.open
+
+
+@pytest.mark.parametrize("extra", [1, 2])
+def test_another_number_of_desktops_in_the_menu_is_refused(view, extra):
+    view.extra = extra
+    assert "does not list the number of desktops" in _move().error and not view.chosen and not view.open
+
+
+def test_a_menu_without_exactly_one_submenu_is_refused(view, monkeypatch):
+    monkeypatch.setattr(tv, "_menu", lambda _: view.items(["a", "b", "c"], opens=["a", "b"]))
+    assert "menu in Task View is not as expected" in _move().error and view.steps == ["open", "menu"] and not view.open
+
+
+def test_nothing_is_opened_while_the_user_works(view):
+    view.rest = 0.2
+    assert "mouse or keyboard is in use" in _move().error and not view.keys
+
+
+def test_it_waits_for_the_enter_key_that_asked_for_it(view, monkeypatch):
+    rests = iter([0.1, 0.5])
+    monkeypatch.setattr(tv, "IDLE_WAIT", 2)
+    monkeypatch.setattr(tv, "_idle", lambda: next(rests, 9))
+    assert _move().success
+
+
+@pytest.mark.parametrize("step", ["open", "menu", "expand"])
+@pytest.mark.parametrize("event, error", [(lambda v: setattr(v, "open", False), "Task View closed before"),
+                                          (lambda v: setattr(v, "last_input", 200), "was used while Task View was open")])
+def test_an_interruption_stops_it_before_anything_is_chosen(view, windows, monkeypatch, step, event, error):
+    if step == "open" and "used" in error:  # the input that opens Task View is its own: the next one is not
+        monkeypatch.setattr(tv, "_cards", lambda _: event(view) or view.items(view.cards))
+    elif step == "open":
+        monkeypatch.setattr(tv, "_cards", lambda _: event(view) or [])
+    else:
+        view.after(step, lambda: event(view))
+    result = _move()
+    assert result.error.startswith("Refused:") and error in result.error and "Nothing was moved" in result.error
+    assert not view.chosen and not view.open and windows.where[WINDOW] == IDS[0]
+
+
+def test_task_view_that_does_not_open_or_is_open_already(view):
+    view.opens = False
+    assert "did not open" in _move().error and view.keys == [(0x5B, 0x09)]  # and no Esc into the user's program
+    view.open = True
+    assert "already open" in _move().error and len(view.keys) == 1
+
+
+def test_an_automation_error_is_a_refusal_and_closes_task_view(view, monkeypatch):
+    monkeypatch.setattr(tv, "_expand", MagicMock(side_effect=_gone()))
+    assert "did not answer. Nothing was moved" in _move().error and not view.open
+
+
+def test_no_title_leaves_the_move(view, windows, caplog):
+    """Neither the log nor the answer: not when it works and not when it is refused."""
+    with caplog.at_level(logging.DEBUG):
+        answers = [_move()]
+        windows.where[WINDOW] = IDS[0]
+        answers += [_move(title="secret"), _move(title="nothing like it")]
+        view.cards = ["SECRET-TITLE Mail"]
+        answers.append(_move())
+        view.cards, view.obeys = [CARD_TITLE], False
+        answers.append(_move())
+    assert [a.success for a in answers] == [True, False, False, False, False]
+    assert "SECRET-TITLE" not in str([(a.output, a.error) for a in answers]) and "SECRET-TITLE" not in caplog.text
+    assert "move to desktop 3 of 3 confirmed" in caplog.text and "not confirmed" in caplog.text
+
+
+def test_the_move_is_gated_like_the_other_changes(view, agent, monkeypatch):
+    name = "move_window_to_desktop"
+    assert name in PermissionGate.SAFE_TOOLS and name not in executor_mod.TAINT_EXEMPT_TOOLS | executor_mod.AUDIT_TOOLS
+    assert not executor_mod._reads_untrusted(name, {"title": "x", "number": 2})
+    assert tools.productivity._schedule_gate(name, {})[0] and tools.automation.rule_action_gate(name, {})[0]  # never unattended
+    monkeypatch.setattr(capabilities, "is_enabled", lambda c: c != "keyboard")
+    monkeypatch.setattr(capabilities, "settings_error", lambda: "")
+    assert "turned OFF" in tools.create_default_registry().get(name).run({"title": "notepad", "number": 3}, approved=True).error
+    assert not view.keys
+
+
+def _moves(monkeypatch, agent):
+    moved = []
+    monkeypatch.setattr(agent.ex.registry.get("move_window_to_desktop"), "handler", lambda p: moved.append(p) or ToolResult(True, {"message": "ok"}))
+    return moved
+
+
+def test_moving_a_named_window_does_not_ask(agent, monkeypatch):
+    moved = _moves(monkeypatch, agent)
+    agent.script(_use(("move_window_to_desktop", {"title": "Notes", "number": 2})), SAY)
+    agent.ex._process_sync("move Notes to desktop 2")
+    assert moved == [{"title": "Notes", "number": 2}] and not agent.ex._turn_untrusted
+    assert agent.ex._working_state.last_task() == [{"tool": "move_window_to_desktop", "args": {"title": "Notes", "number": 2}}]
+
+
+def test_after_reading_titles_a_move_asks_and_the_card_names_it(agent, monkeypatch, caplog):
+    moved, manager = _moves(monkeypatch, agent), ApprovalManager()
+    agent.ex.attach_approvals(manager)
+    agent.script(_use(("workspace_status", {})), _use(("move_window_to_desktop", {"title": TITLE, "number": 2})), SAY)
+    with caplog.at_level(logging.DEBUG):
+        assert agent.ex._process_sync("put my editor on the second desktop").error == "awaiting approval"
+    [card] = manager.list_pending()
+    assert not moved and "SECRET-TITLE" in card["summary"] and "virtual desktop 2" in card["summary"]
+    assert "SECRET-TITLE" not in caplog.text
+
+
+def test_the_card_of_a_move_hides_secrets():
+    for describe in (describe_action, describe_action_ar):
+        assert KEY not in describe("move_window_to_desktop", {"title": f"key {KEY}", "number": 2})
+        assert "4242" in describe("move_window_to_desktop", {"hwnd": 4242, "number": 2})

@@ -100,6 +100,14 @@ recorded speech (STT only) to Groq Whisper.
   Suspended apps are cloaked and on no desktop: left out. `_hidden_apps()` (tray) is a guess from the window's style and size, by program name only.
   Window titles are untrusted and private: redacted, never logged. `window_control` `list` (also its default action) counts as reading them (`_lists_windows()`); its
   other actions name only the window that was asked for and do not. "switch to desktop 2" / "انتقل الى سطح المكتب 2" is a local shortcut; "move to desktop 2" is not.
+- `src/agent/task_view.py` (SAFE tool `move_window_to_desktop`, handler in `tools/desktop.py`): Windows denies `MoveWindowToDesktop` for another program's window, so it
+  opens Task View (Win+Tab) and uses UI Automation: the card whose name is the window's title, `ShowContextMenu()`, the only entry that expands ('Move to', so no text of the
+  menu is read), then the entry by position (all desktops but the shown one, then 'New desktop') with `Toggle` (`DoDefaultAction` did nothing in a trial, without an error).
+  `_steady()` wants two equal reads; `check()` stops it when Task View is no longer in front or any input came. Esc is pressed only while Task View is in front.
+  Success is only `GetWindowDesktopId` read afterwards. "Not confirmed:" counts as unclear in `recovery.py`, so a second try asks the user.
+  Cards have no window handle: the same title twice on the shown desktop is refused, also with `hwnd`. Only windows of the shown desktop: for another one the error says to use
+  `switch_desktop` first, so the tool never changes the desktop itself. Under the Keyboard toggle, not taint-exempt, and in `_UNSCHEDULABLE` (no schedule, no rule).
+  Cards hold every window's title: compare them there, never return or log them. Tested on one monitor, 125% scaling, English (GB), build 26300 only.
 - Recipes (`src/services/recipes.py`, `recipes.json`; the CONDITIONAL tool `recipe` in `tools/apps.py`): `WorkingState` keeps the actions that worked per user
   message (`add_step`, the last few, RAM only; `approved()` puts a step and what follows it back into the task that asked). For `save` the executor puts
   `last_task()` into the call before any gate, so the model cannot choose the steps, and `check_steps()` refuses secrets, `gui_click` / `gui_scroll`, more than 10
@@ -108,7 +116,7 @@ recorded speech (STT only) to Groq Whisper.
   A name that is in use is refused, never overwritten: the old recipe is deleted first.
   Never replay them in code, and never allow `recipe` in a rule or schedule (`_UNSCHEDULABLE`): it would report success and do nothing.
 - `src/agent/tools/` (was `tools.py`): `base.py` (`Tool`, `ToolResult`, `ToolCategory`, `ToolParameter`,
-  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 116 tools,
+  `strip_internal_keys`, tiny shared helpers; imports nothing from the agent), `registry.py` (`ToolRegistry`, 117 tools,
   `create_default_registry()`: every tool, schema and tier), and domain modules: `files.py` (file tools,
   terminal, `code_edit`), `apps.py` (app open/close, Claude Code, Steam), `system.py` (system info, battery,
   power, network/Wi-Fi, `remember`), `desktop.py` (windows, GUI automation, clipboard; every window move, resize, snap and
@@ -260,7 +268,7 @@ queued) while any other provider is active. Call it again after every `router.co
 before adding rules, and keep the password and compound-request rules intact (tests check them).
 
 ## Tests
-- Current status: **3719 passed, 7 skipped** (full suite in a checkout without a build, run 2026-12-30; five of the skips are the built-output checks) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
+- Current status: **3763 passed, 7 skipped** (full suite in a checkout without a build, run 2027-01-02; five of the skips are the built-output checks) (clean under `pytest -W error`) (`tests/` plus `test_agent.py`). Release 1.0.0 (see `CHANGELOG.md`). The five built-output checks in `tests/test_release_packaging.py` run only after `python build_exe.py` (they skip in CI). `test_pin_settings.py` failed
   once in a full run and passed on rerun, so treat it as possibly order-dependent.
 - Run `pytest -p no:cacheprovider` from the project root. `pytest.ini` limits collection to
   `tests/` and `test_agent.py` and disables the cache provider, so no `.pytest_cache/`

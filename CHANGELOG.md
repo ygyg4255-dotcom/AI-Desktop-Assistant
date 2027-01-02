@@ -4,6 +4,14 @@ All notable changes to Ultron. The version lives in one place: `src/config/versi
 
 ## [Unreleased]
 
+### Added (2027-01-02: move a window to another virtual desktop)
+- New tool `move_window_to_desktop`: moves an open window of the desktop that is shown to another one, through Windows' own Task View (it opens for about a
+  second). It works in any display language and without the mouse, and is done only when Windows says that the window is on the other desktop.
+- It refuses, before anything is moved, when two windows on that desktop have the same title, the menu is not as expected, or the mouse or keyboard is in use. It never
+  tries again by itself. A window of another desktop has to be shown first ("switch to desktop 2").
+- It is off when Keyboard access is off, asks first after untrusted content was read, and cannot be used in a schedule or a watch rule. Titles of other
+  windows are never returned or logged.
+
 ### Added (2026-12-30: add and close virtual desktops)
 - New tool `create_desktop`: adds a virtual desktop with Windows' own shortcut and reports the number of desktops Windows counts afterwards.
 - New tool `close_desktop`: closes a desktop by its number. It asks first when windows are open on it (they stay open and move to the desktop next to it),

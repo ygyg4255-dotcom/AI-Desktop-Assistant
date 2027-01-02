@@ -6,7 +6,7 @@ from src.agent.tools.base import Tool, ToolCategory, ToolParameter, ToolResult
 from src.agent.tools.files import handle_code_edit, handle_file_copy, handle_file_delete, handle_file_list, handle_file_move, handle_file_open, handle_file_read, handle_file_restore, handle_file_search, handle_file_write, handle_terminal_command
 from src.agent.tools.apps import handle_recipe, handle_app_close, handle_app_open, handle_browser_open, handle_claude_code_run, handle_steam_add_to_cart, handle_steam_launch_game, handle_steam_library, handle_steam_list_installed, handle_steam_open_store_page, handle_steam_search_store, handle_workspace_routine
 from src.agent.tools.system import POWER_ACTIONS, handle_cancel_battery_alert, handle_list_battery_alerts, handle_set_battery_alert, handle_lockdown_mode, handle_phone_control, handle_load_tool_pack, handle_network_control, handle_power_control, handle_process_list, handle_remember, handle_set_active_model, handle_update_user_profile, handle_search_conversation_archive, handle_log_habit, handle_get_user_habits, handle_system_control, handle_system_info, handle_usage_summary
-from src.agent.tools.desktop import _GUI_BUTTONS, WINDOW_ACTIONS, handle_clipboard_manager, handle_close_desktop, handle_create_desktop, handle_desktop_icon_position, handle_gui_click, handle_gui_hotkey, handle_gui_scroll, handle_gui_type, handle_move_application_window, handle_screen_find, handle_switch_desktop, handle_window_close, handle_window_control, handle_workspace_status
+from src.agent.tools.desktop import _GUI_BUTTONS, WINDOW_ACTIONS, handle_clipboard_manager, handle_close_desktop, handle_create_desktop, handle_desktop_icon_position, handle_gui_click, handle_gui_hotkey, handle_gui_scroll, handle_gui_type, handle_move_application_window, handle_move_window_to_desktop, handle_screen_find, handle_switch_desktop, handle_window_close, handle_window_control, handle_workspace_status
 from src.agent.tools.web import handle_browser_close_tab, handle_browser_list_tabs, handle_browser_open_url, handle_browser_read_page, handle_browser_switch_tab, handle_browser_video_control, handle_open_url, handle_research, handle_web_fetch, handle_web_search
 from src.agent.tools.media import handle_camera_send_to_telegram, handle_camera_start, handle_camera_stop, handle_capture_and_inspect_screen, handle_capture_camera, handle_media_control, handle_play_music, handle_youtube_play, handle_youtube_play_and_summarize
 from src.agent.tools.comms import handle_create_and_send_pdf, handle_gmail_archive, handle_gmail_list_messages, handle_gmail_mark_read, handle_gmail_read_message, handle_gmail_star, handle_gmail_trash, handle_gmail_send_email, handle_send_to_telegram, handle_telegram_send_file, handle_whatsapp_read, handle_whatsapp_send, whatsapp_read
@@ -333,6 +333,19 @@ def create_default_registry() -> ToolRegistry:
         parameters=[ToolParameter("number", "integer", "Number of the desktop, from 1")],
         handler=handle_close_desktop,
         requires_permission=True
+    ))
+
+    registry.register(Tool(
+        name="move_window_to_desktop",
+        description=("Move an open window to another Windows virtual desktop. Give the title as the user said it: it finds the window itself, so "
+                     "do not call workspace_status first. Only windows of the desktop that is shown can be moved: for another one call "
+                     "switch_desktop first. Task View opens for about a second. The result is read back from Windows."),
+        category=ToolCategory.SYSTEM,
+        parameters=[ToolParameter("number", "integer", "Number of the desktop to move it to, from 1"),
+                    ToolParameter("title", "string", "Title of the window or a part of it", required=False, default=""),
+                    ToolParameter("hwnd", "number", "Window handle, only if workspace_status already gave it", required=False, default=None)],
+        handler=handle_move_window_to_desktop,
+        requires_permission=False
     ))
 
     registry.register(Tool(
