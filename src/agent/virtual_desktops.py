@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from functools import lru_cache
-from typing import Any, Callable, Dict, Iterator, List, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from src.agent.screen_find import _join_mta
 from src.config.log import get_logger
@@ -92,10 +92,10 @@ def check_close(number: int, count: int) -> None:
         raise DesktopError("Refusing to close the only desktop.")
 
 
-def _wait(done: Callable[[], bool]) -> bool:
-    """Give Windows up to SWITCH_LIMIT seconds. What a call returned is no proof: ``done`` reads the desktops."""
+def _wait(done: Callable[[], bool], limit: Optional[float] = None) -> bool:
+    """Give Windows up to SWITCH_LIMIT (or ``limit``) seconds. What a call returned is no proof: ``done`` reads the desktops."""
     import win32gui
-    end = time.monotonic() + SWITCH_LIMIT
+    end = time.monotonic() + (limit or SWITCH_LIMIT)
     while time.monotonic() < end:
         with suppress(DesktopError):  # Explorer writes its two values one after the other: a read in between fails
             if done():
@@ -131,10 +131,9 @@ def _focus_on(desktop: bytes) -> Iterator[None]:
         win32gui.DestroyWindow(hwnd)  # the focus goes to the window in front on the desktop that is shown
 
 
-def _press_ctrl_win(key: int) -> None:
+def _press(*keys: int) -> None:
     import ctypes
     import win32con
-    keys = (win32con.VK_LWIN, win32con.VK_CONTROL, key)
     for code in keys:
         ctypes.windll.user32.keybd_event(code, 0, 0, 0)
     for code in reversed(keys):
@@ -153,9 +152,10 @@ def _switch(number: int) -> Tuple[int, int, int]:
 
 
 def _create() -> Tuple[int, int, int]:
+    import win32con
     order, shown = _read()
     with _focus_on(order[shown - 1]):  # a key Windows does not take goes to our own window, not to the user's program
-        _press_ctrl_win(ord("D"))
+        _press(win32con.VK_LWIN, win32con.VK_CONTROL, ord("D"))
         _wait(lambda: len(_read()[0]) > len(order))
     time.sleep(NEW_SETTLE)
     now, shown = _read()
@@ -170,7 +170,7 @@ def _close(number: int) -> Tuple[int, int, int]:
     with _focus_on(desktop):
         if not _wait(lambda: _shows(desktop)):  # the keys close the desktop that is shown, whichever it is
             raise DesktopError(f"Not closed: Windows did not switch to desktop {number}.")
-        _press_ctrl_win(win32con.VK_F4)
+        _press(win32con.VK_LWIN, win32con.VK_CONTROL, win32con.VK_F4)
         _wait(lambda: desktop not in _read()[0])
     time.sleep(SETTLE)
     now, shown = _read()
@@ -179,10 +179,10 @@ def _close(number: int) -> Tuple[int, int, int]:
 
 # --- for the tools --------------------------------------------------------------------------------------------
 
-def _ask(job: Callable, *args: Any) -> Any:
+def _ask(job: Callable, *args: Any, limit: Optional[float] = None) -> Any:
     task = _worker.submit(job, *args)
     try:
-        return task.result(LIMIT)
+        return task.result(limit or LIMIT)
     except DesktopError:
         raise
     except Exception as err:  # COM, or no answer in time

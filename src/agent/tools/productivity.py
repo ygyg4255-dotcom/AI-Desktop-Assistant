@@ -49,6 +49,7 @@ def handle_cancel_reminder(params: Dict[str, Any]) -> ToolResult:
 # ---------------------------------------------------------------------------
 
 _UNSCHEDULABLE = frozenset({"gui_click", "gui_scroll", "window_control", "network_control", "clipboard_manager",
+                            "move_window_to_desktop",  # it opens Task View over whatever the user is doing then
                             "recipe"})  # a run only returns its steps: unattended it would report success and do nothing
 
 

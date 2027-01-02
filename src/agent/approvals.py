@@ -394,6 +394,9 @@ def describe_action(tool_name: str, args: Dict[str, Any], fallback: str = "") ->
                 }.get(str(a.get("action")), "Change the PC power state")
     if tool_name == "close_desktop":
         return f"Close virtual desktop {_clean(a.get('number'), 10)}; windows open on it move to the desktop next to it"
+    if tool_name == "move_window_to_desktop":
+        which = f"'{redact_secrets(_clean(a.get('title')))[:80]}'" if a.get("title") else f"with the number {_clean(a.get('hwnd'), 12)}"
+        return f"Move the window {which} to virtual desktop {_clean(a.get('number'), 10)}"
     if tool_name == "phone_control":
         return {"push_file": "Send a file from the PC to the phone", "pull_file": "Copy a file from the phone to Downloads",
                 "reboot": "Reboot the phone", "power_off": "Power off the phone"
@@ -450,6 +453,9 @@ def describe_action_ar(tool_name: str, args: Dict[str, Any], fallback: str = "")
                 }.get(str(a.get("action")), "تغيير حالة طاقة الجهاز")
     if tool_name == "close_desktop":
         return f"إغلاق سطح المكتب الافتراضي {_clean(a.get('number'), 10)}، وتنتقل النوافذ المفتوحة عليه إلى سطح المكتب المجاور"
+    if tool_name == "move_window_to_desktop":
+        which = f"«{redact_secrets(_clean(a.get('title')))[:80]}»" if a.get("title") else f"رقم {_clean(a.get('hwnd'), 12)}"
+        return f"نقل النافذة {which} إلى سطح المكتب الافتراضي {_clean(a.get('number'), 10)}"
     if tool_name == "gmail_send_email":
         return f"إرسال بريد إلكتروني إلى {a.get('to', '؟')}"
     if tool_name == "gmail_trash":

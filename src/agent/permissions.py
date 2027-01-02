@@ -43,6 +43,7 @@ class PermissionGate:
         "workspace_status",  # a read, like screen_find
         "switch_desktop",  # takes a number only, and going back is the same call
         "create_desktop",  # takes nothing and touches no window; not taint-exempt, because twice is not the same as once
+        "move_window_to_desktop",  # reversible; not taint-exempt, because the model chooses the window by its title
         "web_fetch",  # SSRF rules are enforced unconditionally inside the handler
         "system_control",
         "youtube_play",

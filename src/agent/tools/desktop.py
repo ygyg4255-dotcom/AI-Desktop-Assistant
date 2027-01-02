@@ -7,6 +7,7 @@ import re
 from src.config.log import get_logger, redact_secrets
 import src.agent.screen_geometry as geo
 import src.agent.screen_find as screen_find
+import src.agent.task_view as task_view
 import src.agent.virtual_desktops as virtual_desktops
 from src.agent.permissions import foreground_is_password_prompt, foreground_is_shell, needs_approval_gui_hotkey, needs_approval_gui_type, protected_process_reason
 from src.agent.local_router import parse_move_command
@@ -495,6 +496,47 @@ def handle_close_desktop(params: Dict[str, Any], approved: bool = False) -> Tool
     except virtual_desktops.DesktopError as err:
         return ToolResult(success=False, output=None, error=str(err))
     return _desktops_changed(before, count, shown, count < before, f"Closed desktop {number}.")
+
+
+def _window_to_move(params: Dict[str, Any]) -> int:
+    """The one window that is meant. Raises DesktopError, never with a title: the other windows are nobody's business."""
+    windows = _open_windows()
+    wanted, hwnd = str(params.get("title") or "").strip().lower(), params.get("hwnd")
+    if hwnd in (None, "") and not wanted:
+        raise virtual_desktops.DesktopError("move_window_to_desktop needs the title of the window, or a part of it.")
+    shown, _, where = virtual_desktops.locate([h for h, _ in windows])
+    here = [(h, t.lower()) for h, t in windows if where.get(h) == shown]
+    elsewhere = [(h, t.lower()) for h, t in windows if where.get(h) != shown and (h in where or not _is_cloaked(h))]  # not the suspended apps
+    if hwnd not in (None, ""):
+        found = [h for h, _ in here + elsewhere if str(h) == str(hwnd).strip().removesuffix(".0")]
+    else:
+        found = next(filter(None, ([h for h, t in group if same(t)] for group in (here, elsewhere)
+                                   for same in (wanted.__eq__, lambda t: wanted in t))), [])
+    if not found:
+        raise virtual_desktops.DesktopError("Not moved: no open window matches.")
+    titles = dict(here)
+    if len(found) > 1 or list(titles.values()).count(titles.get(found[0])) > 1:
+        raise virtual_desktops.DesktopError("Refused: more than one open window matches, or has the same title. Nothing was moved. "
+                                            "Ask the user for more of the title; windows with the same title cannot be told apart.")
+    return found[0]
+
+
+def handle_move_window_to_desktop(params: Dict[str, Any]) -> ToolResult:
+    """Move a window of the shown desktop to another one. Done only when Windows says that the window is there."""
+    number = _desktop_number(params)
+    if number is None:
+        return ToolResult(success=False, output=None, error="move_window_to_desktop needs the number of the desktop, for example 2.")
+    try:
+        hwnd = _window_to_move(params)
+        done, shown, count = task_view.move(hwnd, number)
+    except virtual_desktops.DesktopError as err:
+        return ToolResult(success=False, output=None, error=str(err))
+    out = {"hwnd": hwnd, "desktop": shown, "desktop_count": count, "verified": done}
+    if not done:
+        return ToolResult(success=False, output=out, error=(
+            f"Not confirmed: Windows does not say that the window is on desktop {number} now. Do not try again, tell the user."))
+    out["message"] = f"The window is on desktop {number} of {count} now. Desktop {shown} is shown."
+    return ToolResult(success=True, output=out)
 
 
 def _window_pid(hwnd: int) -> int:

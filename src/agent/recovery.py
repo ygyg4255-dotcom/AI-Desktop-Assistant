@@ -22,7 +22,7 @@ _REFUSED_RE = re.compile(
     r"|\b(?:is|are) not (?:configured|installed|allowed)\b|not appear to be installed|authorization is missing|\bapi key\b"
     r"|must run as administrator|\b(?:permission|access)(?: is)? denied|blocked by (?:session|database)|cannot be (?:closed|scheduled)"
     r"|prompt-injection guard|ask the user to\b|^not (?:run|sent again):", re.IGNORECASE)
-_UNCLEAR_RE = re.compile(r"timed? ?out|connection ?(?:reset|aborted)|closed connection|failed to (?:send|receive)", re.IGNORECASE)
+_UNCLEAR_RE = re.compile(r"timed? ?out|^not confirmed:|connection ?(?:reset|aborted)|closed connection|failed to (?:send|receive)", re.IGNORECASE)
 _READ_ACTIONS = frozenset({"status", "battery", "now_playing", "wifi_status", "wifi_networks", "get", "history", "list", "get_rect",
                            "bluetooth_status", "bluetooth_devices"})
 _LOOKUPS = frozenset({"whatsapp_read", "get_user_habits", "search_conversation_archive", "capture_camera", "recipe"})

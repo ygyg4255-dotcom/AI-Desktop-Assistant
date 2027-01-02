@@ -119,6 +119,7 @@ from src.agent.tools.desktop import (  # noqa: F401
     handle_gui_scroll,
     handle_gui_type,
     handle_move_application_window,
+    handle_move_window_to_desktop,
     handle_screen_find,
     handle_switch_desktop,
     handle_window_close,
